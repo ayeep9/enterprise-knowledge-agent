@@ -54,3 +54,10 @@
 
 - 组织型 Agent：`o_000EMjKVCtT`（可唤醒待命；三轮任务均已闭环：完整开发 → 生产化 P1-P3 → 观察建议 A/B，阶段 C 待确认）
 - 历史诚实披露：多轮工具桥接环境级挂起均已按止损协议闭环，无工作丢失；Ollama 曾意外退出已重启（建议守护）
+
+## P5 ModelGateway 网关通用化（2026-10-16，main 分支）
+
+- 里程碑：LLM/Embedding 网关 OpenAI 兼容通用化——配置驱动（gateway-type/base-url/api-key/连接与读超时分离）、api-key 环境变量注入（${RAG_LLM_API_KEY:}）、统一异常映射（LLM→5004、Embedding→5003，编号维持现库）、OllamaEmbeddingClient 重命名为 OpenAiCompatEmbeddingClient、条件装配扩展点、上层业务零侵入（Grep 实证无 localhost 硬编码）。
+- 门禁：143 测试全绿（135+8 新增网关单测）；默认 Ollama qwen3-4b:latest e2e 10/10；切 qwen3-8b:latest 全链路 10/10；切回回归 10/10；nonexistent-model 404 运行时实测→统一 LLM_UNAVAILABLE；独立复核全 PASS。后端 PID 23444（18080）。
+- Git（首次入库）：git init -b main；.gitignore 排除 target/logs/.env/chroma_db/*.log/*.class 等（compose 凭据走 ${VAR} 引用，无硬编码入库）；commit 8b860c9f5979399811acc00e1b18e5fd9bd01db0（feat: ModelGateway LLM/Embedding网关通用化改造，兼容OpenAI协议，上层业务零侵入）；remote origin=https://gitee.com/ayeep/enterprise-knowledge-agent.git（push 结果见下方）。
+- 后续：第三方（DeepSeek/通义）实测需用户 api-key（本地 Ollama 忽略 api-key，401 映射由 MockWebServer 单测覆盖）；HealthController ollama 探活为已知禁改项。
