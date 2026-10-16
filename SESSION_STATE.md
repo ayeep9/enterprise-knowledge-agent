@@ -70,3 +70,9 @@
 - 联调 a-f 全通过：mq 连接建立；HTTP 线程投递/消费者线程执行删除；持久化（杀 JVM 后消息在 broker，重启消费者捞起 approvalId=26 SUCCEEDED）；幂等（重复 approval_id 被「非 QUEUED」跳过不重复删）；DLQ 留痕日志完整；切回 async e2e 10/10。
 - 回滚：切回 async 即恢复，git diff 仅 compose + 联调脚本，零 Java/Flyway 变更；async 模式零 MQ 连接。
 - 后端最终以 async 默认运行（PID 见进程列表，18080）。遗留：凭据轮换建议、生产多实例改 quorum queue。
+
+## P4c DLQ 接线补齐（2026-10-16，V1 复核整改）
+- 问题：stateless 重试耗尽默认静默丢弃(dropped on recovery)不进 DLQ；监听容器未显式 defaultRequeueRejected=false；DLQ 监听器复用 Jackson 转换器遇毒消息二次失败被丢。
+- 修复：主队列保留 x-dead-letter-*；主容器 defaultRequeueRejected=false + RejectAndDontRequeueRecoverer；新增 dlqListenerContainerFactory(SimpleMessageConverter/无重试)。
+- 语义：业务异常(工具失败/上下文丢失)=DB 终态 ack 不进 DLQ(approvalId=34 实测)；基础设施/毒消息=重试耗尽进 DLQ 留痕(POISON4 实测带 x-death 头)。
+- 验证：144 测试全绿；mq e2e 10/10；async 零 amqp、e2e 10/10(一次 RAG 问答 LLM 偶发抖动重跑通过)。后端 async 默认运行。

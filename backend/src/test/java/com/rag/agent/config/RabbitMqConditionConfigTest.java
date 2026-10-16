@@ -2,6 +2,8 @@ package com.rag.agent.config;
 
 import com.rag.agent.config.RabbitMqConfig;
 import org.junit.jupiter.api.Test;
+import org.springframework.amqp.core.Queue;
+import org.springframework.amqp.rabbit.config.SimpleRabbitListenerContainerFactory;
 import org.springframework.amqp.rabbit.connection.CachingConnectionFactory;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.amqp.rabbit.listener.SimpleMessageListenerContainer;
@@ -54,4 +56,26 @@ class RabbitMqConditionConfigTest {
                     assertThat(ctx).hasBean("ragListenerContainerFactory");
                 });
     }
+
+    /**
+     * DLQ 接线契约：主队列必须声明死信交换机/路由键，重试耗尽的消息才能路由到 DLQ 留痕。
+     */
+    @Test
+    void mqMode_mainQueueDeclaresDlqArgs() {
+        runner.withPropertyValues("rag.approval.executor=mq",
+                        "rag.approval.mq.listener-auto-startup=false")
+                .run(ctx -> {
+                    Queue q = ctx.getBean("ragApprovalQueue", Queue.class);
+                    assertThat(q.getArguments())
+                            .containsEntry("x-dead-letter-exchange", RabbitMqConfig.DLX);
+                    assertThat(q.getArguments())
+                            .containsEntry("x-dead-letter-routing-key", RabbitMqConfig.DLQ_ROUTING_KEY);
+                });
+    }
+
+    /**
+     * 拒绝重入契约：监听容器显式 defaultRequeueRejected=false（代码见 RabbitMqConfig）。
+     * 该属性为框架基类 protected 不可直接断言，运行时以「毒消息自动进 DLQ」为最终证据
+     * （见 docs/prod-p4c.md §0.0 DLQ 修复记录）。
+     */
 }

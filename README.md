@@ -315,8 +315,10 @@ agent/
   **前置**：须先拉起 `rag-rabbitmq` 容器（端口 15672→5672 / 25672→15672，ragmq/ragmq2026），
   且本机已缓存 `rabbitmq:3.13-management` 镜像——详见 [docs/prod-p4c.md](docs/prod-p4c.md) 与
   container-startup-plan.md §10。回滚：把开关切回 `async` 重启即恢复。
-- 当前状态：**MQ 已落地**（rag-rabbitmq 部署、143 测试全绿、mq 真实联调 a-f 通过）；后端默认仍以 `async` 运行。
-  接口无变化（轮询 GET /api/approvals/{id}）。
+- 当前状态：**MQ 已落地**（rag-rabbitmq 部署、144 测试全绿、mq 真实联调 a-f 通过、DLQ 接线已按 V1 复核补齐）；
+  后端默认仍以 `async` 运行。接口无变化（轮询 GET /api/approvals/{id}）。
+- DLQ 语义：业务异常（工具失败/上下文丢失）收敛为 DB 终态后 ack，不进 DLQ；只有基础设施/转换异常（Redis/DB 挂、毒消息）
+  才经重试耗尽进 DLQ 留痕（`RejectAndDontRequeueRecoverer` + `defaultRequeueRejected=false`，杜绝静默丢弃/无限 requeue）。
 
 ---
 

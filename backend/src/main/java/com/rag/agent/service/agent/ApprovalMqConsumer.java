@@ -54,7 +54,7 @@ public class ApprovalMqConsumer {
      * @param dead 死信原始消息（含 headers）
      * @param channel channel
      */
-    @RabbitListener(queues = RabbitMqConfig.DLQ, containerFactory = "ragListenerContainerFactory")
+    @RabbitListener(queues = RabbitMqConfig.DLQ, containerFactory = "dlqListenerContainerFactory")
     public void onDlq(Message dead, Channel channel) {
         String body = new String(dead.getBody());
         log.error("[ApprovalMqConsumer][DLQ] 审批任务进入死信（已重试耗尽，本期不自动重放）"

@@ -158,8 +158,17 @@ public class RabbitMqConfig {
     }
 
     /**
-     * 监听容器工厂：有限重试 + 固定退避（瞬态错误最多 3 次尝试，间隔 1s）。
-     * 重试耗尽仍失败 → 容器 nack(requeue=false) → 消息按队列 DLX 路由进 DLQ 留痕。
+     * 监听容器工厂：有限重试 + 固定退避，重试耗尽后拒绝进 DLX/DLQ 留痕。
+     * ------------------------------------------------------------------------
+     * 语义分层（关键，避免把业务异常误投 DLQ）：
+     *   - 业务异常（工具执行失败 / 上下文丢失 APPROVAL_CONTEXT_LOST）已由
+     *     ApprovalExecutionService.execute() 收敛为 DB 终态（FAILED）后正常 return、消费者 ack，
+     *     **不会走到这里**，也不进 DLQ（by-design，审批结果落库即可）。
+     *   - 只有「基础设施/转换级」异常才会逃逸到容器：Redis/DB 不可用导致 load 抛错、
+     *     消息体反序列化失败（毒消息）。
+     * 因此显式 defaultRequeueRejected=false：上述逃逸异常经 maxAttempts=3 退避重试后仍失败，
+     *   一律 nack(requeue=false) → 按主队列 x-dead-letter-* 路由进 DLQ 留痕，
+     *   **杜绝无限 requeue 死循环**。
      *
      * @param cf 连接工厂
      * @param converter JSON 转换器
@@ -173,14 +182,41 @@ public class RabbitMqConfig {
         f.setMessageConverter(converter);
         f.setAutoStartup(listenerAutoStartup);
         f.setPrefetchCount(1);
-        RetryTemplate retry = new RetryTemplate();
-        FixedBackOffPolicy backOff = new FixedBackOffPolicy();
-        backOff.setBackOffPeriod(1000L);
-        retry.setBackOffPolicy(backOff);
-        // maxAttempts=3：首次 + 2 次重试；耗尽后走 DLX
+        // ★ 拒绝重入：逃逸异常不 requeue，配合主队列 DLX 参数进 DLQ 留痕（防无限 requeue）
+        f.setDefaultRequeueRejected(false);
+        // maxAttempts=3：首次 + 2 次退避重试（瞬态基础设施错误）。
+        // ★ 关键：默认 stateless 重试耗尽后是「静默丢弃(dropped on recovery)」，不进 DLQ；
+        //   改用 RejectAndDontRequeueRecoverer —— 耗尽后抛异常，由容器 nack(requeue=false)，
+        //   按主队列 x-dead-letter-* 路由进 DLQ 留痕（毒消息/基础设施异常的最终归宿）。
         f.setAdviceChain(org.springframework.amqp.rabbit.config.RetryInterceptorBuilder
-                .stateless().maxAttempts(3).backOffOptions(1000L, 1.0, 2000L).build());
-        log.info("[RabbitMqConfig] 监听容器工厂就绪 autoStartup={}", listenerAutoStartup);
+                .stateless().maxAttempts(3).backOffOptions(1000L, 1.0, 2000L)
+                .recoverer(new org.springframework.amqp.rabbit.retry.RejectAndDontRequeueRecoverer())
+                .build());
+        log.info("[RabbitMqConfig] 监听容器工厂就绪 autoStartup={}, defaultRequeueRejected=false",
+                listenerAutoStartup);
+        return f;
+    }
+
+    /**
+     * DLQ 专用监听容器工厂：无重试、用 SimpleMessageConverter（纯字节/String，不做 JSON 解析）。
+     * ----------------------------------------------------------------------------
+     * 为何单独一个：死信里可能是「根本无法反序列化的毒消息」。若 DLQ 复用主队列的
+     *   Jackson2JsonMessageConverter，反序列化失败会让 onDlq 抛错、重试耗尽后被丢弃，
+     *   反而丢了死信留痕。SimpleMessageConverter 不解析 JSON，任何正文都能被原样读出来。
+     * 且 DLQ 只留痕不重放，无需重试（失败也直接 ack，避免毒消息在 DLQ 里循环）。
+     *
+     * @param cf 连接工厂
+     * @return SimpleRabbitListenerContainerFactory
+     */
+    @Bean
+    public SimpleRabbitListenerContainerFactory dlqListenerContainerFactory(CachingConnectionFactory cf) {
+        SimpleRabbitListenerContainerFactory f = new SimpleRabbitListenerContainerFactory();
+        f.setConnectionFactory(cf);
+        // SimpleMessageConverter：消息体按 String/byte[] 透传，不做 JSON 反序列化，毒消息也能留痕
+        f.setMessageConverter(new org.springframework.amqp.support.converter.SimpleMessageConverter());
+        f.setAutoStartup(listenerAutoStartup);
+        f.setPrefetchCount(1);
+        f.setDefaultRequeueRejected(false); // DLQ 不重入，失败直接 ack（无下游 DLX）
         return f;
     }
 }

@@ -29,9 +29,30 @@
   队列排空。证明 @Async 内存线程池重启丢任务的缺口已由 MQ 持久化解决。
 - d. 幂等：management API 向 exchange 重发同 approvalId=26（已 SUCCEEDED）消息 →
   `[ApprovalExecutionService] 跳过执行 id=26: 非 APPROVED+QUEUED（execState=SUCCEEDED）`，未重复删文档。
-- e. DLQ 留痕：向 DLX 投递死信 → `[ApprovalMqConsumer][DLQ] 审批任务进入死信... body=... headers=...` 完整日志；
-  反序列化失败毒消息被 Spring ConditionalRejectingErrorHandler 判为致命错误拒绝（不重入）。本期 DLQ 仅留痕不自动重放。
+- e. DLQ 留痕（V1 复核后补齐，见下「DLQ 接线修复」）。
 - f. 切回 `rag.approval.executor=async`（默认）：日志零 RabbitMqConfig/零 amqp 连接，e2e 10/10。
+
+**DLQ 接线修复（2026-10-16，V1 独立复核发现的真实缺口）**：
+- 问题：① stateless 重试耗尽后默认 `dropped on recovery` 静默丢弃，不进 DLQ；② 监听容器未显式
+  `defaultRequeueRejected=false`，基础设施异常存在无限 requeue 风险；③ DLQ 监听器复用主队列的
+  Jackson 转换器，遇到不可反序列化的毒消息会在 DLQ 上再次失败被丢弃。
+- 修复（`RabbitMqConfig` / `ApprovalMqConsumer`）：
+  1. 主队列声明 `x-dead-letter-exchange=rag.approval.dlx` + `x-dead-letter-routing-key=approval.dlq`（broker 实测确认）；
+  2. 主监听容器显式 `defaultRequeueRejected=false`，且重试拦截器换 `RejectAndDontRequeueRecoverer`——
+     maxAttempts=3 退避耗尽后 nack(requeue=false)，经 DLX 路由进 DLQ（不再静默丢弃/无限 requeue）；
+  3. 新增 `dlqListenerContainerFactory`（SimpleMessageConverter、无重试、defaultRequeueRejected=false），
+     DLQ 监听器改用它——任何正文（含毒消息）都能原样留痕。
+- 语义分层（by-design）：
+  - **业务异常**（工具执行失败 / 上下文丢失 APPROVAL_CONTEXT_LOST）由 `ApprovalExecutionService.execute()`
+    收敛为 DB 终态（FAILED）后正常 return、消费者 ack，**不进 DLQ**——实测 approvalId=34：
+    删 `agent:ctx:*` 后 approve → `上下文丢失，拒绝执行高危工具 id=34` → DB `execState=FAILED / errorCode=APPROVAL_CONTEXT_LOST`，
+    消息 ack、DLQ 无新消息。
+  - **基础设施/转换异常**（Redis/DB 挂导致 load 抛错、毒消息反序列化失败）逃逸到容器 → 重试耗尽 → DLQ 留痕。
+- 复验证据：
+  - 毒消息 `POISON4 {{{` → `RejectAndDontRequeueRecoverer: Retries exhausted` → broker 带 `x-death[reason=rejected,queue=rag.approval.queue]` 头路由进 DLQ →
+    `[ApprovalMqConsumer][DLQ] 审批任务进入死信... body=POISON4 {{{ | headers={x-death=...}`（与此前「静默丢弃」对照）；
+  - mq 模式 e2e 10/10；切回 async 日志零 amqp、e2e 10/10。
+- 单测：新增 `mqMode_mainQueueDeclaresDlqArgs`（断言主队列 DLX 参数）；144 测试全绿。
 
 **回滚**：切回 async 即恢复（MQ Bean 整体不加载）；git diff 仅 `docker-compose.yml` + 联调脚本，无 Java/Flyway 变更；
 MQ 容器停掉不影响 async 模式（async 不连 broker）。
