@@ -1,78 +1,53 @@
-# 工作状态快照 —— 阶段 C 代码就绪完成（容器落地待网络恢复）✅
+# 工作状态快照 —— main 基线锁定 + feature/distributed-agent 分支已创建 ✅
 
-> 更新时间：2026-10-16（阶段 C 代码就绪已交付并验证）
-> 状态：**5 项观察建议全部落地（A/B/C 代码侧完成）；MQ 容器落地（镜像拉取+compose+真实联调）待网络恢复执行**。
+> 更新时间：2026-10-16（MQ 落地闭环 + 分布式分支创建完成）
+> 状态：**main 单体基线全功能闭环并锁定；feature/distributed-agent 分布式演进分支已从 main@35e4a5a 切出并推送 Gitee；分布式迭代起点就绪（待口令逐阶段触发）**。
 
 ---
 
-## 最终结论
+## 一、当前基线总览
 
-- 测试数演进：**103 → 114（阶段 A）→ 127（阶段 B）**，每阶段构建全绿、独立对抗复核通过、**E2E 10/10 PASS**
-- 后端运行中（PID 26532，18080 健康 UP），4 容器 healthy 与 kb-* 零冲突
-- 阶段 C（MQ 持久化）：方案报告 docs/prod-p4c.md 已交付，**双前置：用户确认 + rabbitmq 镜像网络恢复**，未确认前不新增容器/依赖
+- **main 分支**（单机稳定基线，已锁定）：HEAD `35e4a5a`（远端同步）；144 单元测试全绿；E2E 10/10 PASS；5 容器 healthy；MQ 容器落地+真实联调完成；后端运行中（PID 28544，18080 UP）。
+- **feature/distributed-agent 分支**：本地 + 远端 Gitee 均存在，快照源自 main@35e4a5a；HEAD `9b9c80d`（远端 9b9c80dc19a0b3ba70d5db5e329bbd60d4ad81c1）。
+- 分支隔离铁律：**feature 代码严禁合并回 main；main 不做任何分布式改造；分布式开发只允许在 feature 分支执行；禁止跨分支交叉提交。**
 
-## 阶段 A/B 落地摘要
+## 二、MQ 落地（已闭环，2026-10-16）
 
-| 阶段 | 落地内容 | 构建 | 对抗复核 |
-|---|---|---|---|
-| **A** 快速落地 | ① 独立错误码 2008/2009/2010（弃用 DOC_UPLOAD_FAILED）；② OutboxCompensationScheduler 自动补偿重扫（60s 周期、幂等补偿、指数退避、超限转 NEEDS_MANUAL 告警+bad case，实测 75s 内 FAILED 被补偿为 SUCCEEDED）；③ HanLP 内嵌词典打入 classpath（946ms 加载、无网络依赖），切换端到端实测（BM25 命中 docId=24），已切回默认 jieba | 114/114 | ✅ 全 PASS |
-| **B** 认证增强 | ① BCrypt（spring-security-crypto 6.5.1，Flyway V4 password_hash，种子密码 rag123456，错密码/用户不存在同返 1007 防枚举）；② token 结构化（userId/deviceFingerprint/loginIp/issuedAt/ttl/pwdEpoch），换指纹 1008 拒绝、IP 漂移默认告警可切严格；③ 黑名单结论（Redis 服务端 token 天然即时失效，黑名单冗余；换 JWT 再引入）+ 滑动续期 + 新增 change-password（改密后旧 token 全失效） | 127/127 | ✅ 全矩阵 PASS |
+- 镜像 `rabbitmq:3.13-management`（392MB）网络恢复后拉取成功；rag-rabbitmq 容器 healthy（AMQP 15672→5672、Management 25672→15672、ragmq/ragmq2026、卷 rag-rabbitmq-data、复用 rag-agent-net）。
+- 真实联调全项通过：MQ 连接、消费端执行、**持久化（杀 JVM 后消息仍在并自动捞起）**、幂等（同 approvalId 重复消息跳过）、DLQ（复核发现并修复毒消息静默丢弃缺陷 → x-death 进 DLQ + 完整日志留痕）、回滚（切回 async 零 MQ 连接）。
+- 默认配置保持 `rag.approval.executor=async`（单机演示零 MQ 依赖承诺）；mq 模式启用步骤见 docs/prod-p4c.md。
+- Git：`fef2ee2 feat: MQ 容器落地` + `35e4a5a fix: 补齐 DLQ 路由接线` 已推送 Gitee main。
 
-## 阶段 C 方案要点（待确认）
+## 三、P5 ModelGateway 网关通用化（已闭环）
 
-- 动机：@Async 内存线程池重启丢 QUEUED/RUNNING 任务，多实例需持久化消息
-- 容器：`rag-rabbitmq`（rabbitmq:3.13-management）、卷 rag-rabbitmq-data、复用 rag-agent-net；端口已实测 15672/25672 空闲（AMQP 15672→5672、Management 25672→15672）
-- 依赖：spring-boot-starter-amqp（Spring AMQP 3.2.5 / amqp-client 5.25.0）
-- 设计：approve 发布持久化消息，消费者以 approval_id 幂等键（非 QUEUED 直接 ack 跳过），状态与现有对齐，有限重试+DLX/DLQ 死信
-- 切换/回滚：`rag.approval.executor=async|mq` 配置开关，保留现线程池代码
-- 关键前置：本机无 rabbitmq 镜像缓存 + blob 下载网络受限 → 确认后仍需网络恢复先拉镜像
-- 待用户拍板：①是否引入 MQ 容器 ②端口 15672/25672 ③管理凭据 ragmq/ragmq2026 ④DLQ 人工重放本期是否需要
+- OpenAI 兼容网关：`OpenAiCompatModelGateway` + `OpenAiCompatEmbeddingClient`（消除 OllamaEmbeddingClient 硬编码）；api-key `${RAG_LLM_API_KEY:}` 环境变量注入；统一异常映射（5003 EMBEDDING_UNAVAILABLE / 5004 LLM_UNAVAILABLE——与任务书编号差异已记录，语义一致）；默认 Ollama qwen3-4b/bge-m3。
+- 143→144 测试演进；Gitee 提交 `8b860c9`（P5）+ `1b61d5b`/`30de9ab`（存档补记）。
 
-## 新增接口与错误码
+## 四、feature/distributed-agent 分支初始化（本次完成）
 
-- 新增接口：`POST /api/auth/change-password`
-- 新增错误码：1006 PASSWORD_NOT_SET / 1007 AUTH_FAILED / 1008 TOKEN_DEVICE_MISMATCH；2008 DOC_SOFT_DELETE_FAILED / 2009 DOC_RESTORE_FAILED / 2010 DOC_PURGE_FAILED
-- 变更：login password 必填（演示密码 rag123456）；token 可选绑定 X-Device-Fingerprint
+- 创建时间：2026-10-16；基线：main@35e4a5a（工作区干净校验通过）。
+- 文档骨架（零业务代码改动，commit 9b9c80d）：
+  - `docs/distributed-design-contract.md`：分布式架构契约（铁律 R1-R5、三模块目标架构 gateway/agent/rag-service、端口规划、Nacos/Redis锁/Seata/Sentinel/链路追踪选型、数据层策略、ADR 占位）。
+  - `docs/distributed-roadmap.md`：P1 模块拆分 → P2 Nacos 配置中心 → P3 分布式锁 → P4 分布式事务 → P5 限流熔断 → P6 链路追踪（各阶段目标/范围/门禁）。
+- 推送：`git push -u origin feature/distributed-agent` 成功；远端 hash `9b9c80dc19a0b3ba70d5db5e329bbd60d4ad81c1`。
+- main 回归验证（切回后实测）：`mvn clean package` 144 全绿 BUILD SUCCESS；e2e-demo.ps1 10/10 PASS；后端重启运行中（PID 28544）；容器 5 healthy。
 
-## 如何验证（用户视角）
+## 五、待命口令（下一步可触发）
 
-1. `cd backend; mvn clean package` → BUILD SUCCESS 127 测试全绿
-2. `POST /api/auth/login {"userId":"alice","password":"rag123456"}` → token
-3. `scripts\e2e-demo.ps1` → 10/10 PASS
-4. 认证对抗：错密码 1007 / 换指纹 1008 / change-password 后旧 token 401
-5. 补偿：手置 outbox FAILED → 60s 内自动补偿 SUCCEEDED
-6. 完整断言见 docs/prod-p4a.md / prod-p4b.md / prod-p4c.md / acceptance-summary.md / g1-verification.md
+1. **`分布式P1 模块拆分`**：feature 分支拆 agent-service / rag-service / gateway-service（三模块 Maven，公共代码抽 rag-common，HTTP 通信，静态地址单机可跑）。
+2. **`分布式P2 配置中心接入`**：Nacos 接入（优先 Docker 容器；D:\Nacos\nacos 兜底；端口 18848/18849 实测避让）。
+3. **`落地 MQ`**（已完成，不再需要）；main 分支不再新增单体功能（仅 bug 修复与文档微调）。
 
-## 恢复接续步骤（下次会话照做）
+## 六、恢复接续步骤（下次会话照做）
 
 1. 读本文件恢复上下文。
-2. `peek_task_progress(["o_000EMjKVCtT"])` 查最新进度（其 ID 未变，可唤醒待命）。
-3. 阶段 C 决策若已确认：网络恢复 + 拉取 rabbitmq 镜像后，唤醒执行 Agent 按 prod-p4c.md 实施；未确认则保持现状。
-4. 用户新指令正常处理；遇需用户决策的分叉先报告。
+2. main 基线核对：`git status -sb`（应干净）、`git log --oneline -1`（应 35e4a5a）、后端 18080 健康、`docker compose ps` 5 容器 healthy。
+3. 分布式任务：切到 feature/distributed-agent 分支再开发（严禁在 main 做分布式改造）。
+4. 执行 Agent `o_000EMjKVCtT` 可唤醒待命（如任务规模需要）；简单 Git/文档操作 MainAgent 直接执行。
+5. 用户新指令正常处理；遇需用户决策的分叉先报告。
 
-## 执行架构存档
+## 七、关键档案
 
-- 组织型 Agent：`o_000EMjKVCtT`（可唤醒待命；三轮任务均已闭环：完整开发 → 生产化 P1-P3 → 观察建议 A/B，阶段 C 待确认）
-- 历史诚实披露：多轮工具桥接环境级挂起均已按止损协议闭环，无工作丢失；Ollama 曾意外退出已重启（建议守护）
-
-## P5 ModelGateway 网关通用化（2026-10-16，main 分支）
-
-- 里程碑：LLM/Embedding 网关 OpenAI 兼容通用化——配置驱动（gateway-type/base-url/api-key/连接与读超时分离）、api-key 环境变量注入（${RAG_LLM_API_KEY:}）、统一异常映射（LLM→5004、Embedding→5003，编号维持现库）、OllamaEmbeddingClient 重命名为 OpenAiCompatEmbeddingClient、条件装配扩展点、上层业务零侵入（Grep 实证无 localhost 硬编码）。
-- 门禁：143 测试全绿（135+8 新增网关单测）；默认 Ollama qwen3-4b:latest e2e 10/10；切 qwen3-8b:latest 全链路 10/10；切回回归 10/10；nonexistent-model 404 运行时实测→统一 LLM_UNAVAILABLE；独立复核全 PASS。后端 PID 23444（18080）。
-- Git（首次入库）：git init -b main；.gitignore 排除 target/logs/.env/chroma_db/*.log/*.class 等（compose 凭据走 ${VAR} 引用，无硬编码入库）；commit 8b860c9f5979399811acc00e1b18e5fd9bd01db0（feat: ModelGateway LLM/Embedding网关通用化改造，兼容OpenAI协议，上层业务零侵入）；remote origin=https://gitee.com/ayeep/enterprise-knowledge-agent.git（push 结果见下方）。
-- 后续：第三方（DeepSeek/通义）实测需用户 api-key（本地 Ollama 忽略 api-key，401 映射由 MockWebServer 单测覆盖）；HealthController ollama 探活为已知禁改项。
-
-- Push 结果：**成功**。git push -u origin main → * [new branch] main -> main；远端 https://gitee.com/ayeep/enterprise-knowledge-agent.git 现 HEAD = 1b61d5bcc261ffdfba9334dc4df5ea41de944959（凭据已由 Windows 凭据管理器提供，无交互）。
-
-
-## P4c MQ 容器落地（2026-10-16，main 分支）
-- 部署：docker compose 增加 rag-rabbitmq（rabbitmq:3.13-management，运行版 3.13.7，digest sha256:e582c0bc...），端口 15672->5672 / 25672->15672，凭据 ragmq/ragmq2026，卷 rag-rabbitmq-data，网络 rag-agent-net；五容器全 healthy。
-- 联调 a-f 全通过：mq 连接建立；HTTP 线程投递/消费者线程执行删除；持久化（杀 JVM 后消息在 broker，重启消费者捞起 approvalId=26 SUCCEEDED）；幂等（重复 approval_id 被「非 QUEUED」跳过不重复删）；DLQ 留痕日志完整；切回 async e2e 10/10。
-- 回滚：切回 async 即恢复，git diff 仅 compose + 联调脚本，零 Java/Flyway 变更；async 模式零 MQ 连接。
-- 后端最终以 async 默认运行（PID 见进程列表，18080）。遗留：凭据轮换建议、生产多实例改 quorum queue。
-
-## P4c DLQ 接线补齐（2026-10-16，V1 复核整改）
-- 问题：stateless 重试耗尽默认静默丢弃(dropped on recovery)不进 DLQ；监听容器未显式 defaultRequeueRejected=false；DLQ 监听器复用 Jackson 转换器遇毒消息二次失败被丢。
-- 修复：主队列保留 x-dead-letter-*；主容器 defaultRequeueRejected=false + RejectAndDontRequeueRecoverer；新增 dlqListenerContainerFactory(SimpleMessageConverter/无重试)。
-- 语义：业务异常(工具失败/上下文丢失)=DB 终态 ack 不进 DLQ(approvalId=34 实测)；基础设施/毒消息=重试耗尽进 DLQ 留痕(POISON4 实测带 x-death 头)。
-- 验证：144 测试全绿；mq e2e 10/10；async 零 amqp、e2e 10/10(一次 RAG 问答 LLM 偶发抖动重跑通过)。后端 async 默认运行。
+- Gitee：https://gitee.com/ayeep/enterprise-knowledge-agent.git（main + feature/distributed-agent）
+- 本地中间件兜底：Redis(D:\redis)、Nacos(D:\Nacos\nacos)、Seata(D:\Seata\seata-server-1.7.1\seata)、Sentinel(D:\Sentinel)——**仅 feature 分支评估使用**。
+- 历史诚实披露：多轮工具桥接挂起均已按止损协议闭环；e2e 天气项曾因 open-meteo 瞬时不可达 FAIL 一次（重跑 10/10 恢复）；mvn clean 曾因运行中后端锁 jar 失败（停后端重建后恢复）。
