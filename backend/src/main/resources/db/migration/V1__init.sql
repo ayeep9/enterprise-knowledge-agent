@@ -1,0 +1,130 @@
+-- =============================================================================
+-- V1__init.sql —— Flyway 首个基线迁移（P2 项5）
+-- -----------------------------------------------------------------------------
+-- 内容来源：init/mysql/init.sql（design-contract.md §6 冻结 8 表 + alice/bob 种子）
+-- 与 init.sql 的差异：
+--   1) 去掉 CREATE DATABASE / USE（Flyway 已通过 datasource.url 连接到 rag_agent 库）；
+--   2) 保留全部 CREATE TABLE IF NOT EXISTS + INSERT IGNORE，保持幂等；
+--   3) 既有库（docker 已用 init.sql 建过表）在 baseline-on-migrate 下：
+--      Flyway 先写 baseline=0，再跑本迁移 —— 因 IF NOT EXISTS 全部 no-op，数据不丢。
+-- 注意：本文件由 Flyway 版本化托管；独立初始化仍可用 ../init/mysql/init.sql。
+-- =============================================================================
+
+-- -----------------------------------------------------------------------------
+-- 用户表：演示鉴权用户（契约 §6：alice=管理员，bob=普通成员）
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS users (
+  user_id      VARCHAR(64)  NOT NULL COMMENT '用户ID（演示用 alice/bob）',
+  display_name VARCHAR(100) NOT NULL COMMENT '展示名',
+  role         VARCHAR(32)  NOT NULL DEFAULT 'MEMBER' COMMENT '角色：ADMIN/MEMBER',
+  created_at   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='演示用户表';
+
+-- -----------------------------------------------------------------------------
+-- 文档表：上传文档元数据（status: PROCESSING/PROCESSED/FAILED）
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS documents (
+  doc_id      BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '文档ID',
+  title       VARCHAR(512) NOT NULL COMMENT '文档标题',
+  filename    VARCHAR(512) NOT NULL COMMENT '原始文件名',
+  file_path   VARCHAR(1024) DEFAULT NULL COMMENT '对象存储路径（MinIO key）',
+  owner_id    VARCHAR(64)  NOT NULL COMMENT '上传者 user_id',
+  status      VARCHAR(32)  NOT NULL DEFAULT 'PROCESSING' COMMENT '处理状态',
+  chunk_count INT          NOT NULL DEFAULT 0 COMMENT '切片数量',
+  created_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (doc_id),
+  KEY idx_documents_owner (owner_id),
+  KEY idx_documents_status (status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='文档元数据表';
+
+-- -----------------------------------------------------------------------------
+-- 文档权限表：显式授权（owner 隐式有权限，无需在此插入）
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS doc_permission (
+  id      BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  doc_id  BIGINT UNSIGNED NOT NULL COMMENT '文档ID',
+  user_id VARCHAR(64)     NOT NULL COMMENT '被授权用户',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_doc_user (doc_id, user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='文档显式授权表';
+
+-- -----------------------------------------------------------------------------
+-- 会话表：一次多轮对话
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS sessions (
+  session_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  user_id    VARCHAR(64) NOT NULL COMMENT '会话所属用户',
+  title      VARCHAR(512) DEFAULT NULL COMMENT '会话标题',
+  created_at DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (session_id),
+  KEY idx_sessions_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='对话会话表';
+
+-- -----------------------------------------------------------------------------
+-- 聊天消息表：会话内的每一轮消息（role: user/assistant/tool）
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS chat_messages (
+  message_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  session_id BIGINT UNSIGNED NOT NULL COMMENT '所属会话',
+  role       VARCHAR(32)  NOT NULL COMMENT '消息角色',
+  content    MEDIUMTEXT   NOT NULL COMMENT '消息正文',
+  token_count INT         NOT NULL DEFAULT 0 COMMENT 'token 数',
+  created_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (message_id),
+  KEY idx_messages_session (session_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='聊天消息表';
+
+-- -----------------------------------------------------------------------------
+-- 审批表：HITL 高危工具人工审批（status: PENDING/APPROVED/REJECTED）
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS approvals (
+  approval_id  BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  task_id      VARCHAR(128) DEFAULT NULL COMMENT '关联 Agent 任务ID',
+  action       VARCHAR(128) NOT NULL COMMENT '待审批动作',
+  params       TEXT         COMMENT '动作参数(JSON)',
+  target       VARCHAR(255) DEFAULT NULL COMMENT '操作目标',
+  reason       VARCHAR(1024) DEFAULT NULL COMMENT '申请理由',
+  status       VARCHAR(32)  NOT NULL DEFAULT 'PENDING' COMMENT '审批状态',
+  requester_id VARCHAR(64)  NOT NULL COMMENT '申请人',
+  approver_id  VARCHAR(64)  DEFAULT NULL COMMENT '审批人',
+  created_at   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  resolved_at  DATETIME     DEFAULT NULL COMMENT '处理时间',
+  PRIMARY KEY (approval_id),
+  KEY idx_approvals_status (status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='人工审批表';
+
+-- -----------------------------------------------------------------------------
+-- 坏案例表：幻觉/答错案例登记（P3 可观测与评测）
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS bad_cases (
+  bad_case_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  question    VARCHAR(1024) NOT NULL COMMENT '问题',
+  type        VARCHAR(64)   DEFAULT NULL COMMENT '坏例类型',
+  detail      TEXT          COMMENT '详情',
+  created_at  DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (bad_case_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='坏案例表';
+
+-- -----------------------------------------------------------------------------
+-- 工具调用记录表：Agent 每次工具调用留痕（可观测 trace）
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS tool_records (
+  record_id  BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  trace_id   VARCHAR(128) NOT NULL COMMENT '链路追踪ID',
+  session_id BIGINT UNSIGNED DEFAULT NULL COMMENT '所属会话',
+  tool_name  VARCHAR(128) NOT NULL COMMENT '工具名',
+  input      TEXT         COMMENT '入参(JSON)',
+  output     TEXT         COMMENT '出参摘要(JSON)',
+  latency_ms INT          NOT NULL DEFAULT 0 COMMENT '耗时(毫秒)',
+  created_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (record_id),
+  KEY idx_tool_records_trace (trace_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='工具调用记录表';
+
+-- -----------------------------------------------------------------------------
+-- 种子用户（幂等 INSERT IGNORE）：alice=管理员 / bob=普通成员
+-- -----------------------------------------------------------------------------
+INSERT IGNORE INTO users (user_id, display_name, role) VALUES
+  ('alice', '爱丽丝（管理员）', 'ADMIN'),
+  ('bob',   '鲍勃（普通成员）', 'MEMBER');

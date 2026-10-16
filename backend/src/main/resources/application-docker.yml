@@ -1,0 +1,56 @@
+# ============================================================================
+# 容器模式配置（docker-compose 启动后端容器时 --spring.profiles.active=docker）
+# 与 application.yml 的差异仅在「服务发现地址」：
+#   MySQL 容器内 3306 / Redis 容器内 6379 / Milvus 容器内 19530 /
+#   MinIO 容器内 9000 / Ollama 在宿主机（host.docker.internal:11434）
+# 凭据与库名与本地模式完全一致（契约 §2 冻结）
+# ============================================================================
+spring:
+  # P2 项5：容器内同样关闭 JPA 自动改表，走 Flyway（与 application.yml 一致；
+  # 此处显式列出，避免读 docker 配置时误以为容器还在用 ddl-auto=update）
+  jpa:
+    hibernate:
+      ddl-auto: none
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    baseline-version: 0
+  datasource:
+    # 容器内服务名 rag-mysql（契约 §2 容器名），容器内端口 3306
+    url: jdbc:mysql://rag-mysql:3306/rag_agent?useSSL=false&serverTimezone=Asia/Shanghai&characterEncoding=utf8&allowPublicKeyRetrieval=true&useUnicode=true
+    username: root
+    password: rag_root_2026
+  data:
+    redis:
+      host: rag-redis
+      port: 6379
+      password: ragredis2026
+
+rag:
+  milvus:
+    # 容器内服务名 rag-milvus，容器内 gRPC 端口 19530（宿主机映射 19531）
+    uri: http://rag-milvus:19530
+    collection: rag_chunks
+  minio:
+    # 容器内服务名 rag-minio，容器内 API 端口 9000（宿主机映射 19000）
+    endpoint: http://rag-minio:9000
+    access-key: minioadmin
+    secret-key: minioadmin
+    bucket: rag-docs
+  # Ollama 部署在宿主机，容器内通过 host.docker.internal 访问（契约 §2.5）
+  llm:
+    base-url: http://host.docker.internal:11434/v1
+    # P5 网关分组（与 application.yml 同构；容器模式仅 base-url 差异）
+    gateway-type: openai-compat
+    api-key: ${RAG_LLM_API_KEY:}
+    model: qwen3-4b:latest
+    connect-timeout-seconds: 5
+    timeout-seconds: 120
+  embedding:
+    base-url: http://host.docker.internal:11434/v1
+    gateway-type: openai-compat
+    api-key: ${RAG_EMBEDDING_API_KEY:}
+    model: bge-m3
+    dimension: 1024
+    connect-timeout-seconds: 5
+    timeout-seconds: 60

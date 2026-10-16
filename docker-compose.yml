@@ -1,0 +1,234 @@
+# =============================================================================
+# 企业私有知识库 Agent（RAG）—— 基础设施编排（离线启动版）
+# 设计依据：docs/design-contract.md（FROZEN SPEC v1.0, 2026-10-14）§2
+#
+# 顶层约束：
+#   - project name = rag-agent-prod（顶层 name 字段，Compose v2 原生支持）
+#   - 独立网络 rag-agent-net（bridge，显式 name）
+#   - 数据卷显式命名（rag-mysql-data / rag-redis-data / rag-minio-data / rag-milvus-data）
+#   - 容器名固定：rag-mysql / rag-redis / rag-minio / rag-milvus /（rag-attu 本期注释）
+#
+# 镜像策略（2026-10-14 网络实测后定稿）：
+#   Docker Hub 直连被拒；镜像源 metadata 可达但 blob 下载超时；quay CDN 被阻断。
+#   本期【全部使用本机已缓存官方稳定镜像】离线启动，保证项目按时可运行。
+#   网络恢复后的升级路径见各服务注释与 docs/container-startup-plan.md §1/§9。
+# 注意：本编排【不部署 Ollama】，LLM/Embedding 复用宿主机 Ollama
+#       （容器内访问 host.docker.internal:11434）。
+# =============================================================================
+
+name: rag-agent-prod
+
+services:
+
+  # ---------------------------------------------------------------------------
+  # MySQL 8.0（本机已缓存 1.1GB；官方 MySQL 8.0 稳定线）
+  # tag 核实（2026-10-14）：官方 8.4 LTS 线最新为 8.4.12，但镜像源 blob 下载
+  #   超时不可达，本期回退到本机已缓存的 mysql:8.0。
+  #   升级指引：网络恢复后改回 mysql:8.4（镜像源同步至 8.4.9），
+  #   并 `docker compose up -d --pull always` 升级（8.0->8.4 大版本升级前需备份卷）。
+  # tag 复测（2026-10-15，prod-p3 项10）：mysql:8.4 metadata 经 docker.1panel.live 可达
+  #   （20.2s）、docker.1ms.run 可达（81s）；Docker Hub 直连仍 32s 超时。blob 实测
+  #   （同链 redis:alpine ~60MB）两路镜像源 ~40 分钟零进展，判定 blob 下载仍受限，
+  #   维持本机 mysql:8.0。【待网络恢复执行】：docker pull mysql:8.4 → 备份 rag-mysql-data
+  #   卷 → docker compose up -d rag-mysql；启动失败/数据异常即回滚本行旧 tag mysql:8.0。
+  # 宿主机 13306 -> 容器 3306
+  # ---------------------------------------------------------------------------
+  rag-mysql:
+    image: mysql:8.0
+    container_name: rag-mysql
+    restart: unless-stopped
+    pull_policy: missing
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      TZ: Asia/Shanghai
+    ports:
+      - "13306:3306"
+    volumes:
+      - rag-mysql-data:/var/lib/mysql
+      # 首次初始化（空数据卷）时自动执行建表 + 种子用户；重复启动不再执行
+      - ./init/mysql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-p$$MYSQL_ROOT_PASSWORD"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+    networks:
+      - rag-agent-net
+
+  # ---------------------------------------------------------------------------
+  # Redis 7.4 alpine（本机已缓存 ~58MB；官方稳定版）
+  # tag 核实（2026-10-14）：官方最新稳定大版本为 8.8.2，
+  #   但镜像源拉取 60MB 镜像数分钟未完成（blob 超时），本期回退到本机缓存 7.4-alpine。
+  #   升级指引：网络恢复后改回 redis:8.8.2-alpine 并 --pull always 升级。
+  # tag 复测（2026-10-15，prod-p3 项10）：镜像源 tag 列表确认 8.x-alpine 最新稳定线为
+  #   8.8.3-alpine（另有更新的 8.10.2-alpine 已收录、发布极近，本次保守取 8.8 线）；
+  #   metadata 可达，blob 实测两路镜像源 ~40 分钟零进展，判定 blob 仍受限，
+  #   维持 redis:7.4-alpine。【待网络恢复执行】：docker pull redis:8.8.3-alpine
+  #   → docker compose up -d rag-redis。
+  # 宿主机 16379 -> 容器 6379（宿主机 6379 被 kb-redis 占用，必须规避）
+  # ---------------------------------------------------------------------------
+  rag-redis:
+    image: redis:7.4-alpine
+    container_name: rag-redis
+    restart: unless-stopped
+    pull_policy: missing
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}", "--appendonly", "yes"]
+    ports:
+      - "16379:6379"
+    volumes:
+      - rag-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "--no-auth-warning", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - rag-agent-net
+
+  # ---------------------------------------------------------------------------
+  # MinIO（S3 兼容对象存储；本机已缓存 250MB，RELEASE.2025-04-22T22-12-26Z）
+  # tag 核实（2026-10-14）：官方最新社区 RELEASE 为 2025-09-07T16-13-09Z，
+  #   但镜像源对 minio/minio 仓库不可达，本期使用本机缓存镜像。
+  # tag 复测（2026-10-15，prod-p3 项10）：RELEASE.2025-09-07T16-13-09Z manifest 经
+  #   docker.1panel.live 可达（24.7s，exit=0）；blob 下载链仍受限（同 redis 实测结论），
+  #   维持本机 RELEASE.2025-04-22T22-12-26Z。
+  #   【待网络恢复执行】：docker pull minio/minio:RELEASE.2025-09-07T16-13-09Z
+  #   → docker compose up -d rag-minio。
+  # pull_policy: missing —— 本地存在即不联网校验；网络恢复后可升级 tag。
+  # 宿主机 19000->9000(API)、19001->9001(Console)
+  # 桶 rag-docs 由一次性脚本/Console 创建（见 plan 文档 §6）
+  # ---------------------------------------------------------------------------
+  rag-minio:
+    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    container_name: rag-minio
+    restart: unless-stopped
+    pull_policy: missing
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    command: ["server", "/minio_data", "--console-address", ":9001"]
+    ports:
+      - "19000:9000"
+      - "19001:9001"
+    volumes:
+      - rag-minio-data:/minio_data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - rag-agent-net
+
+  # ---------------------------------------------------------------------------
+  # Milvus Standalone v2.5.4（本机已缓存 2.39GB；官方 v2.5.x standalone 稳定版）
+  # tag 核实（2026-10-14）：官方 2.5 线最新为 v2.5.27，镜像源最大同步 v2.5.9，
+  #   但 blob 拉取 50 分钟零结果，本期使用本机已缓存 v2.5.4。
+  # tag 复测（2026-10-15，prod-p3 项10）：镜像源 tag 列表确认 v2.5.27 即 v2.5.x 最新
+  #   （v2.5.0~v2.5.27 全收录），manifest 经 docker.1panel.live 可达（10.3s）；
+  #   blob 下载链仍受限，维持本机 v2.5.4。
+  #   【待网络恢复执行】：docker pull milvusdb/milvus:v2.5.27 → 确认 ETCD_USE_EMBED=true
+  #   等嵌入式 etcd 环境变量不变 → docker compose up -d rag-milvus；unhealthy 即回滚旧 tag。
+  #   本机既有 kb-milvus(v2.5.4) 即同款二进制，已实证可运行。
+  #
+  # ★ 嵌入式 etcd（本期方案）：
+  #   quay.io/blob CDN 被阻断，独立 rag-etcd 无法获取，故 Milvus 使用内置嵌入式 etcd
+  #   （ETCD_USE_EMBEDDED=true），不设置 ETCD_ENDPOINTS；etcd 数据随
+  #   /var/lib/milvus 卷持久化。网络恢复后可改回独立 rag-etcd + ETCD_ENDPOINTS。
+  #
+  # 端口映射（关键避坑！）：
+  #   宿主机 19531 -> 容器 19530（宿主机 19530 已被既有 kb-milvus 占用）
+  #   宿主机 19092 -> 容器 9091  （宿主机 9091  已被既有 kb-milvus 占用）
+  # ---------------------------------------------------------------------------
+  rag-milvus:
+    image: milvusdb/milvus:v2.5.4
+    container_name: rag-milvus
+    restart: unless-stopped
+    pull_policy: missing
+    command: ["milvus", "run", "standalone"]
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      # 嵌入式 etcd：不启动独立 etcd 容器，元数据与数据同卷持久化。
+      # ★ v2.5.4 镜像的正确开关变量名为 ETCD_USE_EMBED（非 ETCD_USE_EMBEDDED），
+      #   依据：本机既有 kb-milvus(v2.5.4) 嵌入式 etcd 正常运行的实测环境变量；
+      #   镜像内 /milvus/configs/advanced/etcd.yaml 确认存在。
+      ETCD_USE_EMBED: "true"
+      ETCD_DATA_DIR: /var/lib/milvus/etcd
+      ETCD_CONFIG_PATH: /milvus/configs/advanced/etcd.yaml
+      # 本项目用 MinIO 作为对象存储（kb-milvus 用本地存储，两种模式均受官方支持）
+      MINIO_ADDRESS: rag-minio:9000
+      MINIO_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+      MINIO_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+      MINIO_USE_SSL: "false"
+      MINIO_REGION: us-east-1
+    ports:
+      - "19531:19530"
+      - "19092:9091"
+    volumes:
+      - rag-milvus-data:/var/lib/milvus
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 30s
+      timeout: 20s
+      retries: 5
+      start_period: 120s
+    depends_on:
+      rag-minio:
+        condition: service_healthy
+    networks:
+      - rag-agent-net
+
+  # ---------------------------------------------------------------------------
+  # Attu（Milvus Web UI）—— 本期【不部署】（2026-10-14 实测）：
+  #   attuai/attu 本机镜像源未收录（registry API NAME_UNKNOWN），
+  #   Docker Hub 直连被拒，本项目网络下无法获取该镜像。
+  #   官方最新稳定 v3.0.1：https://github.com/zilliztech/attu/releases/tag/v3.0.1
+  #   网络可用后，去掉本段注释即可启用（宿主机 13000 -> 容器 3000；
+  #   依赖 rag-milvus healthy；MILVUS_URL=rag-milvus:19530，无认证）。
+  # ---------------------------------------------------------------------------
+  # rag-attu:
+  #   image: attuai/attu:v3.0.1
+  #   container_name: rag-attu
+  #   restart: unless-stopped
+  #   environment:
+  #     MILVUS_URL: rag-milvus:19530
+  #   ports:
+  #     - "13000:3000"
+  #   healthcheck:
+  #     test: ["CMD-SHELL", "node -e \"fetch('http://localhost:3000').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+  #     interval: 15s
+  #     timeout: 10s
+  #     retries: 5
+  #     start_period: 30s
+  #   depends_on:
+  #     rag-milvus:
+  #       condition: service_healthy
+  #   networks:
+  #     - rag-agent-net
+
+# ---------------------------------------------------------------------------
+# 独立 bridge 网络（显式 name，避免 Compose 自动加项目前缀造成歧义）
+# ---------------------------------------------------------------------------
+networks:
+  rag-agent-net:
+    name: rag-agent-net
+    driver: bridge
+
+# ---------------------------------------------------------------------------
+# 命名数据卷（显式 name；与 kb-* 项目卷完全隔离，互不影响）
+# 注：原契约设计的 rag-etcd-data 本期随嵌入式 etcd 方案取消
+#     （etcd 数据并入 rag-milvus-data）；网络恢复后改回独立 etcd 时再补回。
+# ---------------------------------------------------------------------------
+volumes:
+  rag-mysql-data:
+    name: rag-mysql-data
+  rag-redis-data:
+    name: rag-redis-data
+  rag-minio-data:
+    name: rag-minio-data
+  rag-milvus-data:
+    name: rag-milvus-data

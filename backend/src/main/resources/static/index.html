@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>企业私有知识库 Agent</title>
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+
+<!-- 顶栏：产品名 + 用户切换 + 健康状态 -->
+<header class="topbar">
+  <div class="brand">企业私有知识库 <span class="brand-sub">RAG Agent 控制台</span></div>
+  <div class="top-right">
+    <label class="user-switch">当前用户
+      <select id="userSelect">
+        <option value="alice">alice（管理员）</option>
+        <option value="bob">bob（普通成员）</option>
+      </select>
+    </label>
+    <div id="healthBox" class="health-box" title="系统健康状态">
+      <span id="healthDot" class="dot"></span>
+      <span id="healthText">检测中…</span>
+    </div>
+  </div>
+</header>
+
+<!-- 页签导航 -->
+<nav class="tabs">
+  <button class="tab active" data-tab="chat">对话</button>
+  <button class="tab" data-tab="docs">知识库</button>
+  <button class="tab" data-tab="approvals">审批</button>
+  <button class="tab" data-tab="eval">评测</button>
+</nav>
+
+<main class="main">
+
+  <!-- ===== 对话页签 ===== -->
+  <section id="pane-chat" class="pane active">
+    <!-- 左侧：会话列表 -->
+    <aside class="session-pane">
+      <div class="session-head">
+        <span>会话列表</span>
+        <button id="newSessionBtn" class="btn small" type="button">+ 新建</button>
+      </div>
+      <ul id="sessionList" class="session-list"></ul>
+    </aside>
+    <!-- 右侧：消息区 + 输入框 -->
+    <div class="chat-pane">
+      <div id="msgList" class="msg-list">
+        <div class="empty-tip">选择左侧会话或直接发送问题开始对话</div>
+      </div>
+      <form id="chatForm" class="chat-input">
+        <input id="chatInput" type="text" placeholder="输入问题，Enter 发送（流式回答）…" autocomplete="off">
+        <button id="sendBtn" class="btn primary" type="submit">发送</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- ===== 知识库页签 ===== -->
+  <section id="pane-docs" class="pane">
+    <div id="dropZone" class="dropzone">
+      拖拽文件到此处上传，或 <span class="link-text">点选文件</span>
+      <input id="fileInput" type="file" hidden>
+    </div>
+    <div class="upload-row">
+      <input id="docTitle" type="text" placeholder="文档标题（可选，默认取文件名）" class="grow">
+      <button id="uploadBtn" class="btn primary" type="button">上传</button>
+      <button id="refreshDocsBtn" class="btn" type="button">刷新</button>
+    </div>
+    <table class="data-table">
+      <thead>
+        <tr><th>标题</th><th>文件名</th><th>状态</th><th>分片数</th><th>所有者</th><th>时间</th><th>操作</th></tr>
+      </thead>
+      <tbody id="docsTbody">
+        <tr><td colspan="7" class="empty-cell">暂无文档</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ===== 审批页签 ===== -->
+  <section id="pane-approvals" class="pane">
+    <div class="pane-head">
+      <h3>待审批列表</h3>
+      <button id="refreshApprBtn" class="btn" type="button">刷新</button>
+    </div>
+    <div id="approvalList" class="approval-list"></div>
+  </section>
+
+  <!-- ===== 评测页签 ===== -->
+  <section id="pane-eval" class="pane">
+    <div class="pane-head">
+      <h3>评测（测试集 demo）</h3>
+      <button id="runEvalBtn" class="btn primary" type="button">运行评测</button>
+    </div>
+    <div id="evalMetrics" class="metric-cards"></div>
+    <table class="data-table">
+      <thead>
+        <tr><th style="width:45%">问题</th><th>命中</th><th>说明</th></tr>
+      </thead>
+      <tbody id="evalCasesTbody">
+        <tr><td colspan="3" class="empty-cell">点击「运行评测」开始</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+</main>
+
+<!-- 轻量 toast -->
+<div id="toast" class="toast"></div>
+
+<script src="js/app.js"></script>
+</body>
+</html>

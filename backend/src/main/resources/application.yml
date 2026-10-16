@@ -1,0 +1,246 @@
+# ============================================================================
+# 企业私有知识库 Agent —— 本地（宿主机直跑）配置
+# 端口/凭据全部与冻结契约 docs/design-contract.md §1/§2 一致，禁止改端口
+# ============================================================================
+server:
+  # SpringBoot 对外端口（契约：宿主机 18080）
+  port: 18080
+
+spring:
+  application:
+    name: rag-agent
+  # P4c：关键陷阱——仅引入 spring-boot-starter-amqp 就会触发 RabbitAutoConfiguration
+  # 自动创建 ConnectionFactory/RabbitTemplate 并尝试连 broker。这里全局排除，
+  # MQ 全部 Bean 改由 config/RabbitMqConfig 在 rag.approval.executor=mq 时条件提供；
+  # 默认 async 模式因此零 MQ Bean、零连接尝试。
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.amqp.RabbitAutoConfiguration
+  # ---------- P4c：RabbitMQ 连接（仅 executor=mq 时被 RabbitMqConfig 读取；async 模式不连接） ----------
+  # mq 模式连宿主映射端口：AMQP 15672→容器 5672（详见 docs/prod-p4c.md / container-startup-plan.md）
+  rabbitmq:
+    host: localhost
+    port: 15672
+    username: ragmq
+    password: ragmq2026
+    virtual-host: /
+  # ---------- MySQL（契约：localhost:13306 / root / rag_root_2026 / 库 rag_agent） ----------
+  datasource:
+    url: jdbc:mysql://localhost:13306/rag_agent?useSSL=false&serverTimezone=Asia/Shanghai&characterEncoding=utf8&allowPublicKeyRetrieval=true&useUnicode=true
+    username: root
+    password: rag_root_2026
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  # ---------- Redis（契约：localhost:16379，密码 ragredis2026） ----------
+  data:
+    redis:
+      host: localhost
+      port: 16379
+      password: ragredis2026
+      database: 0
+  # ---------- JPA ----------
+  jpa:
+    hibernate:
+      # P2 项5：关闭自动建表/改表，schema 一律由 Flyway 版本化迁移管理。
+      # 演示代码（Demo）：auto/update 自动建表，便于快速启动；
+      # 生产推荐写法（Prod）：ddl-auto=none + Flyway，所有结构变更走 V{n}__*.sql。
+      ddl-auto: none
+    open-in-view: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.MySQLDialect
+        # 打印 SQL 便于演示排查（生产关闭）
+        show_sql: false
+  # ---------- P2 项5：Flyway 数据库迁移 ----------
+  flyway:
+    enabled: true
+    # 迁移脚本位置（默认即 classpath:db/migration，显式写出便于排查）
+    locations: classpath:db/migration
+    # 既有库兼容：schema 已存在但无 flyway_schema_history 时，先打 baseline 标记再迁移。
+    # baseline-version=0：把存量 schema 基线记为 0，随后 V1(>0)/V2 正常应用；
+    # V1 的 CREATE TABLE IF NOT EXISTS 对存量库为 no-op，数据不丢；V2 负责给老表补列。
+    baseline-on-migrate: true
+    baseline-version: 0
+    # 迁移失败即启动失败（fail-fast，禁止带病上线）
+    fail-on-missing-locations: true
+  # ---------- 文件上传限制（演示放宽到 50MB） ----------
+  servlet:
+    multipart:
+      max-file-size: 50MB
+      max-request-size: 50MB
+
+# ============================================================================
+# 业务自定义配置（rag.*）——全部可通过环境变量覆盖，容器模式见 application-docker.yml
+# ============================================================================
+rag:
+  # ---------- Milvus 向量库（契约：宿主机 gRPC localhost:19531，无认证） ----------
+  milvus:
+    uri: http://localhost:19531
+    collection: rag_chunks
+    # 连接超时（毫秒）
+    connect-timeout-ms: 5000
+  # ---------- MinIO 对象存储（契约：localhost:19000，minioadmin/minioadmin，桶 rag-docs） ----------
+  minio:
+    endpoint: http://localhost:19000
+    access-key: minioadmin
+    secret-key: minioadmin
+    bucket: rag-docs
+  # ---------- LLM（契约：宿主机 Ollama OpenAI 兼容端点） ----------
+  llm:
+    base-url: http://localhost:11434/v1
+    # P5 网关通用化：网关类型（openai-compat=默认；未来原生协议实现类按 gateway-type 条件装配切换）
+    gateway-type: openai-compat
+    # API Key（本地 Ollama 不需要；空则不发 Authorization 头。生产走环境变量 RAG_LLM_API_KEY，勿明文入库）
+    api-key: ${RAG_LLM_API_KEY:}
+    # 模型名（2026-10-15 环境基线对齐）：原冻结配置 qwen2.5-3b-instruct 已随本机 Ollama
+    # 模型变更被移除（现存 qwen3-8b / qwen3-4b / bge-m3），默认配置重启即 LLM 404，故对齐为 qwen3-4b:latest。
+    # 生产推荐写法：模型名放环境变量/配置中心（rag.llm.model），不写死在 yml。
+    model: qwen3-4b:latest
+    # P5：连接超时（秒，快速暴露网络不通）；读取超时（秒，qwen3 带 thinking 首包慢，留足）
+    connect-timeout-seconds: 5
+    # 单次问答超时（秒）——读取超时
+    timeout-seconds: 120
+    # 采样参数（演示固定值）
+    temperature: 0.1
+  # ---------- Embedding（契约：bge-m3，维度 1024） ----------
+  embedding:
+    base-url: http://localhost:11434/v1
+    # P5：与 LLM 同构的网关分组；dimension 与 Milvus collection 强绑定，改动须重建 collection
+    gateway-type: openai-compat
+    api-key: ${RAG_EMBEDDING_API_KEY:}
+    model: bge-m3
+    dimension: 1024
+    connect-timeout-seconds: 5
+    timeout-seconds: 60
+  # ---------- 分片参数（契约 §4/§6：500 字 / 重叠 50） ----------
+  chunk:
+    size: 500
+    overlap: 50
+  # ---------- 检索参数 ----------
+  retrieval:
+    top-k: 5
+    # 会话近期消息窗口（Redis list，演示值；生产需配合摘要压缩）
+    session-recent-window: 10
+    # ===== P2 混合检索（向量 + BM25 + RRF + Reranker） =====
+    # 向量召回 topK（Milvus ANN）
+    vector-top-k: 8
+    # BM25 关键词召回 topK（内存倒排，jieba 分词）
+    bm25-top-k: 8
+    # RRF 融合常数 k（论文标准值 60）
+    rrf-k: 60
+    # 精排后最终进入 prompt 的片段数
+    rerank-top-n: 5
+    # Reranker 选择：demo=jieba 词重叠演示；llm=LLM 打分（默认关闭，生产建议交叉编码器）
+    reranker: demo
+    # P3 项8：中文分词器选择。jieba=默认（保持既有召回行为）；hanlp=HanLP portable-1.8.6
+    # 注意：切换后须重建 BM25 索引（重启 + 重传文档），否则查询/索引 token 口径不一致。
+    tokenizer: jieba
+  # ---------- Agent 状态机（P2：自研 ReAct 循环） ----------
+  agent:
+    # ReAct 最大循环步数（防死循环）
+    max-steps: 8
+    # 上下文 token 预算（MessageTruncator 滑窗截断）
+    max-context-tokens: 6000
+    # 工具调用策略：tools_first=原生 OpenAI tools 参数；prompt_json=Prompt-JSON 兜底
+    tool-strategy: tools_first
+    # 单条工具输出最大字符数（超出截断）
+    tool-output-max-chars: 1500
+  # ---------- 天气 API（P2 子代理预留配置，P1 仅读取不调用） ----------
+  weather:
+    forecast-url: https://api.open-meteo.com/v1/forecast
+    geo-url: https://geocoding-api.open-meteo.com/v1/search
+  # ---------- 可观测（P3：traceId 日志 / tool_records / bad_cases 规则开关） ----------
+  obs:
+    # 可观测总开关（关闭后不写 tool_records/bad_cases、不聚合指标）
+    enabled: true
+    # 检索零命中是否登记坏例
+    badcase-zero-hit: true
+    # 工具执行异常是否登记坏例
+    badcase-tool-error: true
+    # tool_records 单行 input/output 截断长度（MEDIUMTEXT 安全）
+    max-record-chars: 2000
+  # ---------- 评测（P3：demo.json 测试集 + recall@k） ----------
+  eval:
+    test-set: eval/demo.json
+    top-k: 5
+  # ---------- 人工审批（P3 HITL：高危工具挂起审批） ----------
+  approval:
+    # 总开关：关闭后高危工具直接执行（仅限本地调试，演示保持 true）
+    require-approval: true
+    # 需审批的高危工具名清单
+    high-risk-tools: delete_doc
+    # P2 项4：审批通过后高危工具异步执行线程池（单实例内存队列；多实例需迁移 MQ）
+    execution:
+      core-pool-size: 2
+      max-pool-size: 4
+      queue-capacity: 100
+      keep-alive-seconds: 60
+    # P4c：审批任务投递模式。
+    #   async = 默认：投递到内存线程池（零外部依赖，重启丢 QUEUED 任务，单实例够用）；
+    #   mq    = 发布持久化消息到 RabbitMQ，消费者幂等执行（重启不丢、可水平扩展）。
+    # 切换为 mq 前须先拉起 rag-rabbitmq 容器（见 container-startup-plan.md，前置=网络恢复后 docker pull）。
+    executor: async
+  # ---------- P2 项6：工具执行防护（统一超时 + 只读重试） ----------
+  tool:
+    # 外部 HTTP/向量调用默认超时（秒）：WeatherTool 等 WebClient 调用统一采用
+    timeout-seconds: 15
+    # 只读工具瞬态错误最大尝试次数（含首次）：2 = 失败后重试 1 次
+    retry-max-attempts: 2
+    # 重试退避固定间隔（毫秒）
+    retry-backoff-ms: 300
+  # ---------- P1 项1：认证（演示登录态 token） ----------
+  auth:
+    # token 在 Redis 的 key 前缀（完整 key = auth:token:{token} → 结构化 JSON）；值含冒号必须加引号
+    token-key-prefix: "auth:token:"
+    # token TTL（小时），演示 24h
+    token-ttl-hours: 24
+    # R2 阶段B-B1：种子用户默认演示密码（DataSeeder 启动时为 alice/bob backfill BCrypt 哈希）。
+    # 生产推荐：初始密码走首次登录强制改密流程，不在配置里写死。
+    seed-demo-password: rag123456
+    # R2-B2：IP 漂移严格开关。false=IP 变化仅告警放行（演示默认，兼容 NAT 出口漂移）；
+    # true=严格模式 IP 不一致直接拒绝（TOKEN_DEVICE_MISMATCH，生产固定办公网/VPN 再开）。
+    ip-strict: false
+    # R2-B3：滑动续期。resolve 成功且剩余 TTL < threshold 时，把 token 寿命续回满额。
+    sliding-renewal-enabled: true
+    sliding-renewal-threshold-seconds: 21600   # 6h：24h token 在最后 6h 内有活动即续满
+    # R2-B1：改密纪元 key 前缀（改密后旧 token 即刻失效，等价于无黑名单服务端方案）
+    token-epoch-key-prefix: "auth:epoch:"
+  # ---------- P1 项2：上传校验 ----------
+  upload:
+    # 扩展名白名单（小写不含点）
+    allowed-extensions: pdf,txt,md,doc,docx
+    # 大小上限（字节），50MB = 50*1024*1024，与 spring.servlet.multipart.max-file-size 对齐
+    max-file-size-bytes: 52428800
+  # ---------- P3 项9：删除一致性（软删除 + 回收站 + 发件箱） ----------
+  recycle:
+    # 回收站保留期（天）：软删除后超过该天数由定时任务自动彻底清理（purge）
+    retention-days: 7
+    # 过期自动清理开关。
+    # 演示代码（Demo）：默认开启，每天凌晨 3 点扫描并 purge 过期文档；
+    # 生产推荐写法（Prod）：清理动作改事件驱动（删除 N 天后发延迟消息）或交给独立
+    # 清理服务/定时任务平台（XXL-Job），多实例下用分布式锁避免重复 purge。
+    auto-purge-enabled: true
+  # ---------- A2：发件箱补偿重扫（审查报告 R2 观察#4） ----------
+  outbox:
+    rescan:
+      # 补偿重扫开关
+      enabled: true
+      # 重扫间隔（毫秒），fixedDelay：上一轮结束到下一轮开始（默认 60s）
+      fixed-delay-ms: 60000
+      # 单条 FAILED 最大自动补偿次数，达到转人工（NEEDS_MANUAL）
+      max-attempts: 3
+      # 退避基数（毫秒）：第 n 次补偿前需距上次更新 base * 2^attempts
+      backoff-base-ms: 10000
+
+# OpenAPI 文档路径
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+
+logging:
+  level:
+    root: INFO
+    com.rag.agent: INFO
+  # P3：日志注入 MDC traceId（TraceFilter 写入），实现全链路日志串联
+  # 演示代码（Demo）：仅 pattern 拼接 traceId；生产推荐接 Micrometer Tracing 透传上下游
+  pattern:
+    level: "%5p [%X{traceId:-}]"

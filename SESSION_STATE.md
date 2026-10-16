@@ -1,0 +1,56 @@
+# 工作状态快照 —— 阶段 C 代码就绪完成（容器落地待网络恢复）✅
+
+> 更新时间：2026-10-16（阶段 C 代码就绪已交付并验证）
+> 状态：**5 项观察建议全部落地（A/B/C 代码侧完成）；MQ 容器落地（镜像拉取+compose+真实联调）待网络恢复执行**。
+
+---
+
+## 最终结论
+
+- 测试数演进：**103 → 114（阶段 A）→ 127（阶段 B）**，每阶段构建全绿、独立对抗复核通过、**E2E 10/10 PASS**
+- 后端运行中（PID 26532，18080 健康 UP），4 容器 healthy 与 kb-* 零冲突
+- 阶段 C（MQ 持久化）：方案报告 docs/prod-p4c.md 已交付，**双前置：用户确认 + rabbitmq 镜像网络恢复**，未确认前不新增容器/依赖
+
+## 阶段 A/B 落地摘要
+
+| 阶段 | 落地内容 | 构建 | 对抗复核 |
+|---|---|---|---|
+| **A** 快速落地 | ① 独立错误码 2008/2009/2010（弃用 DOC_UPLOAD_FAILED）；② OutboxCompensationScheduler 自动补偿重扫（60s 周期、幂等补偿、指数退避、超限转 NEEDS_MANUAL 告警+bad case，实测 75s 内 FAILED 被补偿为 SUCCEEDED）；③ HanLP 内嵌词典打入 classpath（946ms 加载、无网络依赖），切换端到端实测（BM25 命中 docId=24），已切回默认 jieba | 114/114 | ✅ 全 PASS |
+| **B** 认证增强 | ① BCrypt（spring-security-crypto 6.5.1，Flyway V4 password_hash，种子密码 rag123456，错密码/用户不存在同返 1007 防枚举）；② token 结构化（userId/deviceFingerprint/loginIp/issuedAt/ttl/pwdEpoch），换指纹 1008 拒绝、IP 漂移默认告警可切严格；③ 黑名单结论（Redis 服务端 token 天然即时失效，黑名单冗余；换 JWT 再引入）+ 滑动续期 + 新增 change-password（改密后旧 token 全失效） | 127/127 | ✅ 全矩阵 PASS |
+
+## 阶段 C 方案要点（待确认）
+
+- 动机：@Async 内存线程池重启丢 QUEUED/RUNNING 任务，多实例需持久化消息
+- 容器：`rag-rabbitmq`（rabbitmq:3.13-management）、卷 rag-rabbitmq-data、复用 rag-agent-net；端口已实测 15672/25672 空闲（AMQP 15672→5672、Management 25672→15672）
+- 依赖：spring-boot-starter-amqp（Spring AMQP 3.2.5 / amqp-client 5.25.0）
+- 设计：approve 发布持久化消息，消费者以 approval_id 幂等键（非 QUEUED 直接 ack 跳过），状态与现有对齐，有限重试+DLX/DLQ 死信
+- 切换/回滚：`rag.approval.executor=async|mq` 配置开关，保留现线程池代码
+- 关键前置：本机无 rabbitmq 镜像缓存 + blob 下载网络受限 → 确认后仍需网络恢复先拉镜像
+- 待用户拍板：①是否引入 MQ 容器 ②端口 15672/25672 ③管理凭据 ragmq/ragmq2026 ④DLQ 人工重放本期是否需要
+
+## 新增接口与错误码
+
+- 新增接口：`POST /api/auth/change-password`
+- 新增错误码：1006 PASSWORD_NOT_SET / 1007 AUTH_FAILED / 1008 TOKEN_DEVICE_MISMATCH；2008 DOC_SOFT_DELETE_FAILED / 2009 DOC_RESTORE_FAILED / 2010 DOC_PURGE_FAILED
+- 变更：login password 必填（演示密码 rag123456）；token 可选绑定 X-Device-Fingerprint
+
+## 如何验证（用户视角）
+
+1. `cd backend; mvn clean package` → BUILD SUCCESS 127 测试全绿
+2. `POST /api/auth/login {"userId":"alice","password":"rag123456"}` → token
+3. `scripts\e2e-demo.ps1` → 10/10 PASS
+4. 认证对抗：错密码 1007 / 换指纹 1008 / change-password 后旧 token 401
+5. 补偿：手置 outbox FAILED → 60s 内自动补偿 SUCCEEDED
+6. 完整断言见 docs/prod-p4a.md / prod-p4b.md / prod-p4c.md / acceptance-summary.md / g1-verification.md
+
+## 恢复接续步骤（下次会话照做）
+
+1. 读本文件恢复上下文。
+2. `peek_task_progress(["o_000EMjKVCtT"])` 查最新进度（其 ID 未变，可唤醒待命）。
+3. 阶段 C 决策若已确认：网络恢复 + 拉取 rabbitmq 镜像后，唤醒执行 Agent 按 prod-p4c.md 实施；未确认则保持现状。
+4. 用户新指令正常处理；遇需用户决策的分叉先报告。
+
+## 执行架构存档
+
+- 组织型 Agent：`o_000EMjKVCtT`（可唤醒待命；三轮任务均已闭环：完整开发 → 生产化 P1-P3 → 观察建议 A/B，阶段 C 待确认）
+- 历史诚实披露：多轮工具桥接环境级挂起均已按止损协议闭环，无工作丢失；Ollama 曾意外退出已重启（建议守护）

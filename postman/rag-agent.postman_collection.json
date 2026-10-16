@@ -1,0 +1,523 @@
+{
+  "info": {
+    "_postman_id": "a1b2c3d4-0000-4000-8000-ragagent0001",
+    "name": "企业私有知识库 Agent",
+    "description": "RAG Agent 接口集合（R2 阶段B 版）。基础地址 baseUrl=http://localhost:18080。R2-B1 起：先跑 Auth/Login（body 带 password，种子用户密码 rag123456）换取 token（自动写入集合变量 token），其余请求默认带 X-Auth-Token: {{token}}。R2-B2：登录时若带 X-Device-Fingerprint 头，后续请求必须带同一指纹，否则 401(1008)。X-User-Id 为 @Deprecated 兼容回退头；?userId= 与 body userId 已全部移除。字段以 docs/api.md 与后端实读为准。",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:18080", "type": "string" },
+    { "key": "token", "value": "", "type": "string" },
+    { "key": "userId", "value": "alice", "type": "string" },
+    { "key": "sessionId", "value": "9", "type": "string" },
+    { "key": "docId", "value": "1", "type": "string" },
+    { "key": "approvalId", "value": "1", "type": "string" }
+  ],
+  "item": [
+    {
+      "name": "Auth (P1 新增)",
+      "item": [
+        {
+          "name": "登录 /api/auth/login",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Device-Fingerprint", "value": "postman-dev-001", "description": "可选；带上后 token 与该指纹强绑定，后续请求须带同一指纹" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": \"alice\",\n  \"password\": \"rag123456\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/login",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "auth", "login"]
+            },
+            "description": "免认证。R2-B1 起 password 必填（种子用户默认演示密码 rag123456）。返回 {token, userId, displayName}；token 自动写入集合变量 token。密码错误/用户不存在同返 code=1007。"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json && json.code === 0 && json.data && json.data.token) {",
+                  "  pm.collectionVariables.set('token', json.data.token);",
+                  "  console.log('token 已写入集合变量:', json.data.token.slice(0,12) + '...');",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "当前用户 /api/auth/me",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-Auth-Token", "value": "{{token}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/me",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "auth", "me"]
+            },
+            "description": "返回 {userId, displayName, role}。"
+          }
+        },
+        {
+          "name": "登出 /api/auth/logout",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "X-Auth-Token", "value": "{{token}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/logout",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "auth", "logout"]
+            },
+            "description": "删 Redis token；之后同一 token 访问受保护接口返回 401(1005)。"
+          }
+        },
+        {
+          "name": "修改密码 /api/auth/change-password",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Auth-Token", "value": "{{token}}" },
+              { "key": "X-Device-Fingerprint", "value": "postman-dev-001" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"oldPassword\": \"rag123456\",\n  \"newPassword\": \"new-pass-123\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/change-password",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "auth", "change-password"]
+            },
+            "description": "R2-B1 可选演示端点。校验旧密码后写新 BCrypt 哈希，并使该用户所有已发 token 即刻失效（改密纪元+1）；成功后需重新登录换 token。"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Health",
+      "item": [
+        {
+          "name": "健康检查 /api/health（免认证）",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/health",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "health"]
+            },
+            "description": "免认证白名单。探测 mysql/redis/milvus/minio/ollama 五项依赖 UP/DOWN，全 UP 时 status=UP。"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Docs",
+      "item": [
+        {
+          "name": "上传文档 /api/docs/upload",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "X-Auth-Token", "value": "{{token}}" }
+            ],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "file", "type": "file", "src": "../../sample-docs/员工手册.txt" },
+                { "key": "title", "value": "员工手册.txt", "type": "text" }
+              ]
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/docs/upload",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "docs", "upload"]
+            },
+            "description": "multipart 上传。P1 项2：扩展名白名单(pdf/txt/md/doc/docx)+Tika 字节 MIME 双检+50MB/空文件校验，伪装扩展名返回 2005、空文件 2007。上传者取 X-Auth-Token 解析用户。"
+          }
+        },
+        {
+          "name": "文档列表 /api/docs",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-Auth-Token", "value": "{{token}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/docs",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "docs"]
+            },
+            "description": "按当前认证用户 owner 过滤。P1 起不再带 ?userId=。"
+          }
+        },
+        {
+          "name": "删除文档 /api/docs/:docId",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              { "key": "X-Auth-Token", "value": "{{token}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/docs/{{docId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "docs", "{{docId}}"]
+            },
+            "description": "P3 项9：软删除——移入回收站（默认保留 7 天），MinIO 原文件保留，Milvus/BM25 检索资源立即移除。之后到 Recycle 文件夹 restore 或 purge。经 Agent 聊天触发的删除走人工审批（Approvals 文件夹），批准后同样软删除。"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Recycle (P3 项9 新增)",
+      "item": [
+        {
+          "name": "回收站列表 /api/recycle",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-Auth-Token", "value": "{{token}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/recycle?page=0&limit=20",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "recycle"],
+              "query": [
+                { "key": "page", "value": "0" },
+                { "key": "limit", "value": "20" }
+              ]
+            },
+            "description": "P3 项9：当前用户的软删除文档分页列表。data={records[{docId,title,filename,status,ownerId,deletedAt,deletedBy,deletedReason}],total,page,size}。无 token 返回 401(1002)。"
+          }
+        },
+        {
+          "name": "恢复文档 /api/recycle/:docId/restore",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "X-Auth-Token", "value": "{{token}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/recycle/{{docId}}/restore",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "recycle", "{{docId}}", "restore"]
+            },
+            "description": "P3 项9：从 MinIO 回读原文件重新解析+embedding+重插 Milvus+重建 BM25，清空 deleted_at。恢复后 /api/docs 与检索立即可见。outbox 记 RESTORE。"
+          }
+        },
+        {
+          "name": "彻底删除 /api/recycle/:docId/purge",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "X-Auth-Token", "value": "{{token}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/recycle/{{docId}}/purge",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "recycle", "{{docId}}", "purge"]
+            },
+            "description": "P3 项9：删 MinIO 对象 + MySQL 行(含权限行) + outbox 记 PURGE，不可恢复。执行前文档须处于软删状态（先 DELETE /api/docs/:docId 移入回收站）。"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Sessions",
+      "item": [
+        {
+          "name": "创建会话 /api/sessions",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Auth-Token", "value": "{{token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"员工制度咨询\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/sessions",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "sessions"]
+            },
+            "description": "P1 起 body 不再接受 userId。返回 sessionId，填入集合变量 sessionId。"
+          }
+        },
+        {
+          "name": "会话列表 /api/sessions",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-Auth-Token", "value": "{{token}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/sessions",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "sessions"]
+            }
+          }
+        },
+        {
+          "name": "会话消息 /api/sessions/:id/messages",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-Auth-Token", "value": "{{token}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/sessions/{{sessionId}}/messages",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "sessions", "{{sessionId}}", "messages"]
+            }
+          }
+        },
+        {
+          "name": "删除会话 /api/sessions/:id",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              { "key": "X-Auth-Token", "value": "{{token}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/sessions/{{sessionId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "sessions", "{{sessionId}}"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Chat",
+      "item": [
+        {
+          "name": "同步问答 /api/chat（知识库）",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Auth-Token", "value": "{{token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sessionId\": {{sessionId}},\n  \"message\": \"请假的流程是什么？\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/chat",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "chat"]
+            },
+            "description": "RAG 意图：agentSteps 含 SUB_AGENT(RAG)。"
+          }
+        },
+        {
+          "name": "同步问答 /api/chat（天气）",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Auth-Token", "value": "{{token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sessionId\": {{sessionId}},\n  \"message\": \"今天乌鲁木齐天气怎么样？\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/chat",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "chat"]
+            }
+          }
+        },
+        {
+          "name": "同步问答 /api/chat（高危删除→审批）",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Auth-Token", "value": "{{token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sessionId\": {{sessionId}},\n  \"message\": \"帮我把文档 {{docId}} 删除掉\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/chat",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "chat"]
+            },
+            "description": "HIGH_RISK：reply 提示「高危操作需人工审批…审批编号 N」，把 N 填入集合变量 approvalId，再到 Approvals 文件夹批准。"
+          }
+        },
+        {
+          "name": "SSE 流式 /api/chat/stream",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-Auth-Token", "value": "{{token}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/chat/stream?sessionId={{sessionId}}&message=请假的流程是什么？",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "chat", "stream"],
+              "query": [
+                { "key": "sessionId", "value": "{{sessionId}}" },
+                { "key": "message", "value": "请假的流程是什么？" }
+              ]
+            },
+            "description": "SSE：event:step → event:delta* → event:done → data:[DONE]。命令行可用 curl.exe -N 拉取。"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Approvals",
+      "item": [
+        {
+          "name": "待审批列表 /api/approvals/pending",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-Auth-Token", "value": "{{token}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/approvals/pending",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "approvals", "pending"]
+            },
+            "description": "P1 起不再带 ?userId=：申请人 = token 解析用户。"
+          }
+        },
+        {
+          "name": "批准 /api/approvals/:id/approve",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Auth-Token", "value": "{{token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"note\": \"确认删除\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/approvals/{{approvalId}}/approve",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "approvals", "{{approvalId}}", "approve"]
+            },
+            "description": "P2 项4：仅置位+异步执行，立即返回 status=APPROVED, executionState=QUEUED（不带 finalAnswer）。P1 项3：对同一单重复/并发 approve 返回 code=3003。批准后请轮询「审批详情」拿执行结果。"
+          }
+        },
+        {
+          "name": "审批详情(轮询异步执行) /api/approvals/:id",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-Auth-Token", "value": "{{token}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/approvals/{{approvalId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "approvals", "{{approvalId}}"]
+            },
+            "description": "P2 项4：approve 后轮询直到 executionState=SUCCEEDED(读 finalAnswer) 或 FAILED(读 errorMessage/errorCode)。executionState: QUEUED→RUNNING→SUCCEEDED/FAILED。P2 项7：上下文丢失时 executionState=FAILED、errorCode=APPROVAL_CONTEXT_LOST 且不执行删除。"
+          }
+        },
+        {
+          "name": "拒绝 /api/approvals/:id/reject",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Auth-Token", "value": "{{token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"该文档仍在被引用，暂不删除\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/approvals/{{approvalId}}/reject",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "approvals", "{{approvalId}}", "reject"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Observability",
+      "item": [
+        {
+          "name": "指标 /api/observability/metrics",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-Auth-Token", "value": "{{token}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/observability/metrics",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "observability", "metrics"]
+            }
+          }
+        },
+        {
+          "name": "坏例 /api/badcases",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-Auth-Token", "value": "{{token}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/badcases?limit=20",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "badcases"],
+              "query": [
+                { "key": "limit", "value": "20" }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Eval",
+      "item": [
+        {
+          "name": "运行评测 /api/eval/run",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Auth-Token", "value": "{{token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"testSet\": \"demo\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/eval/run",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "eval", "run"]
+            },
+            "description": "返回 metrics{recallAtK,precisionAtK,mrr,hallucinationRate} 与 cases[{question,hit,reason}]。实跑 LLM/检索，耗时较长。"
+          }
+        }
+      ]
+    }
+  ]
+}
