@@ -14,8 +14,10 @@ import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
  * 生产推荐（Prod）：P2 接入 Nacos 后改为独立进程 + 注册中心发现，与 gateway 通过 RPC 通信。
  * ============================================================================
  */
-@SpringBootApplication
-@ConfigurationPropertiesScan("com.rag.agent.config")
+@SpringBootApplication(scanBasePackages = {
+        "com.rag.common", "com.rag.rag", "com.rag.agent"})
+@ConfigurationPropertiesScan({
+        "com.rag.common.config", "com.rag.rag.config", "com.rag.agent.config"})
 public class AgentApplication {
     public static void main(String[] args) {
         SpringApplication.run(AgentApplication.class, args);

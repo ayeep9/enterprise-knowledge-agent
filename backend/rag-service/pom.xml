@@ -21,6 +21,15 @@
             <groupId>com.rag</groupId>
             <artifactId>common-core</artifactId>
         </dependency>
+        <!-- P2：Nacos 注册发现 + 配置中心 -->
+        <dependency>
+            <groupId>com.alibaba.cloud</groupId>
+            <artifactId>spring-cloud-starter-alibaba-nacos-discovery</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.alibaba.cloud</groupId>
+            <artifactId>spring-cloud-starter-alibaba-nacos-config</artifactId>
+        </dependency>
         <!-- Milvus / MinIO / Tika / 分词 -->
         <dependency>
             <groupId>io.milvus</groupId>

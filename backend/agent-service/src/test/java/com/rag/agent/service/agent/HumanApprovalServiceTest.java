@@ -1,15 +1,15 @@
 package com.rag.agent.service.agent;
 
-import com.rag.agent.config.ObsProperties;
-import com.rag.agent.entity.ApprovalEntity;
-import com.rag.agent.repository.ApprovalRepository;
-import com.rag.agent.service.llm.Usage;
-import com.rag.agent.service.obs.BadCaseService;
-import com.rag.agent.service.obs.MetricsService;
-import com.rag.agent.service.obs.TokenUsageRecorder;
-import com.rag.agent.service.session.SessionService;
-import com.rag.agent.service.tool.Tool;
-import com.rag.agent.service.tool.ToolRegistry;
+import com.rag.common.config.ObsProperties;
+import com.rag.common.entity.ApprovalEntity;
+import com.rag.common.repository.ApprovalRepository;
+import com.rag.common.llm.Usage;
+import com.rag.common.obs.BadCaseService;
+import com.rag.common.obs.MetricsService;
+import com.rag.common.obs.TokenUsageRecorder;
+import com.rag.common.session.SessionService;
+import com.rag.rag.tool.Tool;
+import com.rag.rag.tool.ToolRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -81,7 +81,7 @@ class HumanApprovalServiceTest {
         sessionService = Mockito.mock(SessionService.class);
         MetricsService metrics = new MetricsService(new ObsProperties());
         BadCaseService badCase = new BadCaseService(Mockito.mock(
-                com.rag.agent.repository.BadCaseRepository.class), new ObsProperties(), metrics);
+                com.rag.common.repository.BadCaseRepository.class), new ObsProperties(), metrics);
         // P4c：执行逻辑提炼到 ApprovalExecutionService（@Async 与 MQ 共用）
         executionService = new ApprovalExecutionService(repo, ctxService, stateMachine, toolRegistry,
                 recorder, metrics, badCase, sessionService);
@@ -255,10 +255,10 @@ class HumanApprovalServiceTest {
         when(repo.casResolvePENDING(anyLong(), anyString(), anyString(), any(LocalDateTime.class)))
                 .thenReturn(0);
 
-        com.rag.agent.common.BizException ex = org.junit.jupiter.api.Assertions.assertThrows(
-                com.rag.agent.common.BizException.class,
+        com.rag.common.BizException ex = org.junit.jupiter.api.Assertions.assertThrows(
+                com.rag.common.BizException.class,
                 () -> service.approve(100L, "admin", null));
-        assertEquals(com.rag.agent.common.ErrorCode.APPROVAL_STATE_CHANGED.getCode(),
+        assertEquals(com.rag.common.ErrorCode.APPROVAL_STATE_CHANGED.getCode(),
                 ex.getErrorCode().getCode());
         // 抢锁失败 → 绝不执行高危工具、绝不写会话消息
         verify(toolRegistry, never()).get(anyString());
@@ -272,10 +272,10 @@ class HumanApprovalServiceTest {
         when(repo.casResolvePENDING(anyLong(), anyString(), anyString(), any(LocalDateTime.class)))
                 .thenReturn(0);
 
-        com.rag.agent.common.BizException ex = org.junit.jupiter.api.Assertions.assertThrows(
-                com.rag.agent.common.BizException.class,
+        com.rag.common.BizException ex = org.junit.jupiter.api.Assertions.assertThrows(
+                com.rag.common.BizException.class,
                 () -> service.reject(100L, "admin", "误操作"));
-        assertEquals(com.rag.agent.common.ErrorCode.APPROVAL_STATE_CHANGED.getCode(),
+        assertEquals(com.rag.common.ErrorCode.APPROVAL_STATE_CHANGED.getCode(),
                 ex.getErrorCode().getCode());
         verify(sessionService, never()).appendMessage(anyLong(), anyString(), anyString(), anyInt());
     }

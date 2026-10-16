@@ -2,8 +2,8 @@ package com.rag.agent.service.agent;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.rag.agent.config.AgentProperties;
-import com.rag.agent.service.llm.ModelGateway;
+import com.rag.common.config.AgentProperties;
+import com.rag.common.llm.ModelGateway;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 

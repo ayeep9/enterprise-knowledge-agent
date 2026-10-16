@@ -1,10 +1,10 @@
 package com.rag.agent.service.agent;
 
-import com.rag.agent.service.llm.ModelGateway;
-import com.rag.agent.service.llm.Usage;
-import com.rag.agent.service.obs.TokenUsageRecorder;
-import com.rag.agent.service.retrieve.HybridChunk;
-import com.rag.agent.service.retrieve.HybridRetriever;
+import com.rag.common.llm.ModelGateway;
+import com.rag.common.llm.Usage;
+import com.rag.common.obs.TokenUsageRecorder;
+import com.rag.rag.retrieve.HybridChunk;
+import com.rag.rag.retrieve.HybridRetriever;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 

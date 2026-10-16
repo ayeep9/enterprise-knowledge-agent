@@ -1,7 +1,7 @@
 package com.rag.agent.service.agent;
 
-import com.rag.agent.config.AgentProperties;
-import com.rag.agent.service.llm.ModelGateway;
+import com.rag.common.config.AgentProperties;
+import com.rag.common.llm.ModelGateway;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;

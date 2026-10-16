@@ -1,6 +1,6 @@
 package com.rag.agent.service.agent;
 
-import com.rag.agent.common.BizException;
+import com.rag.common.BizException;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;

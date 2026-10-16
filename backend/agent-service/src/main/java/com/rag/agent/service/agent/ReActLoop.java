@@ -1,12 +1,12 @@
 package com.rag.agent.service.agent;
 
-import com.rag.agent.config.AgentProperties;
-import com.rag.agent.entity.ChatMessageEntity;
-import com.rag.agent.service.llm.ModelGateway;
-import com.rag.agent.service.llm.Usage;
-import com.rag.agent.service.session.SessionService;
-import com.rag.agent.service.tool.Tool;
-import com.rag.agent.service.tool.ToolRegistry;
+import com.rag.common.config.AgentProperties;
+import com.rag.common.entity.ChatMessageEntity;
+import com.rag.common.llm.ModelGateway;
+import com.rag.common.llm.Usage;
+import com.rag.common.session.SessionService;
+import com.rag.rag.tool.Tool;
+import com.rag.rag.tool.ToolRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 

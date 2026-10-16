@@ -1,7 +1,7 @@
 package com.rag.agent.service.agent;
 
-import com.rag.agent.service.llm.ModelGateway;
-import com.rag.agent.service.llm.Usage;
+import com.rag.common.llm.ModelGateway;
+import com.rag.common.llm.Usage;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;

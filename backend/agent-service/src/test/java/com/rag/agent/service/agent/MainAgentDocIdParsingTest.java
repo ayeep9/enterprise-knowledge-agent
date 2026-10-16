@@ -1,10 +1,10 @@
 package com.rag.agent.service.agent;
 
-import com.rag.agent.config.AgentProperties;
+import com.rag.common.config.AgentProperties;
 import com.rag.agent.config.ApprovalProperties;
-import com.rag.agent.repository.DocumentRepository;
-import com.rag.agent.service.llm.ModelGateway;
-import com.rag.agent.service.obs.BadCaseService;
+import com.rag.common.repository.DocumentRepository;
+import com.rag.common.llm.ModelGateway;
+import com.rag.common.obs.BadCaseService;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 

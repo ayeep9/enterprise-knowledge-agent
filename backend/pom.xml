@@ -61,6 +61,24 @@
 
     <dependencyManagement>
         <dependencies>
+            <!-- ===== P2：Spring Cloud 2025.0.x + Spring Cloud Alibaba 2025.0.0.0 =====
+                 版本依据（官方 sca.aliyun.com/en/docs/2025.x/overview/version-explain）：
+                 SCA 2025.0.0.0 ↔ Spring Cloud 2025.0.x ↔ Spring Boot 3.5.x（2025.1.x 为 Boot 4.0，不兼容）。
+                 SCA 2025.0.0.0 携带 Nacos client 3.0.3 → Nacos Server 选 3.0.x。 -->
+            <dependency>
+                <groupId>org.springframework.cloud</groupId>
+                <artifactId>spring-cloud-dependencies</artifactId>
+                <version>2025.0.3</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>com.alibaba.cloud</groupId>
+                <artifactId>spring-cloud-alibaba-dependencies</artifactId>
+                <version>2025.0.0.0</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
             <!-- 模块间依赖 -->
             <dependency>
                 <groupId>com.rag</groupId>

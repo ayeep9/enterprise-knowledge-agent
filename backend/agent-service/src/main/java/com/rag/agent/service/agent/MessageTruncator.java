@@ -1,8 +1,8 @@
 package com.rag.agent.service.agent;
 
-import com.rag.agent.config.AgentProperties;
-import com.rag.agent.service.llm.ModelGateway;
-import com.rag.agent.service.llm.TokenCounter;
+import com.rag.common.config.AgentProperties;
+import com.rag.common.llm.ModelGateway;
+import com.rag.common.llm.TokenCounter;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 

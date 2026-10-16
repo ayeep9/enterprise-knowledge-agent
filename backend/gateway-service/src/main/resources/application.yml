@@ -8,7 +8,24 @@ server:
 
 spring:
   application:
-    name: rag-agent
+    # P2：服务注册名（Nacos DEFAULT_GROUP）
+    name: rag-gateway
+  # P2：Nacos 配置中心。optional:nacos: 前缀 = Nacos 不可达时降级本地 application.yml 启动（兜底实测见 distributed-p2.md）。
+  config:
+    import: optional:nacos:rag-gateway.yaml
+  cloud:
+    nacos:
+      server-addr: localhost:18848   # 宿主映射 18848→容器 8848(HTTP)
+      discovery:
+        # 注册发现：Nacos 宕机不阻止应用启动（fail-fast 关闭，演示容错）
+        enabled: true
+        fail-fast: false
+      config:
+        file-extension: yaml
+        group: DEFAULT_GROUP
+        # 允许在 Nacos 缺失 dataId 或不可达时继续（配合 optional:）
+        import-check:
+          enabled: false
   # P4c：关键陷阱——仅引入 spring-boot-starter-amqp 就会触发 RabbitAutoConfiguration
   # 自动创建 ConnectionFactory/RabbitTemplate 并尝试连 broker。这里全局排除，
   # MQ 全部 Bean 改由 config/RabbitMqConfig 在 rag.approval.executor=mq 时条件提供；

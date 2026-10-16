@@ -1,7 +1,7 @@
 package com.rag.agent.service.agent;
 
-import com.rag.agent.common.BizException;
-import com.rag.agent.common.ErrorCode;
+import com.rag.common.BizException;
+import com.rag.common.ErrorCode;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;

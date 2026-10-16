@@ -1,6 +1,6 @@
 package com.rag.agent.service.agent;
 
-import com.rag.agent.service.llm.Usage;
+import com.rag.common.llm.Usage;
 
 import java.util.List;
 

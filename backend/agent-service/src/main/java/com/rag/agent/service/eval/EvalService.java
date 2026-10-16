@@ -2,12 +2,12 @@ package com.rag.agent.service.eval;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rag.agent.config.EvalProperties;
-import com.rag.agent.entity.DocEntity;
-import com.rag.agent.repository.DocumentRepository;
+import com.rag.common.entity.DocEntity;
+import com.rag.common.repository.DocumentRepository;
 import com.rag.agent.service.agent.RagSubAgent;
 import com.rag.agent.service.agent.SubAgentResult;
 import com.rag.agent.service.agent.WeatherSubAgent;
-import com.rag.agent.service.llm.ModelGateway;
+import com.rag.common.llm.ModelGateway;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Service;

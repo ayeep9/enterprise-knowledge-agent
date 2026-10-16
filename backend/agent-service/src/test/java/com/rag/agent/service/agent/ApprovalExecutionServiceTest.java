@@ -1,15 +1,15 @@
 package com.rag.agent.service.agent;
 
-import com.rag.agent.common.ErrorCode;
-import com.rag.agent.config.ObsProperties;
-import com.rag.agent.entity.ApprovalEntity;
-import com.rag.agent.repository.ApprovalRepository;
-import com.rag.agent.service.obs.BadCaseService;
-import com.rag.agent.service.obs.MetricsService;
-import com.rag.agent.service.obs.TokenUsageRecorder;
-import com.rag.agent.service.session.SessionService;
-import com.rag.agent.service.tool.Tool;
-import com.rag.agent.service.tool.ToolRegistry;
+import com.rag.common.ErrorCode;
+import com.rag.common.config.ObsProperties;
+import com.rag.common.entity.ApprovalEntity;
+import com.rag.common.repository.ApprovalRepository;
+import com.rag.common.obs.BadCaseService;
+import com.rag.common.obs.MetricsService;
+import com.rag.common.obs.TokenUsageRecorder;
+import com.rag.common.session.SessionService;
+import com.rag.rag.tool.Tool;
+import com.rag.rag.tool.ToolRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -49,7 +49,7 @@ class ApprovalExecutionServiceTest {
         SessionService sessionService = Mockito.mock(SessionService.class);
         MetricsService metrics = new MetricsService(new ObsProperties());
         BadCaseService badCase = new BadCaseService(Mockito.mock(
-                com.rag.agent.repository.BadCaseRepository.class), new ObsProperties(), metrics);
+                com.rag.common.repository.BadCaseRepository.class), new ObsProperties(), metrics);
         service = new ApprovalExecutionService(repo, ctxService, stateMachine, toolRegistry,
                 recorder, metrics, badCase, sessionService);
     }

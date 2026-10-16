@@ -84,3 +84,12 @@
 - 冒烟：gateway 18080 health 五项 UP；agent 18081/rag 18082 独立 health UP（自检后关闭）；e2e 10/10；async 默认零 MQ；5 容器 healthy。
 - 仅 gateway 跑 Flyway，agent/rag spring.flyway.enabled=false；DB schema 零变更。
 - 文档：distributed-p1.md 新建；design-contract 升 v0.2。
+
+## 分布式 P2 Nacos + split-package + ADR-01（feature/distributed-agent，2026-10-16）
+- 版本矩阵：SCA 2025.0.0.0 / Spring Cloud 2025.0.3 / Boot 3.5.3 / Nacos client 3.0.3（sca.aliyun.com 核实）。
+- split-package：common->com.rag.common.* / rag->com.rag.rag.* / agent 保持 com.rag.agent.* / gateway->com.rag.gateway.*；独立 Grep 复核无残留。
+- Nacos 本地兜底 standalone：SDK 18848 / 控制台 18849（gRPC 19848）；容器路径待网络恢复。
+- 注册 rag-gateway:18080；config.import=optional:nacos:；fail-fast=false + import-check=false。
+- 门禁：144 全绿；e2e 10/10；Nacos 宕机降级本地启动 health UP（实测）；MQ async 零 amqp。
+- ADR-01：选 OpenFeign（docs/adr/）。
+- 文档：distributed-p2.md 新建；contract v0.3。

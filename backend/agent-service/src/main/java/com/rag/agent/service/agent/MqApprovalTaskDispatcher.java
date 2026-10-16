@@ -1,7 +1,7 @@
 package com.rag.agent.service.agent;
 
-import com.rag.agent.entity.ApprovalEntity;
-import com.rag.agent.repository.ApprovalRepository;
+import com.rag.common.entity.ApprovalEntity;
+import com.rag.common.repository.ApprovalRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
