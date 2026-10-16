@@ -315,7 +315,8 @@ agent/
   **前置**：须先拉起 `rag-rabbitmq` 容器（端口 15672→5672 / 25672→15672，ragmq/ragmq2026），
   且本机已缓存 `rabbitmq:3.13-management` 镜像——详见 [docs/prod-p4c.md](docs/prod-p4c.md) 与
   container-startup-plan.md §10。回滚：把开关切回 `async` 重启即恢复。
-- 当前状态：**代码就绪（135 测试全绿），容器待网络恢复后落地**；接口无变化（轮询 GET /api/approvals/{id}）。
+- 当前状态：**MQ 已落地**（rag-rabbitmq 部署、143 测试全绿、mq 真实联调 a-f 通过）；后端默认仍以 `async` 运行。
+  接口无变化（轮询 GET /api/approvals/{id}）。
 
 ---
 

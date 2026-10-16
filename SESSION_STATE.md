@@ -64,3 +64,9 @@
 
 - Push 结果：**成功**。git push -u origin main → * [new branch] main -> main；远端 https://gitee.com/ayeep/enterprise-knowledge-agent.git 现 HEAD = 1b61d5bcc261ffdfba9334dc4df5ea41de944959（凭据已由 Windows 凭据管理器提供，无交互）。
 
+
+## P4c MQ 容器落地（2026-10-16，main 分支）
+- 部署：docker compose 增加 rag-rabbitmq（rabbitmq:3.13-management，运行版 3.13.7，digest sha256:e582c0bc...），端口 15672->5672 / 25672->15672，凭据 ragmq/ragmq2026，卷 rag-rabbitmq-data，网络 rag-agent-net；五容器全 healthy。
+- 联调 a-f 全通过：mq 连接建立；HTTP 线程投递/消费者线程执行删除；持久化（杀 JVM 后消息在 broker，重启消费者捞起 approvalId=26 SUCCEEDED）；幂等（重复 approval_id 被「非 QUEUED」跳过不重复删）；DLQ 留痕日志完整；切回 async e2e 10/10。
+- 回滚：切回 async 即恢复，git diff 仅 compose + 联调脚本，零 Java/Flyway 变更；async 模式零 MQ 连接。
+- 后端最终以 async 默认运行（PID 见进程列表，18080）。遗留：凭据轮换建议、生产多实例改 quorum queue。

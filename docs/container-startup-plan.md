@@ -150,9 +150,12 @@ docker run --rm --network rag-agent-net `
 
 ---
 
-## 10. rag-rabbitmq 端口规划（P4c，容器待网络恢复后落地；代码已就绪）
+## 10. rag-rabbitmq 端口规划（P4c，2026-10-16 已落地）
 
-> 状态：代码已就绪（`rag.approval.executor=async|mq` 双模式，默认 async 零连接）；本节为容器落地时的规划，尚未改 compose。
+> 状态：**已部署 + 真实联调完成**。镜像本机已缓存（rabbitmq:3.13-management，运行版 3.13.7，
+> RepoDigest `rabbitmq@sha256:e582c0bc7766f3342496d8485efb5a1df782b5ce3886ad017e2eaae442311f69`）；
+> compose 已加 `rag-rabbitmq`，五容器全 healthy；mq 模式联调 a-f 通过（证据见 `docs/prod-p4c.md` §0.0）。
+> 后端默认 `rag.approval.executor=async`（零 MQ 连接）；切 mq 用命令行/env 覆盖，回滚即切回 async。
 
 ### 10.1 命名空间（沿用本项目约定）
 - 容器名 `rag-rabbitmq`；网络 `rag-agent-net`（复用）；数据卷 `rag-rabbitmq-data`（命名卷）；
@@ -173,8 +176,10 @@ docker run --rm --network rag-agent-net `
 - healthcheck：`rabbitmq-diagnostics -q ping`，interval 15s/timeout 10s/retries 10/start_period 30s；
 - 后端 `spring.rabbitmq.host=rag-rabbitmq`（容器内服务名）、`port=5672`；本地直跑后端时用 localhost:15672。
 
-### 10.4 前置（硬约束）
-- 本机当前**未缓存 rabbitmq 镜像**，且 Docker Hub blob 拉取受限（见 §9）。
-  落地第一步：**网络恢复后 `docker pull rabbitmq:3.13-management` 并确认本机缓存成功**，
-  再 `docker compose up -d rag-rabbitmq`，最后切 `rag.approval.executor=mq` 联调。
+### 10.4 落地结果（已完成 2026-10-16）
+- 镜像已本机缓存（无需联网 pull）；`docker compose up -d rag-rabbitmq` 启动即 healthy。
+- 实际端口：宿主 15672→5672（AMQP）、25672→15672（Management http://localhost:25672，ragmq/ragmq2026），落地前复测均 FREE。
 - DB schema 零变更；DLQ 本期仅日志留痕，不自动重放。
+- 升级/回滚：升级改 tag 后 `docker compose up -d --pull always rag-rabbitmq`（先备份 rag-rabbitmq-data 卷）；
+  回滚业务只需把 `rag.approval.executor` 切回 async（默认），MQ 容器可 `docker compose stop rag-rabbitmq` 而不影响 async 模式。
+- 遗留建议：凭据 ragmq/ragmq2026 为演示口令，生产应走密钥管理并轮换；生产多实例建议改 quorum queue。

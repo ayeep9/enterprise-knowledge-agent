@@ -1,12 +1,40 @@
 # P4c 方案报告：审批异步执行换 RabbitMQ 持久化
 
 > 编写日期：2026-10-16
-> 状态：**方案已确认 + 代码就绪 / 容器待网络恢复**（两阶段）。
->   - 阶段一（已完成，2026-10-16）：代码就绪——pom/条件装配/投递抽象/消费者/测试全部落地，
->     默认 `rag.approval.executor=async` 零 MQ Bean、零连接；90→135 测试全绿；e2e 10/10。
->   - 阶段二（待办）：容器落地——待网络恢复后 `docker pull rabbitmq:3.13-management`，
->     compose 增加 rag-rabbitmq，再切 `rag.approval.executor=mq` 联调。
+> 状态：**已落地（容器部署 + 真实联调完成）**，2026-10-16。
+>   - 阶段一（2026-10-16）：代码就绪——pom/条件装配/投递抽象/消费者/测试全部落地，
+>     默认 `rag.approval.executor=async` 零 MQ Bean、零连接；143 测试全绿；e2e 10/10。
+>   - 阶段二（2026-10-16，本次）：容器落地——本机已缓存 `rabbitmq:3.13-management`（3.13.7），
+>     compose 增加 `rag-rabbitmq`，五容器全 healthy；mq 模式真实联调 a-f 全通过；
+>     最终切回 async 默认模式运行（e2e 10/10，零 MQ 连接）。
 > 关联：承接 `docs/prod-p2.md` 项4（审批异步化），解决其「单实例内存线程池重启丢任务」缺口。
+
+---
+
+## 0.0 容器落地 + 真实联调记录（阶段二，2026-10-16）
+
+**部署**：`docker compose up -d rag-rabbitmq`，镜像 `rabbitmq:3.13-management`
+（RepoDigest `rabbitmq@sha256:e582c0bc7766f3342496d8485efb5a1df782b5ce3886ad017e2eaae442311f69`，运行版 3.13.7）。
+端口落地前实测 15672/25672 FREE，按既定方案映射：宿主 15672→容器 5672（AMQP）、宿主 25672→容器 15672（Management）；
+凭据 ragmq/ragmq2026；卷 rag-rabbitmq-data；网络 rag-agent-net。五容器（mysql/redis/minio/milvus/rabbitmq）全 healthy。
+
+**真实联调证据（a–f）**：
+- a. mq 模式启动（命令行 `--rag.approval.executor=mq --spring.rabbitmq.*=localhost:15672/ragmq/ragmq2026`）：
+  日志 `[RabbitMqConfig] 连接工厂就绪 localhost:15672` + `Created new connection: amqp://ragmq@127.0.0.1:15672/`，
+  队列 `rag.approval.queue`/`rag.approval.dlq` durable、各 1 consumer。
+- b. 端到端高危删除：HTTP 线程 `[io-18080-exec-8]` 仅投递消息；消费者线程 `[ntContainer#1-1]` 执行删除，
+  approvalId=25 走 QUEUED→SUCCEEDED，doc 被软删（/docs 无、/recycle 有）。**删除发生在消费者线程而非 HTTP 线程**。
+- c. 持久化（核心价值）：listener-auto-startup=false 下 approve→消息落 durable 队列（messages=1, consumers=0）；
+  **杀掉 JVM 后消息仍在 broker（1 条）**；重启启用消费者后 `[ntContainer#0-1]` 自动捞起 approvalId=26 并执行 ok=true，
+  队列排空。证明 @Async 内存线程池重启丢任务的缺口已由 MQ 持久化解决。
+- d. 幂等：management API 向 exchange 重发同 approvalId=26（已 SUCCEEDED）消息 →
+  `[ApprovalExecutionService] 跳过执行 id=26: 非 APPROVED+QUEUED（execState=SUCCEEDED）`，未重复删文档。
+- e. DLQ 留痕：向 DLX 投递死信 → `[ApprovalMqConsumer][DLQ] 审批任务进入死信... body=... headers=...` 完整日志；
+  反序列化失败毒消息被 Spring ConditionalRejectingErrorHandler 判为致命错误拒绝（不重入）。本期 DLQ 仅留痕不自动重放。
+- f. 切回 `rag.approval.executor=async`（默认）：日志零 RabbitMqConfig/零 amqp 连接，e2e 10/10。
+
+**回滚**：切回 async 即恢复（MQ Bean 整体不加载）；git diff 仅 `docker-compose.yml` + 联调脚本，无 Java/Flyway 变更；
+MQ 容器停掉不影响 async 模式（async 不连 broker）。
 
 ---
 

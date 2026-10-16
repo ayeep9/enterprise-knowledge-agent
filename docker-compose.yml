@@ -183,6 +183,43 @@ services:
       - rag-agent-net
 
   # ---------------------------------------------------------------------------
+  # RabbitMQ 3.13 management（P4c/MQ 落地；本机已缓存 392MB；官方 3.13 稳定线）
+  # tag 核实：rabbitmq:3.13-management 官方稳定版（3.13 为当前主流 LTS 维护线），
+  #   RepoDigest=rabbitmq@sha256:e582c0bc7766f3342496d8485efb5a1df782b5ce3886ad017e2eaae442311f69。
+  #   升级指引：网络恢复后改 rabbitmq:3.13-management 最新 patch 或 3.13.x 线，
+  #   `docker compose up -d --pull always rag-rabbitmq`（升级前备份 rag-rabbitmq-data 卷）。
+  # 用途：审批高危工具执行的持久化消息队列（rag.approval.executor=mq 时启用；
+  #   默认 async 模式本容器可停，不影响业务）。
+  # 端口避坑（落地前 2026-10-16 实测 15672/25672 FREE）：
+  #   宿主 15672 -> 容器 5672（AMQP；宿主 5672 为常见默认端口，避让到高位）
+  #   宿主 25672 -> 容器 15672（Management UI；宿主 15672 同上避让）
+  # 凭据（既定方案，演示环境；生产应走密钥管理并轮换）：ragmq / ragmq2026
+  # ---------------------------------------------------------------------------
+  rag-rabbitmq:
+    image: rabbitmq:3.13-management
+    container_name: rag-rabbitmq
+    restart: unless-stopped
+    pull_policy: missing
+    environment:
+      RABBITMQ_DEFAULT_USER: ragmq
+      RABBITMQ_DEFAULT_PASS: ragmq2026
+      TZ: Asia/Shanghai
+    ports:
+      - "15672:5672"
+      - "25672:15672"
+    volumes:
+      - rag-rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      # 容器内 rabbitmq-diagnostics 以 guest 不可用，用 -q ping 探活节点即可
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+    networks:
+      - rag-agent-net
+
+  # ---------------------------------------------------------------------------
   # Attu（Milvus Web UI）—— 本期【不部署】（2026-10-14 实测）：
   #   attuai/attu 本机镜像源未收录（registry API NAME_UNKNOWN），
   #   Docker Hub 直连被拒，本项目网络下无法获取该镜像。
@@ -232,3 +269,5 @@ volumes:
     name: rag-minio-data
   rag-milvus-data:
     name: rag-milvus-data
+  rag-rabbitmq-data:
+    name: rag-rabbitmq-data
