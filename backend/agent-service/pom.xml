@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  agent-service：Agent 编排域（端口 18081，独立启动仅做 Bean 装配/健康自检）
+  包含：service/agent（ReAct/子代理/工具路由/人工审批 MQ）、service/eval、service/obs，
+        以及 AsyncConfig/RabbitMqConfig（MQ 归属 agent 域）。
+  依赖 rag-service（MainAgent→RagSubAgent→检索；DeleteDocTool/KnowledgeBaseTool 在 rag）与 common-core。
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.rag</groupId>
+        <artifactId>rag-agent-parent</artifactId>
+        <version>1.0.0</version>
+    </parent>
+    <artifactId>agent-service</artifactId>
+    <name>agent-service</name>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.rag</groupId>
+            <artifactId>common-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.rag</groupId>
+            <artifactId>rag-service</artifactId>
+        </dependency>
+        <!-- P4c：审批异步 RabbitMQ（默认 rag.approval.executor=async 不加载任何 MQ Bean） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-amqp</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <scope>provided</scope>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.squareup.okhttp3</groupId>
+            <artifactId>mockwebserver</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

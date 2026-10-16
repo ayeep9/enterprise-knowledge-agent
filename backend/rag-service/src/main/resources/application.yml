@@ -1,0 +1,108 @@
+# ============================================================================
+# rag-service 独立启动配置（P1 模块级健康自检用，端口 18082）
+# 注意：不执行 Flyway（迁移统一 gateway）；不连 MQ（async 默认）。
+# ============================================================================
+server:
+  port: 18082
+
+spring:
+  application:
+    name: rag-service
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.amqp.RabbitAutoConfiguration
+  rabbitmq:
+    host: localhost
+    port: 15672
+    username: ragmq
+    password: ragmq2026
+    virtual-host: /
+  datasource:
+    url: jdbc:mysql://localhost:13306/rag_agent?useSSL=false&serverTimezone=Asia/Shanghai&characterEncoding=utf8&allowPublicKeyRetrieval=true&useUnicode=true
+    username: root
+    password: rag_root_2026
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  data:
+    redis:
+      host: localhost
+      port: 16379
+      password: ragredis2026
+      database: 0
+  jpa:
+    hibernate:
+      ddl-auto: none
+    open-in-view: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.MySQLDialect
+  flyway:
+    enabled: false
+  servlet:
+    multipart:
+      max-file-size: 50MB
+      max-request-size: 50MB
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+rag:
+  milvus:
+    uri: http://localhost:19531
+    collection: rag_chunks
+    connect-timeout-ms: 5000
+  minio:
+    endpoint: http://localhost:19000
+    access-key: minioadmin
+    secret-key: minioadmin
+    bucket: rag-docs
+  llm:
+    base-url: http://localhost:11434/v1
+    gateway-type: openai-compat
+    api-key: ${RAG_LLM_API_KEY:}
+    model: qwen3-4b:latest
+    connect-timeout-seconds: 5
+    timeout-seconds: 120
+    temperature: 0.1
+  embedding:
+    base-url: http://localhost:11434/v1
+    gateway-type: openai-compat
+    api-key: ${RAG_EMBEDDING_API_KEY:}
+    model: bge-m3
+    dimension: 1024
+    connect-timeout-seconds: 5
+    timeout-seconds: 60
+  chunk:
+    size: 500
+    overlap: 50
+  retrieval:
+    top-k: 5
+    vector-top-k: 8
+    bm25-top-k: 8
+    rrf-k: 60
+    rerank-top-n: 5
+    reranker: demo
+    tokenizer: jieba
+  tool:
+    timeout-seconds: 15
+    retry-max-attempts: 2
+    retry-backoff-ms: 300
+  upload:
+    allowed-extensions: pdf,txt,md,doc,docx
+    max-file-size-bytes: 52428800
+  recycle:
+    retention-days: 7
+    auto-purge-enabled: true
+  outbox:
+    rescan:
+      enabled: true
+      fixed-delay-ms: 60000
+      max-attempts: 3
+      backoff-base-ms: 10000
+
+logging:
+  level:
+    root: INFO
+    com.rag.agent: INFO

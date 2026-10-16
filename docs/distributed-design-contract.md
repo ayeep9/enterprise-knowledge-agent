@@ -1,7 +1,7 @@
 # 分布式架构契约（Distributed Design Contract）— feature/distributed-agent
 
 > 分支：`feature/distributed-agent` ｜ 基线来源：`main@35e4a5a`（单机稳定快照）
-> 状态：**DRAFT v0.1（分支初始化文档，尚未落地任何分布式代码）**
+> 状态：**v0.2（P1 多模块拆分已落地，见 docs/distributed-p1.md）**
 > 定位：本契约**仅适用于分布式演进分支**，与单体 main 的 `docs/design-contract.md`（FROZEN SPEC v1.0，单机基线）严格区分。
 
 ---
@@ -122,3 +122,16 @@
 | 版本 | 日期 | 变更 |
 |---|---|---|
 | v0.1 | 2026-10-16 | 分支初始化：契约骨架、目标架构、中间件选型、铁律 |
+| v0.2 | 2026-10-16 | P1 落地：拆为 common-core/rag-service/agent-service/gateway-service 四 Maven 模块；同包名物理迁移、业务零变更；144 测试全量迁移；gateway 聚合 18080 + agent 18081/rag 18082 独立自检；仅 gateway 跑 Flyway。详见 docs/distributed-p1.md |
+
+### 2.1.1 P1 落地后包结构（v0.2）
+
+```
+common-core   ← common/dto/UserContext、service/llm、entity+repository、service/session、service/obs、Llm/WebClient/Redis/Agent/Obs 配置
+rag-service   ← service/{doc,parser,retrieve,embedding,vector,tool} + Milvus/MinIO/Tika/分词配置
+agent-service ← service/{agent,eval} + AsyncConfig/RabbitMqConfig/ApprovalProperties
+gateway-service← controller/*、service/{auth,chat}、UserContextFilter、RAGAgentApplication、application.yml、db/migration
+```
+- 依赖 DAG：common-core ← rag-service ← agent-service ← gateway-service（禁止反向）。
+- 双模式：gateway 聚合扫描全包本地调用（无 RPC）；agent/rag 独立启动仅做 health 自检。
+- 偏差记录：SessionService/obs/AgentProperties/ObsProperties 因 rag 与 agent 共用下沉 common-core（P2 拆库再下沉）。

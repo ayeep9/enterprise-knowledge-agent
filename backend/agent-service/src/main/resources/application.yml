@@ -1,0 +1,109 @@
+# ============================================================================
+# agent-service 独立启动配置（P1 模块级健康自检用，端口 18081）
+# 注意：P1 阶段独立启动仅做 Bean 装配/health 自检；完整业务链路由 gateway 聚合启动承载。
+# ============================================================================
+server:
+  port: 18081
+
+spring:
+  application:
+    name: agent-service
+  # 与单体一致：排除 RabbitAutoConfiguration，默认 async 模式零 MQ Bean/零连接
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.amqp.RabbitAutoConfiguration
+  rabbitmq:
+    host: localhost
+    port: 15672
+    username: ragmq
+    password: ragmq2026
+    virtual-host: /
+  datasource:
+    url: jdbc:mysql://localhost:13306/rag_agent?useSSL=false&serverTimezone=Asia/Shanghai&characterEncoding=utf8&allowPublicKeyRetrieval=true&useUnicode=true
+    username: root
+    password: rag_root_2026
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  data:
+    redis:
+      host: localhost
+      port: 16379
+      password: ragredis2026
+      database: 0
+  jpa:
+    hibernate:
+      ddl-auto: none
+    open-in-view: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.MySQLDialect
+  # 关键：Flyway 迁移仅由 gateway-service 执行，agent 独立启动关闭，防止重复迁移同一 schema
+  flyway:
+    enabled: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+rag:
+  milvus:
+    uri: http://localhost:19531
+    collection: rag_chunks
+    connect-timeout-ms: 5000
+  minio:
+    endpoint: http://localhost:19000
+    access-key: minioadmin
+    secret-key: minioadmin
+    bucket: rag-docs
+  llm:
+    base-url: http://localhost:11434/v1
+    gateway-type: openai-compat
+    api-key: ${RAG_LLM_API_KEY:}
+    model: qwen3-4b:latest
+    connect-timeout-seconds: 5
+    timeout-seconds: 120
+    temperature: 0.1
+  embedding:
+    base-url: http://localhost:11434/v1
+    gateway-type: openai-compat
+    api-key: ${RAG_EMBEDDING_API_KEY:}
+    model: bge-m3
+    dimension: 1024
+    connect-timeout-seconds: 5
+    timeout-seconds: 60
+  retrieval:
+    top-k: 5
+    session-recent-window: 10
+    vector-top-k: 8
+    bm25-top-k: 8
+    rrf-k: 60
+    rerank-top-n: 5
+    reranker: demo
+    tokenizer: jieba
+  agent:
+    max-steps: 8
+    max-context-tokens: 6000
+    tool-strategy: tools_first
+    tool-output-max-chars: 1500
+  approval:
+    require-approval: true
+    high-risk-tools: delete_doc
+    executor: async
+  tool:
+    timeout-seconds: 15
+    retry-max-attempts: 2
+    retry-backoff-ms: 300
+  obs:
+    enabled: true
+    badcase-zero-hit: true
+    badcase-tool-error: true
+    max-record-chars: 2000
+  eval:
+    test-set: eval/demo.json
+    top-k: 5
+
+logging:
+  level:
+    root: INFO
+    com.rag.agent: INFO

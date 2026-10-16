@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  gateway-service：接入层（端口 18080，对外唯一入口，聚合启动）
+  包含：全部 controller、service/auth、service/session、service/chat、UserContextFilter、
+        启动类 RAGAgentApplication、application*.yml、Flyway 脚本 db/migration、静态页。
+  聚合启动（Demo）：扫描 com.rag.agent 全包，本地注入 agent/rag Bean，跑完整业务链路（无 RPC）。
+  Flyway：唯一执行迁移的服务（spring.flyway.enabled=true）；agent/rag 服务 spring.flyway.enabled=false，
+  防止多实例重复迁移（生产推荐：仅网关持有迁移权限，其余服务启动即跳过）。
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.rag</groupId>
+        <artifactId>rag-agent-parent</artifactId>
+        <version>1.0.0</version>
+    </parent>
+    <artifactId>gateway-service</artifactId>
+    <name>gateway-service</name>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.rag</groupId>
+            <artifactId>common-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.rag</groupId>
+            <artifactId>rag-service</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.rag</groupId>
+            <artifactId>agent-service</artifactId>
+        </dependency>
+        <!-- Flyway：仅网关执行迁移 -->
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-mysql</artifactId>
+        </dependency>
+        <!-- OpenAPI 聚合 -->
+        <dependency>
+            <groupId>org.springdoc</groupId>
+            <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <scope>provided</scope>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.squareup.okhttp3</groupId>
+            <artifactId>mockwebserver</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <!-- 仅可执行模块打 fat jar -->
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+</project>

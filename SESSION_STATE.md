@@ -76,3 +76,11 @@
 - 修复：主队列保留 x-dead-letter-*；主容器 defaultRequeueRejected=false + RejectAndDontRequeueRecoverer；新增 dlqListenerContainerFactory(SimpleMessageConverter/无重试)。
 - 语义：业务异常(工具失败/上下文丢失)=DB 终态 ack 不进 DLQ(approvalId=34 实测)；基础设施/毒消息=重试耗尽进 DLQ 留痕(POISON4 实测带 x-death 头)。
 - 验证：144 测试全绿；mq e2e 10/10；async 零 amqp、e2e 10/10(一次 RAG 问答 LLM 偶发抖动重跑通过)。后端 async 默认运行。
+
+## 分布式 P1 多模块拆分（feature/distributed-agent，2026-10-16）
+- 单体 backend 拆为 common-core/rag-service/agent-service/gateway-service 四 Maven 模块；同包名物理迁移、业务逻辑零变更、无 Nacos/Seata/Sentinel/RPC。
+- 依赖 DAG：common-core ← rag-service ← agent-service ← gateway-service。
+- 测试 144 全量迁移零删减（common 14 + rag 64 + agent 41 + gateway 25）；mvn clean package BUILD SUCCESS。
+- 冒烟：gateway 18080 health 五项 UP；agent 18081/rag 18082 独立 health UP（自检后关闭）；e2e 10/10；async 默认零 MQ；5 容器 healthy。
+- 仅 gateway 跑 Flyway，agent/rag spring.flyway.enabled=false；DB schema 零变更。
+- 文档：distributed-p1.md 新建；design-contract 升 v0.2。
