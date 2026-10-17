@@ -41,6 +41,11 @@
             <groupId>com.alibaba.cloud</groupId>
             <artifactId>spring-cloud-starter-alibaba-nacos-config</artifactId>
         </dependency>
+        <!-- P4-1：OpenFeign 跨服务调用（版本随 Spring Cloud 2025.0.3 BOM） -->
+        <dependency>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-starter-openfeign</artifactId>
+        </dependency>
         <!-- Flyway：仅网关执行迁移 -->
         <dependency>
             <groupId>org.flywaydb</groupId>
