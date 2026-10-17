@@ -93,3 +93,9 @@
 - 门禁：144 全绿；e2e 10/10；Nacos 宕机降级本地启动 health UP（实测）；MQ async 零 amqp。
 - ADR-01：选 OpenFeign（docs/adr/）。
 - 文档：distributed-p2.md 新建；contract v0.3。
+
+## 分布式 P3 Redis 分布式锁（feature/distributed-agent，2026-10-17）
+- 选 redis-simple（SETNX+PX+Lua 持有者校验），common-core lock 抽象；Redisson 生产建议待接入。
+- key rag:lock:{域}:{目标}；TTL 覆盖任务最长时间；owner=UUID Lua 校验解锁。
+- 改造：OutboxCompensationScheduler/RecyclePurgeScheduler 调度互斥；ApprovalExecutionService 按 approvalId 加锁（幂等双保险，获取失败不重复高危执行）。
+- 实测：redis-cli NX 争抢 A OK/B nil/Lua 解锁=1/B 再拿 OK；149 全绿（+5 锁单测）；e2e 10/10。

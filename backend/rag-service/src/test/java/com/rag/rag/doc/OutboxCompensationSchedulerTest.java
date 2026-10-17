@@ -2,14 +2,17 @@ package com.rag.rag.doc;
 
 import com.rag.rag.config.OutboxRescanProperties;
 import com.rag.common.entity.OutboxEntity;
+import com.rag.common.lock.LockService;
 import com.rag.common.repository.OutboxRepository;
 import com.rag.common.obs.BadCaseService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -51,7 +54,15 @@ class OutboxCompensationSchedulerTest {
         props.setBackoffBaseMs(1000);
         props.setMaxAttempts(3);
         props.setEnabled(true);
-        scheduler = new OutboxCompensationScheduler(outboxRepo, docService, badCase, props);
+        // 测试桩：锁总是拿到（直接执行动作），不影响单实例原行为断言
+        LockService lockAlwaysRun = new LockService() {
+            public String tryLock(String key, Duration ttl) { return "test-owner"; }
+            public void unlock(String key, String owner) { }
+            public boolean runWithLock(String key, Duration ttl, Runnable action) { action.run(); return true; }
+            @SuppressWarnings("unchecked")
+            public <T> T callWithLock(String key, Duration ttl, Supplier<T> action, Supplier<T> onLockFail) { return action.get(); }
+        };
+        scheduler = new OutboxCompensationScheduler(outboxRepo, docService, badCase, props, lockAlwaysRun);
     }
 
     /** 造一条 FAILED outbox，updatedAt 很久以前（退避已过）。 */

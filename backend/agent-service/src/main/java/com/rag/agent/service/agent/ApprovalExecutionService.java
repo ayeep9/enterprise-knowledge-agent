@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rag.common.BizException;
 import com.rag.common.ErrorCode;
 import com.rag.common.entity.ApprovalEntity;
+import com.rag.common.lock.LockService;
 import com.rag.common.repository.ApprovalRepository;
 import com.rag.common.obs.BadCaseService;
 import com.rag.common.obs.MetricsService;
@@ -67,6 +68,9 @@ public class ApprovalExecutionService {
     /** 会话服务（执行后写 assistant 消息） */
     private final SessionService sessionService;
 
+    /** P3 分布式锁：按审批单互斥，防多实例/重复消息并发执行高危工具 */
+    private final LockService lockService;
+
     /** JSON 序列化 */
     private final ObjectMapper mapper = new ObjectMapper();
 
@@ -89,7 +93,8 @@ public class ApprovalExecutionService {
                                    TokenUsageRecorder recorder,
                                    MetricsService metrics,
                                    BadCaseService badCase,
-                                   SessionService sessionService) {
+                                   SessionService sessionService,
+                                   LockService lockService) {
         this.repo = repo;
         this.ctxService = ctxService;
         this.stateMachine = stateMachine;
@@ -98,6 +103,7 @@ public class ApprovalExecutionService {
         this.metrics = metrics;
         this.badCase = badCase;
         this.sessionService = sessionService;
+        this.lockService = lockService;
     }
 
     /**
@@ -109,6 +115,19 @@ public class ApprovalExecutionService {
      * @param approvalId 审批单 ID
      */
     public void execute(Long approvalId) {
+        // P3：分布式锁 rag:lock:approval:{id}，与 approval_id 幂等双保险。
+        // 锁获取失败 = 已有实例在执行/重复消息，绝不重复触发高危工具（副作用不重试）。
+        String key = "rag:lock:approval:" + approvalId;
+        boolean ran = lockService.runWithLock(key, java.time.Duration.ofMinutes(5), () -> doExecute(approvalId));
+        if (!ran) {
+            log.warn("[ApprovalExecutionService] 未抢到审批执行锁 id={}，跳过（防多实例重复执行高危工具）", approvalId);
+        }
+    }
+
+    /**
+     * 真正的审批执行逻辑（原 execute 主体）。
+     */
+    private void doExecute(Long approvalId) {
         // 1) 重新加载审批单 + 执行前复核（幂等键：仅 QUEUED 才执行）
         ApprovalEntity e = repo.findById(approvalId).orElse(null);
         if (e == null || !"APPROVED".equals(e.getStatus()) || !"QUEUED".equals(e.getExecutionState())) {

@@ -50,8 +50,12 @@ class ApprovalExecutionServiceTest {
         MetricsService metrics = new MetricsService(new ObsProperties());
         BadCaseService badCase = new BadCaseService(Mockito.mock(
                 com.rag.common.repository.BadCaseRepository.class), new ObsProperties(), metrics);
+        // P3 测试桩：锁总是拿到（直接执行），保持原状态流转断言
+        com.rag.common.lock.LockService lockService = Mockito.mock(com.rag.common.lock.LockService.class);
+        Mockito.when(lockService.runWithLock(Mockito.anyString(), Mockito.any(), Mockito.any()))
+                .thenAnswer(inv -> { ((Runnable) inv.getArgument(2)).run(); return true; });
         service = new ApprovalExecutionService(repo, ctxService, stateMachine, toolRegistry,
-                recorder, metrics, badCase, sessionService);
+                recorder, metrics, badCase, sessionService, lockService);
     }
 
     private ApprovalEntity approval(String status, String execState) {

@@ -82,9 +82,13 @@ class HumanApprovalServiceTest {
         MetricsService metrics = new MetricsService(new ObsProperties());
         BadCaseService badCase = new BadCaseService(Mockito.mock(
                 com.rag.common.repository.BadCaseRepository.class), new ObsProperties(), metrics);
+        // P3：锁桩总是拿到（直接执行），保持原 approve 同步跑完语义
+        com.rag.common.lock.LockService lockService = Mockito.mock(com.rag.common.lock.LockService.class);
+        Mockito.when(lockService.runWithLock(Mockito.anyString(), Mockito.any(), Mockito.any()))
+                .thenAnswer(inv -> { ((Runnable) inv.getArgument(2)).run(); return true; });
         // P4c：执行逻辑提炼到 ApprovalExecutionService（@Async 与 MQ 共用）
         executionService = new ApprovalExecutionService(repo, ctxService, stateMachine, toolRegistry,
-                recorder, metrics, badCase, sessionService);
+                recorder, metrics, badCase, sessionService, lockService);
         // P4c：dispatcher 抽象——测试用同步投递器，等价于旧 syncExecutor，让任务在 approve 栈内立刻跑完
         ApprovalTaskDispatcher dispatcher = id -> executionService.execute(id);
         service = new HumanApprovalService(repo, ctxService, stateMachine, toolRegistry,

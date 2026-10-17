@@ -1,10 +1,13 @@
 package com.rag.rag.doc;
 
 import com.rag.rag.config.RecycleProperties;
+import com.rag.common.lock.LockService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+
+import java.time.Duration;
 
 /**
  * ============================================================================
@@ -31,34 +34,43 @@ public class RecyclePurgeScheduler {
     /** 回收站参数 */
     private final RecycleProperties props;
 
+    /** P3 分布式锁（多实例防并发 purge） */
+    private final LockService lockService;
+
     /**
      * Spring 构造注入。
      *
      * @param docService 文档服务
      * @param props      回收站参数
+     * @param lockService P3 分布式锁
      */
-    public RecyclePurgeScheduler(DocService docService, RecycleProperties props) {
+    public RecyclePurgeScheduler(DocService docService, RecycleProperties props,
+                                 LockService lockService) {
         this.docService = docService;
         this.props = props;
+        this.lockService = lockService;
     }
 
     /**
      * 每日凌晨 3 点扫描并 purge 过期软删文档。
      * cron = 秒 分 时 日 月 周：0 0 3 * * ?
+     * P3：外层锁 rag:lock:recycle:purge（TTL 10min），多实例仅一个执行。
      */
     @Scheduled(cron = "0 0 3 * * ?")
     public void autoPurgeExpired() {
         if (!props.isAutoPurgeEnabled()) {
             return;
         }
-        try {
-            int purged = docService.purgeExpiredRecycle();
-            if (purged > 0) {
-                log.info("[RecyclePurgeScheduler] 过期回收站自动清理完成 purge={}", purged);
+        lockService.runWithLock("rag:lock:recycle:purge", Duration.ofMinutes(10), () -> {
+            try {
+                int purged = docService.purgeExpiredRecycle();
+                if (purged > 0) {
+                    log.info("[RecyclePurgeScheduler] 过期回收站自动清理完成 purge={}", purged);
+                }
+            } catch (Exception e) {
+                // 演示代码：清理异常不影响服务运行，下次调度再来
+                log.warn("[RecyclePurgeScheduler] 过期清理异常: {}", e.getMessage());
             }
-        } catch (Exception e) {
-            // 演示代码：清理异常不影响服务运行，下次调度再来
-            log.warn("[RecyclePurgeScheduler] 过期清理异常: {}", e.getMessage());
-        }
+        });
     }
 }

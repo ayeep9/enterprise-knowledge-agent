@@ -2,6 +2,7 @@ package com.rag.rag.doc;
 
 import com.rag.rag.config.OutboxRescanProperties;
 import com.rag.common.entity.OutboxEntity;
+import com.rag.common.lock.LockService;
 import com.rag.common.repository.OutboxRepository;
 import com.rag.common.obs.BadCaseService;
 import lombok.extern.slf4j.Slf4j;
@@ -55,9 +56,10 @@ public class OutboxCompensationScheduler {
     /** 重扫参数 */
     private final OutboxRescanProperties props;
 
-    /**
-     * 单实例防并发锁（演示）。生产多实例替换为 Redis SETNX 分布式锁（类注释有伪代码）。
-     */
+    /** P3 分布式锁（多实例防并发重扫；单实例行为不变） */
+    private final LockService lockService;
+
+    /** 单实例防并发锁（演示，保留作为进程内兜底）。 */
     private final Object lock = new Object();
 
     /**
@@ -67,25 +69,35 @@ public class OutboxCompensationScheduler {
      * @param docService 文档服务
      * @param badCase    坏例服务
      * @param props      重扫参数
+     * @param lockService P3 分布式锁
      */
     public OutboxCompensationScheduler(OutboxRepository outboxRepo,
                                        DocService docService,
                                        BadCaseService badCase,
-                                       OutboxRescanProperties props) {
+                                       OutboxRescanProperties props,
+                                       LockService lockService) {
         this.outboxRepo = outboxRepo;
         this.docService = docService;
         this.badCase = badCase;
         this.props = props;
+        this.lockService = lockService;
     }
 
     /**
      * 定时重扫入口。fixedDelay 可配置 rag.outbox.rescan.fixed-delay-ms，默认 60s。
+     * P3：外层套分布式锁 rag:lock:outbox:rescan（TTL 2min > 一轮重扫最长时间）；
+     *     多实例时仅抢到锁的实例执行，其余跳过本轮；锁不可达降级为跳过（不重复补偿）。
      */
     @Scheduled(fixedDelayString = "${rag.outbox.rescan.fixed-delay-ms:60000}")
     public void rescan() {
         if (!props.isEnabled()) {
             return;
         }
+        lockService.runWithLock("rag:lock:outbox:rescan", Duration.ofMinutes(2), this::doRescan);
+    }
+
+    /** 真正的重扫逻辑（进程内 synchronized 兜底 + 原来的扫表补偿）。 */
+    private void doRescan() {
         // 演示：单实例同步锁防并发（生产：Redis SETNX 分布式锁）
         synchronized (lock) {
             List<OutboxEntity> failed;
