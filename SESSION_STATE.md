@@ -1,7 +1,7 @@
-# 工作状态快照 —— 阶段 C 代码就绪完成（容器落地待网络恢复）✅
+# 工作状态快照 —— 分布式演进 P1–P4 全部闭环（feature/distributed-agent）✅
 
-> 更新时间：2026-10-16（阶段 C 代码就绪已交付并验证）
-> 状态：**5 项观察建议全部落地（A/B/C 代码侧完成）；MQ 容器落地（镜像拉取+compose+真实联调）待网络恢复执行**。
+> 更新时间：2026-10-17（P4-1 OpenFeign + P4-2 Seata 完成并现场核验）
+> 状态：**main 锁定单机基线；feature 分支分布式演进 P1 模块拆分 → P2 Nacos+split-package+ADR-01 → P3 分布式锁 → P4-1 OpenFeign 跨服务调用 → P4-2 Seata 分布式事务全部闭环并推送 Gitee**。
 
 ---
 
@@ -45,10 +45,11 @@
 
 ## 恢复接续步骤（下次会话照做）
 
-1. 读本文件恢复上下文。
-2. `peek_task_progress(["o_000EMjKVCtT"])` 查最新进度（其 ID 未变，可唤醒待命）。
-3. 阶段 C 决策若已确认：网络恢复 + 拉取 rabbitmq 镜像后，唤醒执行 Agent 按 prod-p4c.md 实施；未确认则保持现状。
-4. 用户新指令正常处理；遇需用户决策的分叉先报告。
+1. 读本文件恢复上下文（头部为最新总览，正文含 P1→P4-2 各阶段详细记录）。
+2. 现场核对（2026-10-17 实测基线）：`git -C D:\C_Userfiles\desktop\DSH\agent status -sb` 应干净；feature HEAD=4f39962、main=b65c475；三服务端口 18080(gateway)/18081(agent)/18082(rag) UP；Nacos 18848 UP；Seata 18091 UP；5 容器 healthy。
+3. 执行 Agent `o_000EMjKVCtT` 可唤醒复用（idle-resumable，P1–P4-2 均已闭环；如任务规模需要直接 send_message 唤醒，或 peek_task_progress 查进度）。
+4. 待命口令：P5（SSE 流式远程化、Sentinel 流控、Seata db 存储+集群 + mTLS、容器 Nacos/Seata 切回）；main 分支新任务仅限 bug 修复/文档微调。
+5. 用户新指令正常处理；遇需用户决策的分叉先报告。
 
 ## 执行架构存档
 
