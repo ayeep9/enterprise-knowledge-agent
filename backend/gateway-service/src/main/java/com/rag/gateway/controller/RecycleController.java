@@ -5,7 +5,7 @@ import com.rag.common.PageResult;
 import com.rag.common.context.UserContext;
 import com.rag.common.dto.response.DocDTO;
 import com.rag.common.dto.response.RecycleDTO;
-import com.rag.rag.doc.DocService;
+import com.rag.gateway.doc.DocOpsPort;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -33,16 +33,16 @@ import java.util.List;
 @RequestMapping("/api/recycle")
 public class RecycleController {
 
-    /** 文档服务 */
-    private final DocService docService;
+    /** 文档调用端口（P4-1：local DocService / openfeign 远程 rag-rag 18082） */
+    private final DocOpsPort docOps;
 
     /**
      * Spring 构造注入。
      *
-     * @param docService 文档服务
+     * @param docOps 文档调用端口
      */
-    public RecycleController(DocService docService) {
-        this.docService = docService;
+    public RecycleController(DocOpsPort docOps) {
+        this.docOps = docOps;
     }
 
     /**
@@ -57,8 +57,8 @@ public class RecycleController {
             @RequestParam(value = "limit", defaultValue = "20") int limit,
             @RequestParam(value = "offset", defaultValue = "0") int offset) {
         String uid = UserContext.currentUserId();
-        List<RecycleDTO> records = docService.listRecycle(uid, limit, offset);
-        long total = docService.countRecycle(uid);
+        List<RecycleDTO> records = docOps.listRecycle(uid, limit, offset);
+        long total = docOps.countRecycle(uid);
         int size = Math.max(1, Math.min(limit, 100));
         return ApiResponse.ok(PageResult.of(records, total, offset / size + 1, size));
     }
@@ -72,7 +72,7 @@ public class RecycleController {
     @PostMapping("/{docId}/restore")
     public ApiResponse<DocDTO> restore(@PathVariable Long docId) {
         String uid = UserContext.currentUserId();
-        return ApiResponse.ok(docService.restore(docId, uid));
+        return ApiResponse.ok(docOps.restore(docId, uid));
     }
 
     /**
@@ -84,7 +84,7 @@ public class RecycleController {
     @PostMapping("/{docId}/purge")
     public ApiResponse<Void> purge(@PathVariable Long docId) {
         String uid = UserContext.currentUserId();
-        docService.purge(docId, uid);
+        docOps.purge(docId, uid);
         return ApiResponse.ok();
     }
 }

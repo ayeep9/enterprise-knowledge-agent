@@ -4,7 +4,6 @@ import com.rag.common.llm.ModelGateway;
 import com.rag.common.llm.Usage;
 import com.rag.common.obs.TokenUsageRecorder;
 import com.rag.rag.retrieve.HybridChunk;
-import com.rag.rag.retrieve.HybridRetriever;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
@@ -22,8 +21,8 @@ import static org.mockito.Mockito.when;
  */
 class RagSubAgentTest {
 
-    /** 混合检索 mock */
-    private final HybridRetriever retriever = Mockito.mock(HybridRetriever.class);
+    /** 检索端口 mock（P4-1：local/remote 统一接口） */
+    private final RetrievePort retriever = Mockito.mock(RetrievePort.class);
 
     /** LLM 网关 mock */
     private final ModelGateway gateway = Mockito.mock(ModelGateway.class);

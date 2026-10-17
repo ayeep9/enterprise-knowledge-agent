@@ -94,8 +94,13 @@
 - ADR-01：选 OpenFeign（docs/adr/）。
 - 文档：distributed-p2.md 新建；contract v0.3。
 
-## 分布式 P3 Redis 分布式锁（feature/distributed-agent，2026-10-17）
-- 选 redis-simple（SETNX+PX+Lua 持有者校验），common-core lock 抽象；Redisson 生产建议待接入。
-- key rag:lock:{域}:{目标}；TTL 覆盖任务最长时间；owner=UUID Lua 校验解锁。
-- 改造：OutboxCompensationScheduler/RecyclePurgeScheduler 调度互斥；ApprovalExecutionService 按 approvalId 加锁（幂等双保险，获取失败不重复高危执行）。
-- 实测：redis-cli NX 争抢 A OK/B nil/Lua 解锁=1/B 再拿 OK；149 全绿（+5 锁单测）；e2e 10/10。
+## 分布式 P4-1 OpenFeign 全链路补完（feature/distributed-agent，2026-10-17）
+- 三进程独立 UP：gateway 18080(PID 16236, --agent.call-mode=openfeign --rag.call-mode=openfeign) / agent 18081(PID 7488, --rag.call-mode=openfeign) / rag 18082(PID 30896)；Nacos 18848。
+- 全链路 Feign 远程化（条件装配 Port，业务零变更）：gateway→agent chat+approval、agent→rag retrieve、gateway→rag doc(upload/list/soft-delete/recycle/restore/purge)。
+- 内部鉴权 X-Internal-Token: rag-internal-2026（/internal/** 校验，Feign 出站拦截器自动注入）；Feign 重试 NEVER_RETRY。
+- 门禁：mvn clean package BUILD SUCCESS；153 测试全绿（common19/rag64/agent43/gateway27）；e2e-demo.ps1 打 gateway 18080 = 10/10。
+- 跨进程证据：agent 日志 [InternalAgent]/[RemoteRetrievePort] 与 rag 日志 [InternalRag]/internal/retrieve 同查询同毫秒对得上（三跳 gateway→agent→rag）。
+- 修复坑：补 spring-cloud-starter-loadbalancer；allow-bean-definition-overriding=true；Feign 拦截器改 @Component implements RequestInterceptor（避 @Bean 工厂方法冲突）；内联 InMemoryMultipartFile 替 MockMultipartFile。
+- 文档：distributed-p4-openfeign.md 补全；design-contract v0.5。
+- 下一步 P5：SSE 流式远程化、agent 对外端口、mTLS、Seata 阶段二。
+

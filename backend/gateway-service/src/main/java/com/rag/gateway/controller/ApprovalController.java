@@ -7,6 +7,7 @@ import com.rag.common.dto.request.RejectRequest;
 import com.rag.common.dto.response.ApprovalDTO;
 import com.rag.common.dto.response.ApprovalDetailDTO;
 import com.rag.agent.service.agent.HumanApprovalService;
+import com.rag.gateway.approval.ApprovalOpsPort;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -34,16 +35,16 @@ import java.util.List;
 @RequestMapping("/api/approvals")
 public class ApprovalController {
 
-    /** 审批服务 */
-    private final HumanApprovalService approvalService;
+    /** 审批调用端口（P4-1：local HumanApprovalService / openfeign 远程 rag-agent 18081） */
+    private final ApprovalOpsPort approvalOps;
 
     /**
      * Spring 构造注入。
      *
-     * @param approvalService 审批服务
+     * @param approvalOps 审批调用端口
      */
-    public ApprovalController(HumanApprovalService approvalService) {
-        this.approvalService = approvalService;
+    public ApprovalController(ApprovalOpsPort approvalOps) {
+        this.approvalOps = approvalOps;
     }
 
     /**
@@ -54,9 +55,7 @@ public class ApprovalController {
     @GetMapping("/pending")
     public ApiResponse<List<ApprovalDTO>> pending() {
         String uid = UserContext.currentUserId();
-        List<ApprovalDTO> list = approvalService.listPending(uid).stream()
-                .map(ApprovalDTO::from).toList();
-        return ApiResponse.ok(list);
+        return ApiResponse.ok(approvalOps.pending(uid));
     }
 
     /**
@@ -70,7 +69,7 @@ public class ApprovalController {
      */
     @GetMapping("/{approvalId}")
     public ApiResponse<ApprovalDetailDTO> detail(@PathVariable Long approvalId) {
-        return ApiResponse.ok(ApprovalDetailDTO.from(approvalService.getDetail(approvalId)));
+        return ApiResponse.ok(approvalOps.detail(approvalId));
     }
 
     /**
@@ -87,7 +86,7 @@ public class ApprovalController {
         // P1 项1：审批人 = 认证上下文用户；body 里的 userId 一律忽略
         String approver = UserContext.currentUserId();
         String note = req == null ? null : req.getNote();
-        return ApiResponse.ok(approvalService.approve(approvalId, approver, note));
+        return ApiResponse.ok(approvalOps.approve(approvalId, approver, note));
     }
 
     /**
@@ -103,6 +102,6 @@ public class ApprovalController {
             @RequestBody RejectRequest req) {
         // P1 项1：审批人 = 认证上下文用户；body 里的 userId 一律忽略
         String approver = UserContext.currentUserId();
-        return ApiResponse.ok(approvalService.reject(approvalId, approver, req.getReason()));
+        return ApiResponse.ok(approvalOps.reject(approvalId, approver, req.getReason()));
     }
 }

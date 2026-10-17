@@ -75,10 +75,13 @@
 
     <build>
         <plugins>
-            <!-- P4-1：rag-service 独立可执行 jar（18082，暴露 /internal/* 远程检索） -->
+            <!-- P4-1：rag-service 独立可执行 jar（18082）；exec classifier 避免影响被依赖时的普通 jar 布局 -->
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+                <configuration>
+                    <classifier>exec</classifier>
+                </configuration>
             </plugin>
         </plugins>
     </build>

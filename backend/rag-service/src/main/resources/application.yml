@@ -112,6 +112,9 @@ rag:
       fixed-delay-ms: 60000
       max-attempts: 3
       backoff-base-ms: 10000
+  # P4-1：内部服务间静态 token（/internal/** 鉴权，与调用方 Feign 拦截器一致）
+  internal:
+    token: rag-internal-2026
 
 logging:
   level:

@@ -6,6 +6,10 @@ server:
   port: 18081
 
 spring:
+  main:
+    # P4-1：agent 扫描 com.rag.rag 会把 RagApplication 当配置类重复触发 @EnableJpaRepositories，
+    # 允许同名单例后注册覆盖（同一套 common 仓库，覆盖无害）。
+    allow-bean-definition-overriding: true
   application:
     name: rag-agent
   # P2：Nacos 可选 import 兜底（不可达降级本地配置，fail-fast 关闭）
@@ -113,6 +117,11 @@ rag:
   eval:
     test-set: eval/demo.json
     top-k: 5
+  # P4-1：agent→rag 调用模式（local=进程内 HybridRetriever；openfeign=远程 rag-rag 18082 /internal/retrieve）
+  call-mode: local
+  # P4-1：内部服务间静态 token（与 gateway/rag 一致）
+  internal:
+    token: rag-internal-2026
 
 logging:
   level:

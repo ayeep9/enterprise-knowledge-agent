@@ -7,6 +7,10 @@ server:
   port: 18080
 
 spring:
+  main:
+    # P4-1：聚合扫描 com.rag.agent/rag 会把 AgentApplication/RagApplication 当配置类重复触发
+    # @EnableJpaRepositories，允许同名后注册覆盖（同一套 common 仓库，覆盖无害）。
+    allow-bean-definition-overriding: true
   application:
     # P2：服务注册名（Nacos DEFAULT_GROUP）
     name: rag-gateway
@@ -247,6 +251,15 @@ rag:
       max-attempts: 3
       # 退避基数（毫秒）：第 n 次补偿前需距上次更新 base * 2^attempts
       backoff-base-ms: 10000
+  # ---------- P4-1：调用模式开关（默认 local=聚合进程内调用；openfeign=跨进程 RPC） ----------
+  call-mode: local
+  # P4-1：内部服务间静态 token（Demo；生产换 mTLS）
+  internal:
+    token: rag-internal-2026
+
+# P4-1：gateway→agent 调用模式（local=进程内 MainAgent/HumanApprovalService；openfeign=远程 rag-agent 18081）
+agent:
+  call-mode: local
 
 # OpenAPI 文档路径
 springdoc:

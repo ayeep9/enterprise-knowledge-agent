@@ -123,6 +123,9 @@
 |---|---|---|
 | v0.1 | 2026-10-16 | 分支初始化：契约骨架、目标架构、中间件选型、铁律 |
 | v0.2 | 2026-10-16 | P1 落地：拆为 common-core/rag-service/agent-service/gateway-service 四 Maven 模块；同包名物理迁移、业务零变更；144 测试全量迁移；gateway 聚合 18080 + agent 18081/rag 18082 独立自检；仅 gateway 跑 Flyway。详见 docs/distributed-p1.md |
+| v0.3 | 2026-10-16 | P2/P3：Nacos 注册发现（standalone 18848），三服务名 rag-gateway/rag-agent/rag-rag；独立可执行 jar 用 classifier=exec 避免破坏依赖布局 |
+| v0.4 | 2026-10-17 | P4-1 首commit：OpenFeign 接入，仅打通 gateway→rag /internal/retrieve 边界；call-mode=local 默认回滚 |
+| v0.5 | 2026-10-17 | P4-1 全链路补完：三进程独立（gateway 18080/agent 18081/rag 18082）；gateway→agent chat+approval、agent→rag retrieve、gateway→rag doc 全契约 Feign 远程化；/internal 全端点 + X-Internal-Token 内部鉴权；Feign 重试关闭；call-mode 三模式可切；e2e 跨进程 10/10；153 测试全绿。详见 docs/distributed-p4-openfeign.md |
 
 ### 2.1.1 P1 落地后包结构（v0.2）
 

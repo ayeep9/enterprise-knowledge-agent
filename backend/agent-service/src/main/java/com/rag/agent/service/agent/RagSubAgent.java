@@ -4,7 +4,6 @@ import com.rag.common.llm.ModelGateway;
 import com.rag.common.llm.Usage;
 import com.rag.common.obs.TokenUsageRecorder;
 import com.rag.rag.retrieve.HybridChunk;
-import com.rag.rag.retrieve.HybridRetriever;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
@@ -51,8 +50,8 @@ public class RagSubAgent {
             + "规则：1) 片段为空或与问题无关时，只回复「资料未提及」；"
             + "2) 不得编造片段之外的信息；3) 不要输出客套话与无关解释。";
 
-    /** 混合检索编排器 */
-    private final HybridRetriever retriever;
+    /** 混合检索端口（local 进程内 / openfeign 远程 rag-rag，P4-1 切换点） */
+    private final RetrievePort retriever;
 
     /** LLM 网关（子代理独立调用通道） */
     private final ModelGateway gateway;
@@ -63,11 +62,11 @@ public class RagSubAgent {
     /**
      * Spring 构造注入。
      *
-     * @param retriever 混合检索
+     * @param retriever 检索端口（P4-1：local HybridRetriever / openfeign rag-rag）
      * @param gateway   LLM 网关
      * @param recorder  工具留痕
      */
-    public RagSubAgent(HybridRetriever retriever, ModelGateway gateway, TokenUsageRecorder recorder) {
+    public RagSubAgent(RetrievePort retriever, ModelGateway gateway, TokenUsageRecorder recorder) {
         this.retriever = retriever;
         this.gateway = gateway;
         this.recorder = recorder;

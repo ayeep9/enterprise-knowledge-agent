@@ -3,7 +3,7 @@ package com.rag.gateway.controller;
 import com.rag.common.ApiResponse;
 import com.rag.common.context.UserContext;
 import com.rag.common.dto.response.DocDTO;
-import com.rag.rag.doc.DocService;
+import com.rag.gateway.doc.DocOpsPort;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -29,16 +29,16 @@ import java.util.List;
 @RequestMapping("/api/docs")
 public class DocController {
 
-    /** 文档服务 */
-    private final DocService docService;
+    /** 文档调用端口（P4-1：local DocService / openfeign 远程 rag-rag 18082） */
+    private final DocOpsPort docOps;
 
     /**
      * Spring 构造注入。
      *
-     * @param docService 文档服务
+     * @param docOps 文档调用端口
      */
-    public DocController(DocService docService) {
-        this.docService = docService;
+    public DocController(DocOpsPort docOps) {
+        this.docOps = docOps;
     }
 
     /**
@@ -53,7 +53,7 @@ public class DocController {
                                        @RequestParam(value = "title", required = false) String title) {
         // 当前上传者 = 认证上下文用户（不再接受任何客户端传参）
         String userId = UserContext.currentUserId();
-        return ApiResponse.ok(docService.upload(file, title, userId));
+        return ApiResponse.ok(docOps.upload(file, title, userId));
     }
 
     /**
@@ -65,7 +65,7 @@ public class DocController {
     public ApiResponse<List<DocDTO>> list() {
         // P1 项1：删除 ?userId= 参数，身份只能来自认证上下文
         String uid = UserContext.currentUserId();
-        return ApiResponse.ok(docService.list(uid));
+        return ApiResponse.ok(docOps.list(uid));
     }
 
     /**
@@ -79,7 +79,7 @@ public class DocController {
     public ApiResponse<Void> delete(@PathVariable Long docId) {
         // P1 项1：删除 ?userId= 参数，身份只能来自认证上下文
         String uid = UserContext.currentUserId();
-        docService.softDelete(docId, uid);
+        docOps.softDelete(docId, uid);
         return ApiResponse.ok();
     }
 }

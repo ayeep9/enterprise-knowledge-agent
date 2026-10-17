@@ -3,11 +3,11 @@ package com.rag.gateway.chat;
 import com.rag.common.BizException;
 import com.rag.common.ErrorCode;
 import com.rag.common.IdGenerator;
+import com.rag.agent.service.agent.MainAgent;
 import com.rag.common.dto.response.ChatResponse;
 import com.rag.common.entity.DocPermissionEntity;
 import com.rag.common.repository.DocPermissionRepository;
 import com.rag.common.repository.DocumentRepository;
-import com.rag.agent.service.agent.MainAgent;
 import com.rag.common.llm.TokenCounter;
 import com.rag.common.llm.Usage;
 import com.rag.common.obs.MetricsService;
@@ -48,8 +48,8 @@ public class ChatService {
     /** 会话服务 */
     private final SessionService sessionService;
 
-    /** 主代理（P3：子代理编排 + HITL） */
-    private final MainAgent mainAgent;
+    /** 主代理调用端口（P4-1：local 进程内 MainAgent / openfeign 远程 rag-agent 18081） */
+    private final AgentChatPort agentChatPort;
 
     /** 指标聚合（P3 可观测） */
     private final MetricsService metrics;
@@ -60,12 +60,12 @@ public class ChatService {
     public ChatService(DocPermissionRepository permRepo,
                        DocumentRepository docRepo,
                        SessionService sessionService,
-                       MainAgent mainAgent,
+                       AgentChatPort agentChatPort,
                        MetricsService metrics) {
         this.permRepo = permRepo;
         this.docRepo = docRepo;
         this.sessionService = sessionService;
-        this.mainAgent = mainAgent;
+        this.agentChatPort = agentChatPort;
         this.metrics = metrics;
     }
 
@@ -119,7 +119,7 @@ public class ChatService {
         } else {
             // 分支 B：MainAgent 编排（子代理隔离 + HITL 挂起）
             MainAgent.MainAgentResult result =
-                    mainAgent.run(traceId, sessionId, userId, message, visibleDocIds);
+                    agentChatPort.run(traceId, sessionId, userId, message, visibleDocIds);
             reply = result.reply();
             usage = result.usage();
             steps = result.steps().stream()

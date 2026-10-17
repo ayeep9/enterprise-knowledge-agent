@@ -13,7 +13,7 @@ import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
  * ----------------------------------------------------------------------------
  * P4-1：@EnableFeignClients 启用 OpenFeign，经 Nacos 发现 rag-rag / rag-agent。
  */
-@EnableFeignClients(basePackages = "com.rag.gateway.feign")
+@EnableFeignClients(basePackages = {"com.rag.gateway.feign", "com.rag.agent.feign"})
 @SpringBootApplication(scanBasePackages = {
         "com.rag.common", "com.rag.rag", "com.rag.agent", "com.rag.gateway"})
 // split-package 后启动类位于 com.rag.gateway，JPA 自动扫描根失效，需显式指定 entity/repository 包
