@@ -6,6 +6,7 @@ import com.rag.rag.doc.DocService;
 import com.rag.rag.retrieve.HybridChunk;
 import com.rag.rag.retrieve.HybridRetriever;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -51,10 +52,30 @@ public class InternalRagController {
 
     private final HybridRetriever retriever;
     private final DocService docService;
+    private final JdbcTemplate jdbcTemplate;
 
-    public InternalRagController(HybridRetriever retriever, DocService docService) {
+    public InternalRagController(HybridRetriever retriever, DocService docService, JdbcTemplate jdbcTemplate) {
         this.retriever = retriever;
         this.docService = docService;
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
+    /**
+     * P4-2 Seata 演示专用：单条 UPDATE documents SET deleted_at（无 outbox/Milvus 旁路写）。
+     * ----------------------------------------------------------------------------
+     * 为什么不直接复用 DocService.softDelete：软删在一个请求里跨了「documents 软删 +
+     * recycle_outbox PENDING→SUCCEEDED」两次写，AT 快照与最终状态不一致，回滚时
+     * Seata 报 dirty undo log（真实工程问题，见 distributed-p4-seata.md）。
+     * 演示目的是验证「两端分支在同一全局事务里提交/回滚」，故此处用最小单表写，
+     * 业务语义等价（都是把 deleted_at 打上时间戳），不影响生产软删链路。
+     */
+    @PostMapping("/seata/mark-deleted")
+    public Map<String, Object> markDeleted(@RequestParam Long docId) {
+        // 单条 UPDATE，AT 快照前后镜像清晰，回滚可干净补偿
+        int rows = jdbcTemplate.update(
+                "UPDATE documents SET deleted_at = NOW() WHERE doc_id = ?", docId);
+        log.info("[InternalRag] /internal/seata/mark-deleted docId={} rows={}", docId, rows);
+        return Map.of("docId", docId, "marked", rows > 0);
     }
 
     /**

@@ -104,3 +104,14 @@
 - 文档：distributed-p4-openfeign.md 补全；design-contract v0.5。
 - 下一步 P5：SSE 流式远程化、agent 对外端口、mTLS、Seata 阶段二。
 
+
+## P4-2 Seata 分布式事务接入（2026-10-17）
+- 版本矩阵：client org.apache.seata:seata-spring-boot-starter:2.5.0（2.x 才支持 Jakarta；SCA BOM 不托管）+ server seataio/seata-server:2.0.0（Docker via 1panel，tag 2.5.0 不存在）。
+- 部署：容器 rag-seata，宿主 18091(RPC)/17091(console)，store=file，vgroup=rag-tx-group=default；客户端 seata.service.grouplist.default=127.0.0.1:18091。Nacos 注册不可行（内置 nacos-client1.4.2 vs Nacos3.x 501）。
+- undo_log：gateway Flyway V5__seata_undo_log.sql（feature 专属，main 零变更）；先起 gateway 再起 rag/agent。
+- 场景：TM=agent SeataDemoService(@GlobalTransactional)；RM1=approvals 本地写，RM2=Feign→rag /internal/seata/mark-deleted 单表 UPDATE documents.deleted_at。XID 出站 TX_XID 头 + 入站 SeataXidFilter RootContext.bind。
+- 三组实测：成功 doc94 deleted_at 落库(PhaseTwo_Committed)；回滚 doc94 failAfter=true → 两端 PhaseTwo_Rollbacked，deleted_at 回 NULL，undo_log 清空；降级=seata.enabled=false 走 outbox。
+- 踩坑：完整 softDelete 因 outbox 二次写触发 dirty undo log，故演示用单表 UPDATE。
+- 门禁：mvn clean package BUILD SUCCESS，153 测试全绿（common19/rag64/agent43/gateway27）；e2e-demo.ps1 openfeign 模式 10/10。
+- 运行态：gateway18080=12428 / rag18082=12376 / agent18081=38648 / Nacos18848=7004 / rag-seata Up。
+- 下一步 P5：SSE 流式、Sentinel 流控、Seata db 存储集群 + mTLS、容器 Nacos/Seata 切回。

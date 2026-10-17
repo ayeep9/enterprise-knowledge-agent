@@ -2,9 +2,11 @@ package com.rag.agent.internal;
 
 import com.rag.agent.service.agent.HumanApprovalService;
 import com.rag.agent.service.agent.MainAgent;
+import com.rag.agent.service.agent.SeataDemoService;
 import com.rag.common.dto.response.ApprovalDTO;
 import com.rag.common.dto.response.ApprovalDetailDTO;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -14,6 +16,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -38,10 +41,14 @@ public class InternalAgentController {
 
     private final MainAgent mainAgent;
     private final HumanApprovalService approvalService;
+    /** P4-2：Seata 演示服务（rag.seata.enabled=true 才装配，否则为空） */
+    private final ObjectProvider<SeataDemoService> seataDemo;
 
-    public InternalAgentController(MainAgent mainAgent, HumanApprovalService approvalService) {
+    public InternalAgentController(MainAgent mainAgent, HumanApprovalService approvalService,
+                                   ObjectProvider<SeataDemoService> seataDemo) {
         this.mainAgent = mainAgent;
         this.approvalService = approvalService;
+        this.seataDemo = seataDemo;
     }
 
     /** 远程主代理编排：traceId/sessionId/userId/message/visibleDocIds → MainAgentResult。 */
@@ -89,5 +96,25 @@ public class InternalAgentController {
                                                       @RequestParam("reason") String reason) {
         log.info("[InternalAgent] /internal/approval/{}/reject by={}", approvalId, approver);
         return approvalService.reject(approvalId, approver, reason);
+    }
+
+    /**
+     * P4-2 Seata 全局事务演示：审批态(agent RM1) + 文档软删(rag RM2) 跨服务强一致。
+     * failAfter=true 用于实测全局回滚（rag 软删后抛错，两端撤销）。
+     */
+    @PostMapping("/seata/global-soft-delete")
+    public Map<String, Object> seataGlobalSoftDelete(@RequestParam("approvalId") Long approvalId,
+                                                     @RequestParam("docId") Long docId,
+                                                     @RequestParam("userId") String userId,
+                                                     @RequestParam(value = "failAfter", defaultValue = "false") boolean failAfter) {
+        SeataDemoService svc = seataDemo.getIfAvailable();
+        if (svc == null) {
+            Map<String, Object> r = new LinkedHashMap<>();
+            r.put("globalStatus", "SEATA_DISABLED");
+            r.put("message", "rag.seata.enabled!=true，Seata 未启用（降级路径）");
+            return r;
+        }
+        log.info("[InternalAgent] /internal/seata/global-soft-delete approvalId={} docId={} failAfter={}", approvalId, docId, failAfter);
+        return svc.globalSoftDelete(approvalId, docId, userId, failAfter);
     }
 }

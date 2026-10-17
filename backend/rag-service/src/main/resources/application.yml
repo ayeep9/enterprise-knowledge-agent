@@ -115,6 +115,25 @@ rag:
   # P4-1：内部服务间静态 token（/internal/** 鉴权，与调用方 Feign 拦截器一致）
   internal:
     token: rag-internal-2026
+  # P4-2：Seata RM 开关（true=本服务数据源代理为全局事务分支）
+  seata:
+    enabled: false
+
+# P4-2 Seata 客户端（AT，file 注册直连 TC 18091；详见 agent application.yml 说明）
+seata:
+  enabled: false
+  enable-auto-data-source-proxy: true
+  data-source-proxy-mode: AT
+  tx-service-group: rag-tx-group
+  service:
+    vgroup-mapping:
+      rag-tx-group: default
+    grouplist:
+      default: 127.0.0.1:18091
+  registry:
+    type: file
+  config:
+    type: file
 
 logging:
   level:

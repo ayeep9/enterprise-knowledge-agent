@@ -122,6 +122,35 @@ rag:
   # P4-1：内部服务间静态 token（与 gateway/rag 一致）
   internal:
     token: rag-internal-2026
+  # P4-2：Seata 开关（true=启用全局事务演示；false=降级，业务零影响）
+  seata:
+    enabled: false
+
+# ============================================================================
+# P4-2 Seata 客户端配置（AT 模式，file 注册直连 TC 127.0.0.1:18091）
+# ----------------------------------------------------------------------------
+# 说明：
+#   - Seata server 2.0.0 内置 nacos-client 1.4.2 调 Nacos1.x 老 API，Nacos 3.x 返回 501，
+#     故 Demo 用 file 注册 + 固定地址（生产再切 Nacos 注册 + Seata 集群）；
+#   - tx-service-group=rag-tx-group，映射到 TC cluster=default；
+#   - enable-auto-data-source-proxy=true 让 AT 模式代理数据源（undo_log 在 rag_agent 库）。
+# 默认 seata.enabled=false（不代理数据源），P4-2 实测时命令行 --seata.enabled=true 打开。
+# ============================================================================
+seata:
+  enabled: false
+  enable-auto-data-source-proxy: true
+  data-source-proxy-mode: AT
+  tx-service-group: rag-tx-group
+  service:
+    vgroup-mapping:
+      rag-tx-group: default
+    # file 注册：固定 TC 地址（Demo 单机；生产切 Nacos 注册）
+    grouplist:
+      default: 127.0.0.1:18091
+  registry:
+    type: file
+  config:
+    type: file
 
 logging:
   level:

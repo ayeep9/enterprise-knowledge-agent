@@ -57,6 +57,9 @@
         <hanlp.version>portable-1.8.6</hanlp.version>
         <mockwebserver.version>4.12.0</mockwebserver.version>
         <lombok.version>1.18.38</lombok.version>
+        <!-- P4-2 Seata：Apache Seata 2.5.0（Jakarta/Boot3 兼容；groupId 毕业为 org.apache.seata）。
+             版本依据：本地 .m2 已解析 2.5.0；SCA 2025.0.0.0 BOM 不托管 seata 版本，故显式声明。 -->
+        <seata.version>2.5.0</seata.version>
     </properties>
 
     <dependencyManagement>
@@ -142,6 +145,12 @@
                 <artifactId>mockwebserver</artifactId>
                 <version>${mockwebserver.version}</version>
                 <scope>test</scope>
+            </dependency>
+            <!-- P4-2 Seata 客户端（org.apache.seata 2.5.0，AT 模式 + 自动数据源代理） -->
+            <dependency>
+                <groupId>org.apache.seata</groupId>
+                <artifactId>seata-spring-boot-starter</artifactId>
+                <version>${seata.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

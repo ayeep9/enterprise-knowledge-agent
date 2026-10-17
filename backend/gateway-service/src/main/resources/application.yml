@@ -261,6 +261,22 @@ rag:
 agent:
   call-mode: local
 
+# P4-2 Seata 客户端（AT，file 注册直连 TC 18091；gateway 也可作 TM，默认不启用）
+seata:
+  enabled: false
+  enable-auto-data-source-proxy: true
+  data-source-proxy-mode: AT
+  tx-service-group: rag-tx-group
+  service:
+    vgroup-mapping:
+      rag-tx-group: default
+    grouplist:
+      default: 127.0.0.1:18091
+  registry:
+    type: file
+  config:
+    type: file
+
 # OpenAPI 文档路径
 springdoc:
   swagger-ui:
