@@ -116,3 +116,12 @@
 - 门禁：mvn clean package BUILD SUCCESS，153 测试全绿（common19/rag64/agent43/gateway27）；e2e-demo.ps1 openfeign 模式 10/10。
 - 运行态：gateway18080=12428 / rag18082=12376 / agent18081=38648 / Nacos18848=7004 / rag-seata Up。
 - 下一步 P5：SSE 流式、Sentinel 流控、Seata db 存储集群 + mTLS、容器 Nacos/Seata 切回。
+
+## P5-A SSE 流式远程化（2026-10-17）
+- 开关 sse.mode=local(默认)|remote；gateway 唯一维持 SSE 长连接，agent 新增内部 POST /internal/chat/stream（X-Internal-Token 强制，不对外开 SSE）。
+- 通道：gateway WebClient Streaming（spring-boot-starter-webflux，仅 WebClient 不切 WebFlux 运行时）逐事件透传 step/delta/done；不用 Feign（不适合长流）。
+- 组件：common-core StreamEventType 枚举；agent InternalAgentController.chatStream；gateway SseProperties/SseSessionRegistry(ConcurrentHashMap 断连回收)/RemoteChatStreamClient/ChatController 分支；ChatService 抽 begin/finish 共用。
+- 实测：remote curl -N 透传 step*/delta/done/[DONE]，跨进程 traceId c027 两端一致；无 token 401；连接 active1→0 无泄漏（+SseSessionRegistryTest 2 例）；local e2e 10/10。
+- 构建：mvn clean package BUILD SUCCESS，155 测试全绿（common19/rag64/agent43/gateway29）。
+- 局限：delta 仍同步跑后按20字回放，未接 LLM stream=true；断线续传/mTLS 待 P5-B。
+- 运行态：gateway18080(local)/rag18082/agent18081。

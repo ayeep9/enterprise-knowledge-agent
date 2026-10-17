@@ -5,8 +5,10 @@ import com.rag.agent.service.agent.MainAgent;
 import com.rag.agent.service.agent.SeataDemoService;
 import com.rag.common.dto.response.ApprovalDTO;
 import com.rag.common.dto.response.ApprovalDetailDTO;
+import com.rag.common.sse.StreamEventType;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -14,12 +16,15 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * ============================================================================
@@ -43,12 +48,77 @@ public class InternalAgentController {
     private final HumanApprovalService approvalService;
     /** P4-2：Seata 演示服务（rag.seata.enabled=true 才装配，否则为空） */
     private final ObjectProvider<SeataDemoService> seataDemo;
+    /** P5-A：内部流式产出线程池（agent 跑 MainAgent 后按事件推给 gateway，不阻塞请求线程） */
+    private final ExecutorService streamExecutor = Executors.newCachedThreadPool();
 
     public InternalAgentController(MainAgent mainAgent, HumanApprovalService approvalService,
                                    ObjectProvider<SeataDemoService> seataDemo) {
         this.mainAgent = mainAgent;
         this.approvalService = approvalService;
         this.seataDemo = seataDemo;
+    }
+
+    /**
+     * P5-A 内部流式事件产出：跑与 /internal/agent/chat 完全相同的 MainAgent 编排（业务零变更），
+     * 但把结果拆成 step、delta、done 事件以 text/event-stream 推给 gateway（gateway 再透传给前端）。
+     * ----------------------------------------------------------------------------
+     * 不对外开 SSE：仅 /internal/**，由 InternalAuthFilter 校验 X-Internal-Token。
+     * 业务零变更：仍是 mainAgent.run(...)，只是把同步返回改成事件序列（与单体本地 SSE 同构）。
+     */
+    @PostMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter chatStream(@RequestBody Map<String, Object> body) {
+        String traceId = String.valueOf(body.getOrDefault("traceId", ""));
+        Long sessionId = ((Number) body.get("sessionId")).longValue();
+        String userId = String.valueOf(body.get("userId"));
+        String message = String.valueOf(body.get("message"));
+        @SuppressWarnings("unchecked")
+        Set<Long> visible = new HashSet<>(((List<Number>) body.getOrDefault("visibleDocIds", List.of()))
+                .stream().map(Number::longValue).toList());
+
+        SseEmitter emitter = new SseEmitter(120_000L);
+        // 客户端断开（gateway 取消）时记录，便于资源回收观测
+        emitter.onCompletion(() -> log.info("[InternalAgent] /internal/chat/stream 完成 traceId={}", traceId));
+        emitter.onTimeout(() -> log.warn("[InternalAgent] /internal/chat/stream 超时 traceId={}", traceId));
+        streamExecutor.submit(() -> {
+            try {
+                log.info("[InternalAgent] /internal/chat/stream traceId={} sessionId={} user={}", traceId, sessionId, userId);
+                MainAgent.MainAgentResult result = mainAgent.run(traceId, sessionId, userId, message, visible);
+                // 1) step 轨迹
+                if (result.steps() != null) {
+                    for (var s : result.steps()) {
+                        Map<String, Object> ev = new LinkedHashMap<>();
+                        ev.put("type", s.type());
+                        ev.put("detail", s.detail());
+                        emitter.send(SseEmitter.event().name(StreamEventType.STEP.eventName()).data(ev));
+                    }
+                }
+                // 2) delta 增量（按 20 字一块，与单体本地 SSE 一致；生产接 LLM stream=true）
+                String reply = result.reply() == null ? "" : result.reply();
+                int chunk = 20;
+                for (int i = 0; i < reply.length(); i += chunk) {
+                    String piece = reply.substring(i, Math.min(i + chunk, reply.length()));
+                    emitter.send(SseEmitter.event().name(StreamEventType.DELTA.eventName())
+                            .data(Map.of("text", piece)));
+                }
+                // 3) done
+                Map<String, Object> done = new LinkedHashMap<>();
+                done.put("reply", reply);
+                done.put("approvalId", result.approvalId());
+                emitter.send(SseEmitter.event().name(StreamEventType.DONE.eventName()).data(done));
+                emitter.send(StreamEventType.DONE_MARKER.eventName());
+                emitter.complete();
+            } catch (Exception e) {
+                log.error("[InternalAgent] /internal/chat/stream 失败 traceId={}", traceId, e);
+                try {
+                    emitter.send(SseEmitter.event().name(StreamEventType.DONE.eventName())
+                            .data(Map.of("error", e.getMessage())));
+                } catch (Exception ignored) {
+                    // 连接已断
+                }
+                emitter.completeWithError(e);
+            }
+        });
+        return emitter;
     }
 
     /** 远程主代理编排：traceId/sessionId/userId/message/visibleDocIds → MainAgentResult。 */

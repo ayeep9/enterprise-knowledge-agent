@@ -2,9 +2,13 @@ package com.rag.gateway.controller;
 
 import com.rag.common.ApiResponse;
 import com.rag.common.context.UserContext;
+import com.rag.common.llm.Usage;
 import com.rag.common.dto.request.ChatRequest;
 import com.rag.common.dto.response.ChatResponse;
 import com.rag.gateway.chat.ChatService;
+import com.rag.gateway.chat.RemoteChatStreamClient;
+import com.rag.gateway.chat.SseProperties;
+import com.rag.gateway.chat.SseSessionRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -15,7 +19,9 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -24,7 +30,12 @@ import java.util.Map;
  * ----------------------------------------------------------------------------
  * SSE 事件序列（P2）：
  *   step(QUERY_REWRITE/DECISION/TOOL_CALL/TOOL_RESULT)* → step(ANSWER)
- *   → delta* → done → data:[DONE]
+ *   → delta* → done → [DONE]
+ *
+ * P5-A 双模式（sse.mode，默认 local）：
+ *   local  ：gateway 单体跑原 SSE 逻辑（chatService.chat 后回放，与 P4 完全一致，不删除）。
+ *   remote ：gateway 维持 SSE 长连接，经 WebClient 流式调 agent /internal/chat/stream，
+ *            逐事件透传；agent 不对外开 SSE，内部接口带 X-Internal-Token。
  */
 @Slf4j
 @RestController
@@ -33,14 +44,22 @@ public class ChatController {
 
     /** 问答服务 */
     private final ChatService chatService;
+    /** P5-A SSE 配置 */
+    private final SseProperties sseProps;
+    /** P5-A 长连接注册（断连/超时回收） */
+    private final SseSessionRegistry registry;
+    /** P5-A remote 模式 WebClient 流式转发客户端 */
+    private final RemoteChatStreamClient remoteStream;
 
     /**
      * Spring 构造注入。
-     *
-     * @param chatService 问答服务
      */
-    public ChatController(ChatService chatService) {
+    public ChatController(ChatService chatService, SseProperties sseProps,
+                          SseSessionRegistry registry, RemoteChatStreamClient remoteStream) {
         this.chatService = chatService;
+        this.sseProps = sseProps;
+        this.registry = registry;
+        this.remoteStream = remoteStream;
     }
 
     /**
@@ -56,7 +75,9 @@ public class ChatController {
     }
 
     /**
-     * SSE 流式问答（同步拿完整结果后回放：先逐条推 step 轨迹，再按字符块推 delta）。
+     * SSE 流式问答。
+     * local  ：同步拿完整结果后回放（原实现，不删）。
+     * remote ：WebClient 订阅 agent 内部流，逐事件透传。
      *
      * @param sessionId 会话 ID
      * @param message   问题
@@ -65,12 +86,19 @@ public class ChatController {
     @GetMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter stream(@RequestParam("sessionId") Long sessionId,
                              @RequestParam("message") String message) {
-        SseEmitter emitter = new SseEmitter(120_000L);
         String userId = UserContext.currentUserId();
+        if ("remote".equalsIgnoreCase(sseProps.getMode())) {
+            return streamRemote(sessionId, message, userId);
+        }
+        return streamLocal(sessionId, message, userId);
+    }
+
+    /** local 模式：原 SSE 逻辑（chatService.chat 后回放 step/delta/done），与 P4 一致。 */
+    private SseEmitter streamLocal(Long sessionId, String message, String userId) {
+        SseEmitter emitter = new SseEmitter(sseProps.getTimeoutMs());
+        registry.register(sessionId + "-" + userId, emitter);
         try {
             ChatResponse resp = chatService.chat(sessionId, message, userId);
-
-            // 1) step 事件：逐条回放 Agent 轨迹（QUERY_REWRITE/DECISION/TOOL_CALL/TOOL_RESULT/ANSWER）
             if (resp.getAgentSteps() != null) {
                 for (ChatResponse.AgentStep step : resp.getAgentSteps()) {
                     Map<String, Object> event = new LinkedHashMap<>();
@@ -80,16 +108,12 @@ public class ChatController {
                     emitter.send(SseEmitter.event().name("step").data(event));
                 }
             }
-
-            // 2) delta 事件：按 20 字一块回放（演示简化，生产应透传 LLM stream=true）
             String reply = resp.getReply() == null ? "" : resp.getReply();
             int chunkSize = 20;
             for (int i = 0; i < reply.length(); i += chunkSize) {
                 String piece = reply.substring(i, Math.min(i + chunkSize, reply.length()));
                 emitter.send(SseEmitter.event().name("delta").data(Map.of("text", piece)));
             }
-
-            // 3) done 事件
             Map<String, Object> done = new LinkedHashMap<>();
             done.put("reply", reply);
             done.put("tokens", Map.of("prompt", resp.getTokens().prompt(),
@@ -99,8 +123,6 @@ public class ChatController {
             done.put("traceId", resp.getTraceId());
             done.put("sessionId", resp.getSessionId());
             emitter.send(SseEmitter.event().name("done").data(done));
-
-            // 4) 结束标记（OpenAI SSE 约定）
             emitter.send("[DONE]");
             emitter.complete();
         } catch (Exception e) {
@@ -109,10 +131,66 @@ public class ChatController {
                 emitter.send(SseEmitter.event().name("done")
                         .data(Map.of("error", e.getMessage())));
             } catch (Exception ignored) {
-                // 连接已断开
             }
             emitter.completeWithError(e);
         }
+        return emitter;
+    }
+
+    /** remote 模式：gateway 做会话/落库/权限前置，WebClient 订阅 agent 流并透传。 */
+    private SseEmitter streamRemote(Long sessionId, String message, String userId) {
+        SseEmitter emitter = new SseEmitter(sseProps.getTimeoutMs());
+        // 超过最大连接数直接拒绝，防资源耗尽
+        if (registry.activeCount() >= sseProps.getMaxConnections()) {
+            try {
+                emitter.send(SseEmitter.event().name("done").data(Map.of("error", "SSE 连接数已达上限")));
+            } catch (Exception ignored) {
+            }
+            emitter.complete();
+            return emitter;
+        }
+        StringBuilder direct = new StringBuilder();
+        ChatService.StreamCtx ctx;
+        try {
+            ctx = chatService.begin(sessionId, message, userId, direct);
+        } catch (Exception e) {
+            try {
+                emitter.send(SseEmitter.event().name("done").data(Map.of("error", e.getMessage())));
+            } catch (Exception ignored) {
+            }
+            emitter.completeWithError(e);
+            return emitter;
+        }
+        registry.register(ctx.traceId(), emitter);
+
+        // 无权限分支：本地直接回固定话术，不调 agent
+        if (direct.length() > 0) {
+            String reply = direct.toString();
+            try {
+                emitter.send(SseEmitter.event().name("step").data(Map.of("type", "ANSWER", "detail", Map.of("mode", "direct"))));
+                emitter.send(SseEmitter.event().name("delta").data(Map.of("text", reply)));
+                emitter.send(SseEmitter.event().name("done").data(Map.of("reply", reply)));
+                emitter.send("[DONE]");
+            } catch (Exception ignored) {
+            }
+            emitter.complete();
+            return emitter;
+        }
+
+        // 组 agent 请求体并发起流式转发
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("traceId", ctx.traceId());
+        body.put("sessionId", sessionId);
+        body.put("userId", userId);
+        body.put("message", message);
+        body.put("visibleDocIds", new ArrayList<>(ctx.visibleDocIds()));
+
+        remoteStream.forward(ctx, body, emitter, doneData -> {
+            // gateway 收尾：落 assistant 消息 + 记指标（usage 用估算，不阻塞流）
+            String reply = doneData.get("reply") == null ? "" : String.valueOf(doneData.get("reply"));
+            List<ChatResponse.AgentStep> steps = List.of();
+            chatService.finish(ctx, reply, Usage.EMPTY, steps, null);
+        });
         return emitter;
     }
 }

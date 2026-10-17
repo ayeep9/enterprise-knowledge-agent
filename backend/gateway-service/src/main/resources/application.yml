@@ -290,3 +290,12 @@ logging:
   # 演示代码（Demo）：仅 pattern 拼接 traceId；生产推荐接 Micrometer Tracing 透传上下游
   pattern:
     level: "%5p [%X{traceId:-}]"
+
+# P5-A SSE 流式远程化配置（sse.*；Nacos gateway-service.yaml 可远程覆盖）
+# mode=local：gateway 单体跑原 SSE（默认，回滚保险）；mode=remote：WebClient 流式转发 agent
+sse:
+  mode: local
+  timeout-ms: 120000
+  max-connections: 64
+  agent-base-url: http://localhost:18081
+  internal-token: rag-internal-2026

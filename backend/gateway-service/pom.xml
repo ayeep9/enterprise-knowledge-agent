@@ -51,6 +51,12 @@
             <groupId>org.springframework.cloud</groupId>
             <artifactId>spring-cloud-starter-loadbalancer</artifactId>
         </dependency>
+        <!-- P5-A：WebClient 流式转发 gateway→agent 内部 SSE（仅引入 WebClient/reactor，不切 WebFlux 运行时；
+             servlet 栈由 spring-boot-starter-web 决定，WebClient 在此仅作流式 HTTP 客户端） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-webflux</artifactId>
+        </dependency>
         <!-- P4-2 Seata 客户端（AT 模式；gateway 作 TM 演示软删全局事务） -->
         <dependency>
             <groupId>org.apache.seata</groupId>
