@@ -3,7 +3,11 @@ package com.rag.gateway.sentinel;
 import com.alibaba.csp.sentinel.Entry;
 import com.alibaba.csp.sentinel.SphU;
 import com.alibaba.csp.sentinel.context.ContextUtil;
+import com.alibaba.csp.sentinel.datasource.ReadableDataSource;
+import com.alibaba.csp.sentinel.datasource.nacos.NacosDataSource;
 import com.alibaba.csp.sentinel.slots.block.BlockException;
+import com.alibaba.csp.sentinel.slots.block.degrade.DegradeRule;
+import com.alibaba.csp.sentinel.slots.block.degrade.DegradeRuleManager;
 import com.alibaba.csp.sentinel.slots.block.flow.FlowRule;
 import com.alibaba.csp.sentinel.slots.block.flow.FlowRuleManager;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -13,6 +17,7 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
@@ -24,6 +29,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Properties;
 
 /**
  * ============================================================================
@@ -42,21 +48,57 @@ import java.util.List;
 @ConditionalOnProperty(name = "sentinel.enabled", havingValue = "true", matchIfMissing = true)
 public class SentinelGatewayFilter extends OncePerRequestFilter {
 
+    /** Nacos 地址（与本项目既有 Nacos 一致；auth.enabled=false，SDK 匿名订阅） */
+    @Value("${sentinel.nacos.server-addr:127.0.0.1:18848}")
+    private String nacosServerAddr;
+    private static final String GROUP = "SENTINEL_GROUP";
+    private final ObjectMapper om = new ObjectMapper();
+
     /**
-     * 启动加载类路径种子规则 sentinel-rules.json。
-     * 说明：生产规则应来自 Nacos（spring.cloud.sentinel.datasource 已接线，dataId=rag-gateway-flow-rules.json），
-     * 类路径种子仅作本地兜底，保证离线/演示时限流可即时生效；Nacos 规则为动态覆盖源。
+     * 规则加载（真实 NacosDataSource，动态推送）：
+     *   flow  ← Nacos dataId rag-gateway-flow-rules.json
+     *   degrade ← Nacos dataId rag-gateway-degrade-rules.json
+     * Nacos 不可达/无配置时回退类路径 sentinel-rules.json（仅限流兜底，不冒充 Nacos 加载）。
      */
     @PostConstruct
-    public void loadSeedRules() {
-        try (InputStream in = new ClassPathResource("sentinel-rules.json").getInputStream()) {
-            List<FlowRule> rules = new ObjectMapper().readValue(in,
-                    new ObjectMapper().getTypeFactory().constructCollectionType(List.class, FlowRule.class));
-            FlowRuleManager.loadRules(rules);
-            log.info("[Sentinel] 种子限流规则加载 {} 条：{}", rules.size(),
-                    rules.stream().map(FlowRule::getResource).toList());
+    public void loadRules() {
+        Properties props = new Properties();
+        props.setProperty("serverAddr", nacosServerAddr);
+        // 限流规则：Nacos 动态源
+        com.alibaba.csp.sentinel.datasource.Converter<String, List<FlowRule>> flowConv =
+                source -> parse(source, FlowRule.class);
+        ReadableDataSource<String, List<FlowRule>> flowDs = new NacosDataSource(props, GROUP,
+                "rag-gateway-flow-rules.json", flowConv);
+        FlowRuleManager.register2Property(flowDs.getProperty());
+        // 熔断规则：Nacos 动态源
+        com.alibaba.csp.sentinel.datasource.Converter<String, List<DegradeRule>> degConv =
+                source -> parse(source, DegradeRule.class);
+        ReadableDataSource<String, List<DegradeRule>> degradeDs = new NacosDataSource(props, GROUP,
+                "rag-gateway-degrade-rules.json", degConv);
+        DegradeRuleManager.register2Property(degradeDs.getProperty());
+        log.info("[Sentinel] Nacos 规则数据源就绪 server={} flow=rag-gateway-flow-rules.json degrade=rag-gateway-degrade-rules.json",
+                nacosServerAddr);
+        // 类路径兜底：仅当 Nacos 当前无任何规则时补一个本地种子，避免空规则
+        if (FlowRuleManager.getRules() == null || FlowRuleManager.getRules().isEmpty()) {
+            try (InputStream in = new ClassPathResource("sentinel-rules.json").getInputStream()) {
+                List<FlowRule> seed = om.readValue(in,
+                        om.getTypeFactory().constructCollectionType(List.class, FlowRule.class));
+                FlowRuleManager.loadRules(seed);
+                log.info("[Sentinel] Nacos 暂无规则，加载类路径兜底种子 {} 条", seed.size());
+            } catch (Exception e) {
+                log.warn("[Sentinel] 兜底种子加载失败：{}", e.getMessage());
+            }
+        }
+    }
+
+    /** JSON 文本 → Sentinel 规则列表（空串按空规则）。 */
+    private <T> List<T> parse(String source, Class<T> type) {
+        try {
+            if (source == null || source.isBlank()) return List.of();
+            return om.readValue(source, om.getTypeFactory().constructCollectionType(List.class, type));
         } catch (Exception e) {
-            log.warn("[Sentinel] 种子规则加载失败（不影响启动）：{}", e.getMessage());
+            log.warn("[Sentinel] 规则 JSON 解析失败按空处理：{}", e.getMessage());
+            return List.of();
         }
     }
 

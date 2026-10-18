@@ -22,7 +22,7 @@ import java.util.Map;
  * 高危写（approve/reject）Feign 重试保持默认关闭（NEVER_RETRY），防副作用重复。
  * 内部鉴权：GatewayFeignConfig 统一注入 X-Internal-Token。
  */
-@FeignClient(name = "rag-agent", path = "/internal")
+@FeignClient(name = "rag-agent", path = "/internal", fallback = AgentFeignFallback.class)
 public interface AgentFeignClient {
 
     /** 远程主代理编排。 */

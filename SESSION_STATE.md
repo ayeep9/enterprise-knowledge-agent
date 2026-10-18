@@ -133,3 +133,9 @@
 - 开关：sentinel.enabled 默认 true，@ConditionalOnProperty；false 时过滤器不装、e2e 10/10。
 - 实测：入口连发6次 req1成功/req2-6=4299；SSE 超限 event:error；停 agent pending空/chat优雅降级；开关反 e2e 10/10。155 零回归。
 - 注意：环境需先起 ollama(11434) 否则 embedding/LLM 不可用致 e2e 上传失败。
+
+## P5-B 补完（2026-10-18）
+- Nacos 规则真实持久化：SentinelGatewayFilter 构造真实 NacosDataSource(flow/degrade)；鉴权正解=HTTP 头 serverIdentity: local-dev-2026（v3 admin API，参数 groupName）。
+- 实证：启动 notify-ok 加载；阈值 2→100 动态 6/6；重启仍 6/6（不丢失）。
+- Feign：AgentFeignClient 挂 fallback=AgentFeignFallback（标准化降级报文，不抛5xx）。
+- 新增 SentinelGatewayFilterTest 3 例；gateway 测试 29→32，全量 158 全绿；e2e 10/10。
