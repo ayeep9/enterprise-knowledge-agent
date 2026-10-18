@@ -16,6 +16,7 @@
 | P4 | **分布式事务** | Seata AT 接入（或发件箱演进），跨服务一致性 | P2 | ⏳ 待触发 |
 | P5 | **限流熔断** | Sentinel 接入（gateway 限流 + RPC 熔断） | P2/P3 | ⏳ 待触发 |
 | P5-A | **SSE 流式远程化** ✅ | gateway 托管 SSE 长连接，agent 内部流式产出，WebClient 透传 | P4 | ✅ 完成（v0.7） |
+| P5-B | **Sentinel 流控** ✅ | gateway 入口限流 + Feign 熔断降级，规则 Nacos 持久化，开关可关 | P5A | ✅ 完成（v0.8） |
 | P6 | **链路追踪** | Micrometer Tracing 跨服务 traceId 透传 + 采样 | P2 | ⏳ 待触发 |
 
 ## P1 模块拆分（首个落地阶段）

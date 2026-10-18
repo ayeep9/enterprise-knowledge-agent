@@ -128,6 +128,7 @@
 | v0.5 | 2026-10-17 | P4-1 全链路补完：三进程独立（gateway 18080/agent 18081/rag 18082）；gateway→agent chat+approval、agent→rag retrieve、gateway→rag doc 全契约 Feign 远程化；/internal 全端点 + X-Internal-Token 内部鉴权；Feign 重试关闭；call-mode 三模式可切；e2e 跨进程 10/10；153 测试全绿。详见 docs/distributed-p4-openfeign.md |
 | v0.6 | 2026-10-17 | P4-2 Seata AT 分布式事务：client org.apache.seata:2.5.0 + server seataio/seata-server:2.0.0（Docker，file 注册 18091，因 Nacos3.x 与内置 nacos-client1.4.2 不兼容）；undo_log 走 gateway Flyway V5（feature 专属，main Schema 零变更）；场景=审批态(agent RM1)+文档软删(rag RM2)，@GlobalTransactional 包裹，XID 经 TX_XID 头跨 Feign 传播；成功/回滚/降级三组实测通过；e2e 10/10；153 测试全绿。详见 docs/distributed-p4-seata.md |
 | v0.7 | 2026-10-17 | P5-A SSE 流式远程化：sse.mode=local(默认)|remote 双模式；gateway 唯一维持 SSE 长连接，agent 新增内部 POST /internal/chat/stream（X-Internal-Token 强制，不对外开 SSE）；gateway 用 WebClient Streaming（不用 Feign）逐事件透传 step/delta/done；SseSessionRegistry 连接池断连回收；local e2e 10/10、remote curl -N 透传+401 拦截+连接 active1→0 无泄漏；155 测试全绿（+2）；业务逻辑零变更（MainAgent 编排不动）。详见 docs/distributed-p5a-sse.md |
+| v0.8 | 2026-10-18 | P5-B Sentinel 流控：gateway 入口 HTTP QPS 限流（自实现 OncePerRequestFilter 用 SphU，/api/** 纳入；SSE 超限下发 event:error 禁静默断）+ Feign RPC 熔断降级（feign.sentinel.enabled，agent/rag 容错）；规则 dataId rag-gateway-flow/degrade-rules.json 存 Nacos，类路径 sentinel-rules.json 兜底；sentinel.enabled 默认 true，false 退回 P5-A；实测入口限流 4299/SSE error 事件/agent 宕机优雅降级/开关反 e2e 10/10；155 零回归。详见 docs/distributed-p5b-sentinel.md |
 
 ### 2.1.1 P1 落地后包结构（v0.2）
 

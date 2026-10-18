@@ -57,6 +57,16 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-webflux</artifactId>
         </dependency>
+        <!-- P5-B Sentinel：gateway 入口限流 + Feign RPC 熔断降级（版本随 SCA 2025.0.0.0 BOM） -->
+        <dependency>
+            <groupId>com.alibaba.cloud</groupId>
+            <artifactId>spring-cloud-starter-alibaba-sentinel</artifactId>
+        </dependency>
+        <!-- P5-B Sentinel 规则从 Nacos 动态加载（规则持久化，服务重启自动加载） -->
+        <dependency>
+            <groupId>com.alibaba.csp</groupId>
+            <artifactId>sentinel-datasource-nacos</artifactId>
+        </dependency>
         <!-- P4-2 Seata 客户端（AT 模式；gateway 作 TM 演示软删全局事务） -->
         <dependency>
             <groupId>org.apache.seata</groupId>

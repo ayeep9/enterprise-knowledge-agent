@@ -1,0 +1,18 @@
+[
+  {
+    "resource": "/api/auth/login",
+    "limitApp": "default",
+    "grade": 1,
+    "count": 2,
+    "strategy": 0,
+    "controlBehavior": 0
+  },
+  {
+    "resource": "/api/chat/stream",
+    "limitApp": "default",
+    "grade": 1,
+    "count": 1,
+    "strategy": 0,
+    "controlBehavior": 0
+  }
+]

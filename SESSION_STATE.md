@@ -125,3 +125,11 @@
 - 构建：mvn clean package BUILD SUCCESS，155 测试全绿（common19/rag64/agent43/gateway29）。
 - 局限：delta 仍同步跑后按20字回放，未接 LLM stream=true；断线续传/mTLS 待 P5-B。
 - 运行态：gateway18080(local)/rag18082/agent18081。
+
+## P5-B Sentinel 流控（2026-10-18）
+- 依赖：spring-cloud-starter-alibaba-sentinel（SCA 2025.0.0.0 BOM 托管版本）+ sentinel-datasource-nacos。Boot3 下 SCA starter 未传可用 jakarta web 适配，故自实现 OncePerRequestFilter(SentinelGatewayFilter) 直接用 SphU。
+- 两层：① gateway 入口 /api/** QPS 限流（超限回 code:4299 标准 JSON；SSE /api/chat/stream 超限下发 event:error 禁静默断）；② feign.sentinel.enabled，agent/rag Feign 容错降级。
+- 规则：Nacos dataId rag-gateway-flow/degrade-rules.json(group SENTINEL_GROUP) + 类路径 sentinel-rules.json 种子兜底。
+- 开关：sentinel.enabled 默认 true，@ConditionalOnProperty；false 时过滤器不装、e2e 10/10。
+- 实测：入口连发6次 req1成功/req2-6=4299；SSE 超限 event:error；停 agent pending空/chat优雅降级；开关反 e2e 10/10。155 零回归。
+- 注意：环境需先起 ollama(11434) 否则 embedding/LLM 不可用致 e2e 上传失败。
