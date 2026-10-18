@@ -145,3 +145,8 @@
 - 熔断打开：sentinel-block.log 记 .../approval/pending,DegradeException；期间 6 次 pending 全回 code:0 data:[]（fallback）。
 - 恢复：重启 agent 等 10s 半开，agent 日志收到真实 /internal/approval 调用，block log 无新 DegradeException。
 - 无代码改动（仅 Nacos 规则值），复用现有 wiring；docs 补三态证据。
+
+## P5-C SSE 逐token真流式（2026-10-18）
+- ModelGateway.streamChat + OpenAiCompat stream:true SSE解析（data:帧/[DONE]/reasoning_content过滤）；MainAgent run(onToken)重载；agent /internal/chat/stream 与 gateway local 逐token产出delta。
+- rag.llm.stream-enabled 默认true，false回退P5-A 20字回放。
+- remote/local curl -N 实测逐token（变长token，时间戳分散非回放）；e2e 10/10；158测试全绿。

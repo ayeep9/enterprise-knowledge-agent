@@ -6,6 +6,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /** local 模式：进程内直调 MainAgent（聚合部署默认）。 */
 @Component
@@ -22,5 +23,12 @@ public class LocalAgentChatPort implements AgentChatPort {
     public MainAgent.MainAgentResult run(String traceId, Long sessionId, String userId,
                                          String message, Set<Long> visibleDocIds) {
         return mainAgent.run(traceId, sessionId, userId, message, visibleDocIds);
+    }
+
+    @Override
+    public MainAgent.MainAgentResult runStream(String traceId, Long sessionId, String userId,
+                                               String message, Set<Long> visibleDocIds,
+                                               Consumer<String> onToken) {
+        return mainAgent.run(traceId, sessionId, userId, message, visibleDocIds, onToken);
     }
 }

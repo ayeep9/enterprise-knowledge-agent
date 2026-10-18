@@ -3,6 +3,7 @@ package com.rag.agent.internal;
 import com.rag.agent.service.agent.HumanApprovalService;
 import com.rag.agent.service.agent.MainAgent;
 import com.rag.agent.service.agent.SeataDemoService;
+import com.rag.common.config.LlmProperties;
 import com.rag.common.dto.response.ApprovalDTO;
 import com.rag.common.dto.response.ApprovalDetailDTO;
 import com.rag.common.sse.StreamEventType;
@@ -48,14 +49,18 @@ public class InternalAgentController {
     private final HumanApprovalService approvalService;
     /** P4-2：Seata 演示服务（rag.seata.enabled=true 才装配，否则为空） */
     private final ObjectProvider<SeataDemoService> seataDemo;
+    /** P5-C：LLM 配置（llm.stream.enabled 开关） */
+    private final LlmProperties llmProps;
     /** P5-A：内部流式产出线程池（agent 跑 MainAgent 后按事件推给 gateway，不阻塞请求线程） */
     private final ExecutorService streamExecutor = Executors.newCachedThreadPool();
 
     public InternalAgentController(MainAgent mainAgent, HumanApprovalService approvalService,
-                                   ObjectProvider<SeataDemoService> seataDemo) {
+                                   ObjectProvider<SeataDemoService> seataDemo,
+                                   LlmProperties llmProps) {
         this.mainAgent = mainAgent;
         this.approvalService = approvalService;
         this.seataDemo = seataDemo;
+        this.llmProps = llmProps;
     }
 
     /**
@@ -81,8 +86,27 @@ public class InternalAgentController {
         emitter.onTimeout(() -> log.warn("[InternalAgent] /internal/chat/stream 超时 traceId={}", traceId));
         streamExecutor.submit(() -> {
             try {
-                log.info("[InternalAgent] /internal/chat/stream traceId={} sessionId={} user={}", traceId, sessionId, userId);
-                MainAgent.MainAgentResult result = mainAgent.run(traceId, sessionId, userId, message, visible);
+                log.info("[InternalAgent] /internal/chat/stream traceId={} sessionId={} user={} stream={}",
+                        traceId, sessionId, userId, llmProps.isStreamEnabled());
+                // P5-C：llm.stream.enabled=true → LLM stream=true 逐 token 实时产出 delta；
+                // false → P5-A 同步跑完后按 20 字分段回放（兜底，行为不变）。
+                final MainAgent.MainAgentResult[] holder = new MainAgent.MainAgentResult[1];
+                if (llmProps.isStreamEnabled()) {
+                    holder[0] = mainAgent.run(traceId, sessionId, userId, message, visible,
+                            token -> {
+                                try {
+                                    emitter.send(SseEmitter.event().name(StreamEventType.DELTA.eventName())
+                                            .data(Map.of("text", token)));
+                                } catch (Exception ex) {
+                                    // 前端断开：停止后续推送
+                                    log.info("[InternalAgent] delta 推送中断 traceId={}", traceId);
+                                    throw new RuntimeException("client-disconnect", ex);
+                                }
+                            });
+                } else {
+                    holder[0] = mainAgent.run(traceId, sessionId, userId, message, visible);
+                }
+                MainAgent.MainAgentResult result = holder[0];
                 // 1) step 轨迹
                 if (result.steps() != null) {
                     for (var s : result.steps()) {
@@ -92,13 +116,16 @@ public class InternalAgentController {
                         emitter.send(SseEmitter.event().name(StreamEventType.STEP.eventName()).data(ev));
                     }
                 }
-                // 2) delta 增量（按 20 字一块，与单体本地 SSE 一致；生产接 LLM stream=true）
+                // 2) delta 增量
                 String reply = result.reply() == null ? "" : result.reply();
-                int chunk = 20;
-                for (int i = 0; i < reply.length(); i += chunk) {
-                    String piece = reply.substring(i, Math.min(i + chunk, reply.length()));
-                    emitter.send(SseEmitter.event().name(StreamEventType.DELTA.eventName())
-                            .data(Map.of("text", piece)));
+                if (!llmProps.isStreamEnabled()) {
+                    // P5-A 兜底：同步结果按 20 字一块回放
+                    int chunk = 20;
+                    for (int i = 0; i < reply.length(); i += chunk) {
+                        String piece = reply.substring(i, Math.min(i + chunk, reply.length()));
+                        emitter.send(SseEmitter.event().name(StreamEventType.DELTA.eventName())
+                                .data(Map.of("text", piece)));
+                    }
                 }
                 // 3) done
                 Map<String, Object> done = new LinkedHashMap<>();

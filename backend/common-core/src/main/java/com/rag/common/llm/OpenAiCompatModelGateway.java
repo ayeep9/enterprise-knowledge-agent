@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * ============================================================================
@@ -304,6 +305,81 @@ public class OpenAiCompatModelGateway implements ModelGateway {
     @Override
     public String modelName() {
         return props.getModel();
+    }
+
+    /**
+     * P5-C：流式对话补全（stream=true）。
+     * ----------------------------------------------------------------------------
+     * POST /chat/completions {stream:true}，响应为 text/event-stream：
+     *   每帧 `data: {choices[0].delta.content="..."}`，最后一帧 `data: [DONE]`。
+     * WebClient 对 text/event-stream 按行解码，bodyToFlux(String) 逐个 data 载荷吐出。
+     * 逐 token 回调 onToken → 上层直接转 SSE delta，达到真流式（非分段回放）。
+     *
+     * qwen3 thinking 取舍：delta.reasoning_content 为思考链，与 P5-A 对外只展示正文对齐，
+     *   一律过滤不外发，仅累积 delta.content 作为用户可见答案。
+     *
+     * @param messages 上下文消息
+     * @param onToken   逐 token 回调
+     * @return 完整答案 + usage
+     */
+    @Override
+    @SuppressWarnings("unchecked")
+    public ChatResult streamChat(List<ChatMessage> messages, Consumer<String> onToken) {
+        List<Map<String, Object>> msgList = new ArrayList<>();
+        for (ChatMessage m : messages) {
+            Map<String, Object> mm = new HashMap<>();
+            mm.put("role", m.role());
+            mm.put("content", m.content());
+            msgList.add(mm);
+        }
+        Map<String, Object> body = new HashMap<>();
+        body.put("model", props.getModel());
+        body.put("messages", msgList);
+        body.put("temperature", props.getTemperature());
+        body.put("stream", true);
+
+        StringBuilder full = new StringBuilder();
+        try {
+            webClient.post()
+                    .uri("/chat/completions")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .bodyValue(body)
+                    .retrieve()
+                    .bodyToFlux(String.class)
+                    .doOnNext(line -> {
+                        if (line == null) return;
+                        String s = line.trim();
+                        if (s.isEmpty() || "[DONE]".equals(s)) return;
+                        try {
+                            Map<String, Object> chunk = JSON.readValue(s, Map.class);
+                            List<Map<String, Object>> choices = (List<Map<String, Object>>) chunk.get("choices");
+                            if (choices == null || choices.isEmpty()) return;
+                            Map<String, Object> delta = (Map<String, Object>) choices.get(0).get("delta");
+                            if (delta == null) return;
+                            // qwen3 思考链：不外发，仅用户可见正文
+                            Object content = delta.get("content");
+                            if (content != null && !String.valueOf(content).isEmpty()) {
+                                String piece = String.valueOf(content);
+                                full.append(piece);
+                                if (onToken != null) {
+                                    onToken.accept(piece);
+                                }
+                            }
+                        } catch (Exception parseEx) {
+                            // 单行无法解析（心跳/注释行）忽略，不阻断流
+                            log.debug("[stream] 忽略非数据行: {}", s);
+                        }
+                    })
+                    .blockLast(Duration.ofSeconds(props.getTimeoutSeconds()));
+        } catch (WebClientResponseException e) {
+            log.error("[OpenAiCompat] stream HTTP {}: {}", e.getStatusCode().value(), e.getResponseBodyAsString());
+            throw new BizException(ErrorCode.LLM_UNAVAILABLE, "LLM stream HTTP " + e.getStatusCode().value());
+        } catch (Exception e) {
+            Throwable c = rootCause(e);
+            log.error("[OpenAiCompat] stream 调用失败: {}", e.getMessage());
+            throw new BizException(ErrorCode.LLM_UNAVAILABLE, "LLM stream 失败: " + c.getMessage());
+        }
+        return new ChatResult(full.toString(), Usage.EMPTY);
     }
 
     /**

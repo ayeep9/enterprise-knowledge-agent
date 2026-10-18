@@ -133,6 +133,18 @@ public class MainAgent {
      */
     public MainAgentResult run(String traceId, Long sessionId, String userId,
                                String query, Set<Long> visibleDocIds) {
+        return run(traceId, sessionId, userId, query, visibleDocIds, null);
+    }
+
+    /**
+     * P5-C：流式编排重载。onToken 非空时，最终答案走 LLM stream=true 逐 token 回调；
+     * onToken 为 null 时与 P3 原 run() 完全一致（零回归）。
+     *
+     * @param onToken 逐 token 回调（agent/gateway 直接转 SSE delta）；null=同步
+     */
+    public MainAgentResult run(String traceId, Long sessionId, String userId,
+                               String query, Set<Long> visibleDocIds,
+                               java.util.function.Consumer<String> onToken) {
         long start = System.currentTimeMillis();
         List<Usage> usages = new ArrayList<>();
         List<ReActLoop.ReActStep> steps = new ArrayList<>();
@@ -183,13 +195,18 @@ public class MainAgent {
             // 4) 主代理最终合成（CHITCHAT 无子代理，直接问答）
             String finalAnswer;
             if ("CHITCHAT".equals(intent)) {
-                ModelGateway.ChatResult r = gateway.chat(List.of(
-                        new ModelGateway.ChatMessage("system", CHITCHAT_SYSTEM),
-                        new ModelGateway.ChatMessage("user", query)));
+                // P5-C：onToken 非空时逐 token 真流式，否则原同步 chat
+                ModelGateway.ChatResult r = onToken != null
+                        ? gateway.streamChat(List.of(
+                                new ModelGateway.ChatMessage("system", CHITCHAT_SYSTEM),
+                                new ModelGateway.ChatMessage("user", query)), onToken)
+                        : gateway.chat(List.of(
+                                new ModelGateway.ChatMessage("system", CHITCHAT_SYSTEM),
+                                new ModelGateway.ChatMessage("user", query)));
                 usages.add(r.usage());
                 finalAnswer = r.answer() == null ? "" : r.answer().trim();
             } else {
-                finalAnswer = synthesize(query, summary, usages);
+                finalAnswer = synthesize(query, summary, usages, onToken);
             }
 
             steps.add(new ReActLoop.ReActStep("ANSWER", Map.of("mode", "agent")));
@@ -286,11 +303,22 @@ public class MainAgent {
      * @return 最终答案
      */
     private String synthesize(String query, String summary, List<Usage> usages) {
+        return synthesize(query, summary, usages, null);
+    }
+
+    /**
+     * P5-C：合成（onToken 非空时走 streamChat 逐 token，否则原同步）。
+     */
+    private String synthesize(String query, String summary, List<Usage> usages,
+                              java.util.function.Consumer<String> onToken) {
         try {
-            ModelGateway.ChatResult r = gateway.chat(List.of(
+            List<ModelGateway.ChatMessage> msgs = List.of(
                     new ModelGateway.ChatMessage("system", MAIN_SYSTEM),
                     new ModelGateway.ChatMessage("user",
-                            "用户问题：" + query + "\n\n子代理资料摘要：\n" + summary)));
+                            "用户问题：" + query + "\n\n子代理资料摘要：\n" + summary));
+            ModelGateway.ChatResult r = onToken != null
+                    ? gateway.streamChat(msgs, onToken)
+                    : gateway.chat(msgs);
             usages.add(r.usage());
             String ans = r.answer();
             return ans == null || ans.isBlank() ? summary : ans.trim();

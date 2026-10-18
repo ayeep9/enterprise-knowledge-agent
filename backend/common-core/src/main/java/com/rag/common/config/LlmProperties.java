@@ -47,4 +47,12 @@ public class LlmProperties {
 
     /** 采样温度（演示固定 0.1，输出更稳定） */
     private double temperature = 0.1;
+
+    /**
+     * P5-C：是否启用 LLM stream=true 逐 token 真流式（默认 true）。
+     * true  ：最终答案走 OpenAI 兼容 SSE（data: chunk）逐 token 产出 delta；
+     * false ：回退 P5-A——同步跑完整答案后按 20 字分段回放 delta（零侵入兜底）。
+     * Demo：本地 Ollama /v1 原生支持 stream；Prod：同协议厂商均兼容。
+     */
+    private boolean streamEnabled = true;
 }

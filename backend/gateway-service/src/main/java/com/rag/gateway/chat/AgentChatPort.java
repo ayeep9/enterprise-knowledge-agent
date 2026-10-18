@@ -3,6 +3,7 @@ package com.rag.gateway.chat;
 import com.rag.agent.service.agent.MainAgent;
 
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * ============================================================================
@@ -26,4 +27,15 @@ public interface AgentChatPort {
      */
     MainAgent.MainAgentResult run(String traceId, Long sessionId, String userId,
                                   String message, Set<Long> visibleDocIds);
+
+    /**
+     * P5-C：流式编排（onToken 逐 token 回调）。
+     * 默认退化为同步 run()（openfeign 远程端口不经此路径，remote 走 WebClient）；
+     * LocalAgentChatPort 覆盖为进程内 MainAgent.run(...,onToken) 逐 token。
+     */
+    default MainAgent.MainAgentResult runStream(String traceId, Long sessionId, String userId,
+                                                String message, Set<Long> visibleDocIds,
+                                                Consumer<String> onToken) {
+        return run(traceId, sessionId, userId, message, visibleDocIds);
+    }
 }

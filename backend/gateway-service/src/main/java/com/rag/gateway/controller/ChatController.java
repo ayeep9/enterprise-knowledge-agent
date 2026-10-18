@@ -1,10 +1,13 @@
 package com.rag.gateway.controller;
 
 import com.rag.common.ApiResponse;
+import com.rag.agent.service.agent.MainAgent;
+import com.rag.common.config.LlmProperties;
 import com.rag.common.context.UserContext;
 import com.rag.common.llm.Usage;
 import com.rag.common.dto.request.ChatRequest;
 import com.rag.common.dto.response.ChatResponse;
+import com.rag.gateway.chat.AgentChatPort;
 import com.rag.gateway.chat.ChatService;
 import com.rag.gateway.chat.RemoteChatStreamClient;
 import com.rag.gateway.chat.SseProperties;
@@ -50,16 +53,23 @@ public class ChatController {
     private final SseSessionRegistry registry;
     /** P5-A remote 模式 WebClient 流式转发客户端 */
     private final RemoteChatStreamClient remoteStream;
+    /** P5-C：主代理调用端口（local 进程内直调，逐 token） */
+    private final AgentChatPort agentChatPort;
+    /** P5-C：LLM 流式开关 */
+    private final LlmProperties llmProps;
 
     /**
      * Spring 构造注入。
      */
     public ChatController(ChatService chatService, SseProperties sseProps,
-                          SseSessionRegistry registry, RemoteChatStreamClient remoteStream) {
+                          SseSessionRegistry registry, RemoteChatStreamClient remoteStream,
+                          AgentChatPort agentChatPort, LlmProperties llmProps) {
         this.chatService = chatService;
         this.sseProps = sseProps;
         this.registry = registry;
         this.remoteStream = remoteStream;
+        this.agentChatPort = agentChatPort;
+        this.llmProps = llmProps;
     }
 
     /**
@@ -93,35 +103,84 @@ public class ChatController {
         return streamLocal(sessionId, message, userId);
     }
 
-    /** local 模式：原 SSE 逻辑（chatService.chat 后回放 step/delta/done），与 P4 一致。 */
+    /** local 模式：llm.stream.enabled=true 走进程内逐 token；否则原同步回放（P5A 兜底）。 */
     private SseEmitter streamLocal(Long sessionId, String message, String userId) {
         SseEmitter emitter = new SseEmitter(sseProps.getTimeoutMs());
         registry.register(sessionId + "-" + userId, emitter);
         try {
-            ChatResponse resp = chatService.chat(sessionId, message, userId);
-            if (resp.getAgentSteps() != null) {
-                for (ChatResponse.AgentStep step : resp.getAgentSteps()) {
-                    Map<String, Object> event = new LinkedHashMap<>();
-                    event.put("type", step.type());
-                    event.put("detail", step.detail());
-                    event.put("ts", System.currentTimeMillis());
-                    emitter.send(SseEmitter.event().name("step").data(event));
+            String reply;
+            Usage usage = Usage.EMPTY;
+            long latencyMs = 0;
+            String traceId = null;
+            // P5-C：真流式——前置(begin) + 进程内 MainAgent.runStream(onDelta) + 收尾(finish)
+            if (llmProps.isStreamEnabled()) {
+                StringBuilder direct = new StringBuilder();
+                ChatService.StreamCtx ctx = chatService.begin(sessionId, message, userId, direct);
+                traceId = ctx.traceId();
+                if (direct.length() > 0) {
+                    reply = direct.toString();
+                    emitter.send(SseEmitter.event().name("step").data(Map.of("type", "ANSWER", "detail", Map.of("mode", "direct"))));
+                    emitter.send(SseEmitter.event().name("delta").data(Map.of("text", reply)));
+                } else {
+                    MainAgent.MainAgentResult result =
+                            agentChatPort.runStream(traceId, sessionId, userId, message, ctx.visibleDocIds(),
+                                    token -> {
+                                        try {
+                                            emitter.send(SseEmitter.event().name("delta").data(Map.of("text", token)));
+                                        } catch (Exception ex) {
+                                            throw new RuntimeException("client-disconnect", ex);
+                                        }
+                                    });
+                    // steps 在最终答案之后补发（与 remote agent 端一致）
+                    if (result.steps() != null) {
+                        for (var s : result.steps()) {
+                            emitter.send(SseEmitter.event().name("step")
+                                    .data(Map.of("type", s.type(), "detail", s.detail(), "ts", System.currentTimeMillis())));
+                        }
+                    }
+                    reply = result.reply();
+                    usage = result.usage();
+                    latencyMs = result.latencyMs();
+                    chatService.finish(ctx, reply, usage,
+                            result.steps().stream().map(s -> new ChatResponse.AgentStep(s.type(), s.detail())).toList(),
+                            null);
+                }
+                if (direct.length() > 0) {
+                    usage = Usage.EMPTY;
+                    latencyMs = 0;
+                }
+            } else {
+                // P5-A 兜底：同步跑完整答案后按 20 字回放
+                ChatResponse resp = chatService.chat(sessionId, message, userId);
+                if (resp.getAgentSteps() != null) {
+                    for (ChatResponse.AgentStep step : resp.getAgentSteps()) {
+                        Map<String, Object> event = new LinkedHashMap<>();
+                        event.put("type", step.type());
+                        event.put("detail", step.detail());
+                        event.put("ts", System.currentTimeMillis());
+                        emitter.send(SseEmitter.event().name("step").data(event));
+                    }
+                }
+                reply = resp.getReply();
+                usage = resp.getTokens() == null ? Usage.EMPTY :
+                        new Usage(0, resp.getTokens().completion(), resp.getTokens().total());
+                latencyMs = resp.getLatencyMs();
+                traceId = resp.getTraceId();
+                int chunkSize = 20;
+                for (int i = 0; i < reply.length(); i += chunkSize) {
+                    String piece = reply.substring(i, Math.min(i + chunkSize, reply.length()));
+                    emitter.send(SseEmitter.event().name("delta").data(Map.of("text", piece)));
                 }
             }
-            String reply = resp.getReply() == null ? "" : resp.getReply();
-            int chunkSize = 20;
-            for (int i = 0; i < reply.length(); i += chunkSize) {
-                String piece = reply.substring(i, Math.min(i + chunkSize, reply.length()));
-                emitter.send(SseEmitter.event().name("delta").data(Map.of("text", piece)));
-            }
+            reply = reply == null ? "" : reply;
             Map<String, Object> done = new LinkedHashMap<>();
             done.put("reply", reply);
-            done.put("tokens", Map.of("prompt", resp.getTokens().prompt(),
-                    "completion", resp.getTokens().completion(),
-                    "total", resp.getTokens().total()));
-            done.put("latencyMs", resp.getLatencyMs());
-            done.put("traceId", resp.getTraceId());
-            done.put("sessionId", resp.getSessionId());
+            done.put("tokens", Map.of("prompt", usage.promptTokens(),
+                    "completion", usage.completionTokens(),
+                    "total", usage.totalTokens()));
+            done.put("latencyMs", latencyMs);
+            done.put("traceId", traceId);
+            done.put("sessionId", sessionId);
             emitter.send(SseEmitter.event().name("done").data(done));
             emitter.send("[DONE]");
             emitter.complete();

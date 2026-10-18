@@ -2,6 +2,7 @@ package com.rag.common.llm;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * ============================================================================
@@ -113,4 +114,21 @@ public interface ModelGateway {
      * @return 模型名
      */
     String modelName();
+
+    /**
+     * P5-C：流式对话补全（stream=true，逐 token 推送）。
+     * 默认实现：未实现流式的网关退化为同步 chat()，把整段答案作为一个 token 推给 onToken，
+     * 保证老实现类零破坏；OpenAiCompatModelGateway 覆盖为真实 SSE 逐 token。
+     *
+     * @param messages  上下文消息列表
+     * @param onToken   每收到一个增量文本就回调（逐 token；可被 agent/gateway 直接转 SSE delta）
+     * @return 完整答案（同 chat() 的 answer）+ usage
+     */
+    default ChatResult streamChat(List<ChatMessage> messages, Consumer<String> onToken) {
+        ChatResult r = chat(messages);
+        if (onToken != null && r.answer() != null && !r.answer().isEmpty()) {
+            onToken.accept(r.answer());
+        }
+        return r;
+    }
 }
