@@ -139,3 +139,9 @@
 - 实证：启动 notify-ok 加载；阈值 2→100 动态 6/6；重启仍 6/6（不丢失）。
 - Feign：AgentFeignClient 挂 fallback=AgentFeignFallback（标准化降级报文，不抛5xx）。
 - 新增 SentinelGatewayFilterTest 3 例；gateway 测试 29→32，全量 158 全绿；e2e 10/10。
+
+## P5-B 熔断运行时取证（2026-10-18）
+- openfeign 模式 + --feign.sentinel.enabled=true 下，Nacos 配 grade=1/count=0.2/minRequest=2/timeWindow=10 于 GET:http://rag-agent/internal/approval/pending。
+- 熔断打开：sentinel-block.log 记 .../approval/pending,DegradeException；期间 6 次 pending 全回 code:0 data:[]（fallback）。
+- 恢复：重启 agent 等 10s 半开，agent 日志收到真实 /internal/approval 调用，block log 无新 DegradeException。
+- 无代码改动（仅 Nacos 规则值），复用现有 wiring；docs 补三态证据。

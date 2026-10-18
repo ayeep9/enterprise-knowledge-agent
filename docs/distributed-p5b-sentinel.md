@@ -57,6 +57,15 @@ gateway `SentinelGatewayFilter.loadRules()` 构造真实 `NacosDataSource`（flo
 | Nacos 持久化 | notify-ok 加载；阈值动态 2→100 即时生效；重启仍 6/6 |
 | 开关反向 | sentinel.enabled=false → 过滤器不装，e2e 10/10 |
 
+### 4.1 运行时熔断三态证据（openfeign 模式 + feign.sentinel.enabled=true）
+Nacos 配 `grade=1(异常比例), count=0.2, minRequestAmount=2, timeWindow=10` 于资源
+`GET:http://rag-agent/internal/approval/pending`，停 agent 连续调 pending：
+- **熔断打开**：`~/logs/csp/sentinel-block.log` 记录
+  `2026-10-18 13:10:26|1|GET:http://rag-agent/internal/approval/pending,DegradeException,default,gateway,|4,0`；
+  期间 6 次调用全回 `code:0 data:[]`（fallback 降级报文，不 5xx）。
+- **恢复**：重启 agent，等待 timeWindow(10s) 半开后，agent 日志
+  `[InternalAgent] /internal/approval/...`（13:11:54）收到真实 Feign 调用，block log 无新增 DegradeException → 熔断关闭、恢复正常。
+
 ## 5. 测试
 - `mvn clean package` BUILD SUCCESS，**158 测试全绿**（common19/rag64/agent43/gateway32）。
 - gateway：6 个测试类（新增 SentinelGatewayFilterTest 3 例：未超阈放行/超阈4299/SSE error 事件）。
