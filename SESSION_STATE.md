@@ -150,3 +150,8 @@
 - ModelGateway.streamChat + OpenAiCompat stream:true SSE解析（data:帧/[DONE]/reasoning_content过滤）；MainAgent run(onToken)重载；agent /internal/chat/stream 与 gateway local 逐token产出delta。
 - rag.llm.stream-enabled 默认true，false回退P5-A 20字回放。
 - remote/local curl -N 实测逐token（变长token，时间戳分散非回放）；e2e 10/10；158测试全绿。
+
+## P5-C 补完（2026-10-18）
+- common-core OpenAiCompatModelGatewayTest +2（streamChat 逐 token 序列 + reasoning_content 过滤）；common 19→21，全量 160。
+- 配置名 rag.llm.stream-enabled（沿用 rag.llm.* 块一致性）。
+- 四组合矩阵实测：true×remote/local 逐 token（时间戳分散）；false×remote agent 日志 stream=false 走 20 字回放。

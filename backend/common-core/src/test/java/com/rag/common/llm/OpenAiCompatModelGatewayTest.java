@@ -125,4 +125,43 @@ class OpenAiCompatModelGatewayTest {
         BizException ex = assertThrows(BizException.class, () -> g2.chat(oneMsg()));
         assertEquals(ErrorCode.LLM_UNAVAILABLE.getCode(), ex.getErrorCode().getCode());
     }
+
+    /**
+     * P5-C：流式 SSE 逐 token 解析——多个 data: 帧逐 token 回调，[DONE] 收尾，完整答案拼接。
+     */
+    @Test
+    void streamChat_parsesDeltasTokenByToken() throws Exception {
+        // 模拟 OpenAI 兼容 SSE 流（多行 data: + [DONE] 哨兵）
+        String sse = "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\n"
+                + "data: {\"choices\":[{\"delta\":{\"content\":\"！\"}}]}\n\n"
+                + "data: {\"choices\":[{\"delta\":{\"content\":\"有什么\"}}]}\n\n"
+                + "data: [DONE]\n\n";
+        server.enqueue(new MockResponse().setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream").setBody(sse));
+
+        java.util.List<String> tokens = new java.util.ArrayList<>();
+        ModelGateway.ChatResult r = gateway.streamChat(oneMsg(), tokens::add);
+
+        // 逐 token 序列：3 个增量（非整段）
+        assertEquals(java.util.List.of("你好", "！", "有什么"), tokens);
+        // 完整答案拼接
+        assertEquals("你好！有什么", r.answer());
+        // 请求体带 stream:true
+        RecordedRequest req = server.takeRequest();
+        assertTrue(req.getBody().readUtf8().contains("\"stream\":true"));
+    }
+
+    /** P5-C：reasoning_content（qwen3 思考链）不外发，仅 content 累积。 */
+    @Test
+    void streamChat_filtersReasoningContent() {
+        String sse = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"让我想想...\"}}]}\n\n"
+                + "data: {\"choices\":[{\"delta\":{\"content\":\"答案\"}}]}\n\n"
+                + "data: [DONE]\n\n";
+        server.enqueue(new MockResponse().setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream").setBody(sse));
+        java.util.List<String> tokens = new java.util.ArrayList<>();
+        ModelGateway.ChatResult r = gateway.streamChat(oneMsg(), tokens::add);
+        assertEquals(java.util.List.of("答案"), tokens);
+        assertEquals("答案", r.answer());
+    }
 }

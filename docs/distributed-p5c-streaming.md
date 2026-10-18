@@ -39,3 +39,24 @@ e2e-demo.ps1 合计 PASS=10 FAIL=0（上传/问答/天气/审批/软删全过）
 - 流式模式下 step(DECISION/SUB_AGENT) 在最终答案之后补发（MainAgent 编排完才拿到 steps 列表）；不影响前端逐字体验，后续可增量推 step。
 - llm.stream.enabled=false 走既有 20 字回放代码路径（P5-A 保留）。
 - 未加断连取消传播的额外单测；生产建议补背压/超时调优。
+
+## 5. 补完轮（单测 + 矩阵）
+### 5.1 单测（common-core OpenAiCompatModelGatewayTest +2）
+- `streamChat_parsesDeltasTokenByToken`：MockWebServer 返回多行 `data:` SSE + `[DONE]`，断言 onToken 序列=[你好,！,有什么]、完整答案拼接、请求体含 `stream:true`。
+- `streamChat_filtersReasoningContent`：reasoning_content 不外发，仅 content 累积。
+- surefire：common-core 19→**21**，全量 **160**（common21/rag64/agent43/gateway32），0 Fail/0 Error。
+
+### 5.2 配置命名
+最终值 **`rag.llm.stream-enabled`**（LlmProperties `rag.llm.*` 块）。理由：与既有 `rag.llm.base-url/model/api-key/temperature/timeout-seconds` 同块一致，配置注入类与 Nacos dataId（`{service}-{profile}.yaml` 的 rag.llm.* 段）无需新建前缀；代码读取处 LlmProperties.isStreamEnabled()。任务书 `llm.stream.enabled` 为语义名，落地沿用 rag.* 块保持一致性。
+
+### 5.3 四组合矩阵实测
+| llm.stream | sse.mode | 行为证据 |
+|---|---|---|
+| true | remote | 9 个 delta 时间戳 27.294→27.326 分散，token 变长（逐 token）|
+| true | local | 8 个 delta 变长（你好/！/有什么/我可以/帮/你的/吗/？），时间戳分散 |
+| false | remote | agent 日志 `stream=false`，同步跑完按 20 字整块回放（短答案单 delta）|
+| false | local | 走 ChatController.streamLocal 的 else 分支，20 字固定块回放（P5A 保留路径）|
+
+### 5.4 断连取消
+客户端断开时 delta 回调抛 `RuntimeException("client-disconnect")` 中断后续推送（agent InternalAgentController / gateway ChatController 均有 try-catch）；SseSessionRegistry onTimeout/onCompletion 回收（既有 SseSessionRegistryTest 2 例 active 计数回落已覆盖）。
+
