@@ -143,11 +143,11 @@ Nacos / Sentinel 无容器实例：Nacos 为本地 standalone（18848/18849，�
 | 容器 | 状态 | 网络 | 容器 IP | 重启策略 | 端口 |
 |---|---|---|---|---|---|
 | rag-mysql | healthy | rag-agent-net | 172.20.0.2 | unless-stopped | 13306→3306 |
-| rag-redis | healthy | rag-agent-net | 172.20.0.3 | unless-stopped | 16379→6379 |
-| rag-minio | healthy | rag-agent-net | 172.20.0.4 | unless-stopped | 19000→9000 / 19001→9001 |
-| rag-milvus | healthy | rag-agent-net | 172.20.0.5 | unless-stopped | 19531→19530 / 19092→9091 |
-| rag-rabbitmq | healthy | rag-agent-net | 172.20.0.6 | unless-stopped | 15672→5672 / 25672→15672 |
-| rag-seata | healthy | rag-agent-net | 172.20.0.7 | unless-stopped | 18091→8091 / 17091→7091 |
+| rag-redis | healthy | rag-agent-net | 172.20.0.4 | unless-stopped | 16379→6379 |
+| rag-minio | healthy | rag-agent-net | 172.20.0.3 | unless-stopped | 19000→9000 / 19001→9001 |
+| rag-milvus | healthy | rag-agent-net | 172.20.0.7 | unless-stopped | 19531→19530 / 19092→9091 |
+| rag-rabbitmq | healthy | rag-agent-net | 172.20.0.5 | unless-stopped | 15672→5672 / 25672→15672 |
+| rag-seata | healthy | rag-agent-net | 172.20.0.6 | unless-stopped | 18091→8091 / 17091→7091 |
 
 - 挂默认 bridge 的 rag-* 容器：0 个；
 - 宿主网络子网：172.17 / 172.18 / 172.19 / 172.20 / 172.21 / 172.22 / 172.23，与 rag-agent-net（172.20.0.0/16）无重叠；
