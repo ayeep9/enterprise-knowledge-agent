@@ -3,6 +3,7 @@
 > 更新时间：2026-10-17（P4-1 OpenFeign + P4-2 Seata 完成并现场核验）
 > 状态：**main 锁定单机基线；feature 分支分布式演进 P1 模块拆分 → P2 Nacos+split-package+ADR-01 → P3 分布式锁 → P4-1 OpenFeign 跨服务调用 → P4-2 Seata 分布式事务全部闭环并推送 Gitee**。
 > 2026-10-20 追加：**Docker 隔离拆分完成**（业务端口迁移 18180/18181/18182，6 基础设施容器全入 rag-agent-net，零匿名卷，160 测试全绿 + e2e 10/10），详见文末章节与 docs/docker-isolation.md。
+> 2026-10-20 再追加：**Nacos 容器化完成**（rag-nacos v3.0.2 + 命名卷 rag-nacos-data，接入 rag-agent-net，替代本地 D:\Nacos 兜底；控制台/配置/规则/注册全链路实测），详见 docs/docker-isolation.md §12 与文末章节。
 
 ---
 
@@ -47,9 +48,9 @@
 ## 恢复接续步骤（下次会话照做）
 
 1. 读本文件恢复上下文（头部为最新总览，正文含 P1→P4-2 各阶段详细记录）。
-2. 现场核对（**2026-10-20 Docker 隔离后新基线；2026-10-17 旧基线为 18080/18081/18082 + 5 容器**）：`git -C D:\C_Userfiles\desktop\DSH\agent status -sb` 应干净；分支 feature/distributed-agent；三服务端口 **18180(gateway)/18181(agent)/18182(rag)**（宿主 jar 进程，需 Nacos 18848 或 gateway local 单进程）；**6 容器** healthy（mysql/redis/minio/milvus/rabbitmq/seata，全部入 rag-agent-net，零匿名卷）；Nacos 为本地 18848（**无容器，未必在跑**）；Seata 18091(容器)。详见 docs/docker-isolation.md。
+2. 现场核对（**2026-10-20 Nacos 容器化后新基线；更早基线：隔离期 6 容器 + 本地 Nacos；2026-10-17 为 18080/18081/18082 + 5 容器**）：`git -C D:\C_Userfiles\desktop\DSH\agent status -sb` 应干净；分支 feature/distributed-agent；三服务端口 **18180(gateway)/18181(agent)/18182(rag)**（宿主 jar 进程）；**7 容器** healthy（mysql/redis/minio/milvus/rabbitmq/seata/**nacos**，全部入 rag-agent-net，零匿名卷，8 个命名卷）；Nacos = 容器 **rag-nacos**（18848 主 / 18849 控制台 / 19848 gRPC，IP 172.20.0.6，admin nacos/nacos）；未起 Nacos 时用 gateway local 单进程模式仍可跑 e2e。详见 docs/docker-isolation.md §12。
 3. 执行 Agent `o_000EMjKVCtT` 可唤醒复用（idle-resumable，P1–P4-2 均已闭环；如任务规模需要直接 send_message 唤醒，或 peek_task_progress 查进度）。
-4. 待命口令：P5（SSE 流式远程化、Sentinel 流控、Seata db 存储+集群 + mTLS、容器 Nacos/Seata 切回）；main 分支新任务仅限 bug 修复/文档微调。
+4. 待命口令：P5 收尾项（Seata db 存储+集群 + mTLS、Sentinel 容器化）；Nacos 容器化已于 2026-10-20 闭环；main 分支新任务仅限 bug 修复/文档微调。
 5. 用户新指令正常处理；遇需用户决策的分叉先报告。
 
 ## 执行架构存档
@@ -172,3 +173,17 @@
 - 边界：agent/rag 独立进程需 Nacos 18848，本机 Nacos 未运行 → 客户端 22 次重连后退出（既有本地兜底前提，非本次引入）；另 agent/rag 必须用 -exec 分类器 jar（瘦 jar 无 Main-Class）。
 - 文档：docs/docker-isolation.md 交付（自检前后对比、网络/卷/端口对照、数据核验、回滚、运维命令）；README/container-startup-plan/design-contract 同步；历史里程碑文档保留 18080 原文。
 - 回滚：git revert 本次提交 + 恢复 docker-compose.yml.bak + docker compose up -d（卷未删，数据不受影响）。
+
+## Nacos 容器化（2026-10-20，feature/distributed-agent）
+
+- 目标：把本地 `D:\Nacos\nacos`（standalone，18848 主 / 18849 控制台 / 19848 gRPC）迁入容器 `rag-nacos`，接入 rag-agent-net 与命名卷 `rag-nacos-data`，保留原有端口不变、保留本地兜底路径。
+- 编排：docker-compose.yml 新增 `rag-nacos`（image docker.1panel.live/nacos/nacos-server:v3.0.2，MODE=standalone，NACOS_APPLICATION_PORT=18848，NACOS_CONSOLE_PORT=18849，JVM_XMS/XMX=512m，XMN=256m，restart unless-stopped，healthcheck = curl 127.0.0.1:18849/ 200）；端口映射 18848/18849/19848/19849/17848；挂载 rag-nacos-data:/home/nacos/data；仅挂 rag-agent-net（IP 172.20.0.6）。服务数 6→7，命名卷 7→8，匿名卷仍为 0。
+- .env：NACOS_AUTH_TOKEN（Base64 ≥32 字节）/ NACOS_AUTH_IDENTITY_KEY=serverIdentity / NACOS_AUTH_IDENTITY_VALUE=local-dev-2026，与 docs/distributed-p5b-sentinel.md 既有约定一致；控制台首个管理员由 POST /v3/auth/user/admin 初始化（nacos/nacos）。
+- 配置发布（5 个 dataId，NACOS 控制台/HTTP 均可见）：DEFAULT_GROUP 下 rag-gateway.yaml / rag-agent.yaml / rag-rag.yaml（内容为纯 ASCII，含 rag.meta.config-source: rag-nacos-container）；SENTINEL_GROUP 下 rag-gateway-flow-rules.json（/api/auth/login count=2、/api/chat/stream count=1）与 rag-gateway-degrade-rules.json（[]）。
+- 代码适配（最小改动，支持容器名与宿主双地址）：gateway/agent/rag 三个 application.yml 的 spring.cloud.nacos 地址改为 `${NACOS_SERVER_ADDR:localhost:18848}`；gateway application.yml 新增 sentinel.enabled / sentinel.nacos.server-addr: ${NACOS_SERVER_ADDR:localhost:18848}；SentinelGatewayFilter.java:52 默认值同步。容器内访问用 `-DNACOS_SERVER_ADDR=rag-nacos:18848`，宿主/本地兜底保持默认 localhost:18848，可选 Nacos 依赖与回退逻辑未改。
+- 门禁与取证：① rag-nacos healthy，控制台 18849 登录成功（admin 初始化 + /v3/auth/user/login 取 accessToken）② gateway 日志 [Nacos Config] Load/Listening rag-gateway.yaml success，Sentinel「Nacos 规则数据源就绪 server=127.0.0.1:18848」；三服务同起实测 SERVICES=rag-gateway,rag-rag,rag-agent 注册成功（192.168.59.1:18180/18181 healthy）③ 动态规则：Nacos 改 count=2→100 后 6 次 /api/auth/login 由 code=4299×5 变全 1001，改回 2 立即恢复（限流时 HTTP 200，须看响应体 code=4299）④ mvn package 160 测试全绿（common21/rag64/agent43/gateway32）⑤ docker stop+rm rag-nacos → compose up -d 后 28s healthy，5 个 dataId 用 GET /nacos/v1/cs/configs 全部 200（252/250/248/219/2 字节），卷文件数 214→229（注册实例为临时态，重启即重新注册）⑥ 只读自检：7 容器均只挂 rag-agent-net、零匿名卷、端口无冲突 ⑦ git 仅 compose + 3 个 yml + 2 份文档变更。
+- E2E：重建后的 gateway-service-1.0.0.jar（单进程 local 模式，18180）跑 scripts/e2e-demo.ps1 = **10/10 PASS**（含 RAG 问答 subAgent、天气、上传、高危删除审批 61、软删除 /docs 无 + /recycle 有）。
+- 运行环境教训（重要）：宿主 15.7GB / Docker VM 7.62GiB，IDE+Ollama 常驻时 FreeGB 仅 1.3–2.4。gateway 以 -Xmx768m 起会立即静默退出，512m 可起但在 chat 推理时因 `_beginthreadex failed (EACCES)`（线程创建失败）静默消失（无 ERROR、无 hs_err）。可用紧凑参数稳定运行：`-Xmx320m -Xss256k -XX:MaxMetaspaceSize=192m -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:TieredStopAtLevel=1`；排查时加 `-XX:+HeapDumpOnOutOfMemoryError -Xlog:gc:file=...`。另：前台管道（| Select-Object -First N）会提前关闭 stdout 杀掉 JVM；构建前必须停掉占用 jar 的 java 进程。
+- 文档：docs/docker-isolation.md 新增 §12（Nacos 编排/变量/dataId/双地址/验证记录/运维命令/回滚/遗留风险），§3.1、§3.3、§6.1–6.3、§10、§11 同步为 7 容器 / 8 命名卷。
+- 回滚：git revert 本提交 + 恢复 docker-compose.yml 备份 → docker compose up -d；本地 D:\Nacos 兜底路径保留，`NACOS_SERVER_ADDR` 不设则回落到 localhost:18848。
+- 提交：`Nacos容器化部署，接入rag-agent-net，新增rag-nacos-data持久卷，替代本地Nacos兜底`（仅推送 feature/distributed-agent，main 未动）。

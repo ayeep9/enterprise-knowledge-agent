@@ -17,7 +17,8 @@ spring:
     import: optional:nacos:rag-agent.yaml
   cloud:
     nacos:
-      server-addr: localhost:18848
+      # 容器Nacos / 本地Nacos 双模式（详见 gateway application.yml 同段注释）
+      server-addr: ${NACOS_SERVER_ADDR:localhost:18848}
       discovery:
         enabled: true
       config:

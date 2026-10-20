@@ -4,19 +4,21 @@
 #
 # 顶层约束（2026-10-20 Docker 隔离拆分后更新，详见 docs/docker-isolation.md）：
 #   - project name = rag-agent-prod（顶层 name 字段，Compose v2 原生支持）
-#   - 独立网络 rag-agent-net（bridge 172.20.0.0/16，显式 name）；6 个基础设施容器
+#   - 独立网络 rag-agent-net（bridge 172.20.0.0/16，显式 name）；7 个基础设施容器
 #     全部接入本项目私有网络，禁止挂默认 bridge、禁止新增全局网络
 #   - 数据卷全部显式命名、零匿名卷（格式 rag-{组件}-data）：
 #     rag-mysql-data / rag-redis-data / rag-minio-data / rag-minio-cache-data /
-#     rag-milvus-data / rag-rabbitmq-data / rag-seata-data
-#   - 容器名固定：rag-mysql / rag-redis / rag-minio / rag-milvus / rag-rabbitmq / rag-seata
+#     rag-milvus-data / rag-rabbitmq-data / rag-seata-data / rag-nacos-data
+#   - 容器名固定：rag-mysql / rag-redis / rag-minio / rag-milvus / rag-rabbitmq /
+#     rag-seata / rag-nacos
 #
 # 宿主机端口段（本项目专属，与 rag-dev-* / kb-* / rag-test 等姊妹项目完全隔离）：
 #   - 业务服务（宿主机 jar 进程，非容器）：gateway 18180 / agent 18181 / rag 18182
 #     ⚠ 18080 原被姊妹项目 rag-dev-backend 占用，2026-10-20 整体迁移到 18180 段；
 #       端口在各自 application.yml 中配置，容器不参与这三个端口的映射
 #   - 基础设施容器：mysql 13306 / redis 16379 / minio 19000+19001 /
-#     milvus 19531+19092 / rabbitmq 15672+25672 / seata 18091(RPC)+17091(Console)
+#     milvus 19531+19092 / rabbitmq 15672+25672 / seata 18091(RPC)+17091(Console) /
+#     nacos 18848(主) + 18849(Console) + 19848(SDK gRPC) + 19849(cluster) + 17848(raft)
 #
 # 镜像策略（2026-10-14 网络实测后定稿）：
 #   Docker Hub 直连被拒；镜像源 metadata 可达但 blob 下载超时；quay CDN 被阻断。
@@ -272,6 +274,58 @@ services:
       - rag-agent-net
 
   # ---------------------------------------------------------------------------
+  # Nacos 3.0.2（P2 配置中心 + 注册发现；2026-10-20 由本地 D:\Nacos 兜底改为容器部署）
+  # 治理要点（本次 Nacos 容器化）：
+  #   - 接入项目私有网络 rag-agent-net：容器间用服务名 rag-nacos:18848 直连，
+  #     宿主机调试仍走 127.0.0.1:18848；端口与本地兜底期完全一致（业务侧零改动）
+  #   - 端口对齐本地 standalone：main 18848（SDK gRPC = main+1000 = 19848）、
+  #     console 18849（Nacos 3.x 控制台独立端口）、cluster gRPC 19849、raft 17848
+  #   - 内嵌 Derby 落在命名卷 rag-nacos-data（/home/nacos/data）：配置、注册快照、
+  #     控制台账号随卷持久化，容器删除重建不丢；无匿名卷
+  #   - MODE=standalone 单机；鉴权关闭（与既有匿名客户端一致）；控制台 admin 账号
+  #     首次部署用 POST /v3/auth/user/admin 初始化，账号数据同样落卷
+  # 宿主机映射：18848->18848(主) / 18849->18849(Console) / 19848->19848(SDK gRPC) /
+  #   19849->19849(cluster gRPC) / 17848->17848(raft)
+  # ---------------------------------------------------------------------------
+  rag-nacos:
+    image: docker.1panel.live/nacos/nacos-server:v3.0.2
+    container_name: rag-nacos
+    restart: unless-stopped
+    pull_policy: missing
+    environment:
+      MODE: standalone
+      NACOS_APPLICATION_PORT: "18848"
+      NACOS_CONSOLE_PORT: "18849"
+      # 服务端鉴权关闭：与既有客户端（gateway/agent/rag + Sentinel 数据源）匿名访问一致
+      NACOS_AUTH_ENABLE: "false"
+      # 以下三项是镜像启动脚本的强制校验项（缺失即退出），鉴权关闭时不参与校验
+      NACOS_AUTH_TOKEN: "${NACOS_AUTH_TOKEN}"
+      NACOS_AUTH_IDENTITY_KEY: "${NACOS_AUTH_IDENTITY_KEY}"
+      NACOS_AUTH_IDENTITY_VALUE: "${NACOS_AUTH_IDENTITY_VALUE}"
+      # 宿主 7.6GiB 内存：固定 512m 堆，给其余 6 个容器与三服务留足余量
+      JVM_XMS: 512m
+      JVM_XMX: 512m
+      JVM_XMN: 256m
+      TZ: Asia/Shanghai
+    ports:
+      - "18848:18848"
+      - "18849:18849"
+      - "19848:19848"
+      - "19849:19849"
+      - "17848:17848"
+    volumes:
+      - rag-nacos-data:/home/nacos/data
+    healthcheck:
+      # 控制台根路径 200 即代表 main(18848) 与 console(18849) 双端口已就绪
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1:18849/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+    networks:
+      - rag-agent-net
+
+  # ---------------------------------------------------------------------------
   # Attu（Milvus Web UI）—— 本期【不部署】（2026-10-14 实测）：
   #   attuai/attu 本机镜像源未收录（registry API NAME_UNKNOWN），
   #   Docker Hub 直连被拒，本项目网络下无法获取该镜像。
@@ -327,3 +381,5 @@ volumes:
     name: rag-minio-cache-data
   rag-seata-data:
     name: rag-seata-data
+  rag-nacos-data:
+    name: rag-nacos-data
