@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  rag-service：检索与文档域（端口 18082，独立启动仅做 Bean 装配/健康自检）
+  rag-service：检索与文档域（端口 18182，独立启动仅做 Bean 装配/健康自检）
   包含：service/doc、parser、retrieve、embedding、vector、tool，以及 Milvus/MinIO/Tika/分词配置。
   依赖 common-core（JPA 实体/仓储、ModelGateway、Redis/WebClient 基础设施）。
 -->
@@ -80,7 +80,7 @@
 
     <build>
         <plugins>
-            <!-- P4-1：rag-service 独立可执行 jar（18082）；exec classifier 避免影响被依赖时的普通 jar 布局 -->
+            <!-- P4-1：rag-service 独立可执行 jar（18182）；exec classifier 避免影响被依赖时的普通 jar 布局 -->
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>

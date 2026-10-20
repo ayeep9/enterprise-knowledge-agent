@@ -1,6 +1,6 @@
 # P3 项9 运行时验证脚本：上传→软删→断言 /docs 无 /recycle 有→restore→purge→鉴权 401
 $ErrorActionPreference = 'Continue'
-$base = 'http://localhost:18080'
+$base = 'http://localhost:18180'
 $root = 'D:\C_Userfiles\desktop\DSH\agent'
 $tmp = Join-Path $env:TEMP 'rag_p3'
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null

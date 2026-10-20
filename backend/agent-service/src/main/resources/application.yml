@@ -1,9 +1,9 @@
 # ============================================================================
-# agent-service 独立启动配置（P1 模块级健康自检用，端口 18081）
+# agent-service 独立启动配置（P1 模块级健康自检用，端口 18181）
 # 注意：P1 阶段独立启动仅做 Bean 装配/health 自检；完整业务链路由 gateway 聚合启动承载。
 # ============================================================================
 server:
-  port: 18081
+  port: 18181
 
 spring:
   main:
@@ -117,7 +117,7 @@ rag:
   eval:
     test-set: eval/demo.json
     top-k: 5
-  # P4-1：agent→rag 调用模式（local=进程内 HybridRetriever；openfeign=远程 rag-rag 18082 /internal/retrieve）
+  # P4-1：agent→rag 调用模式（local=进程内 HybridRetriever；openfeign=远程 rag-rag 18182 /internal/retrieve）
   call-mode: local
   # P4-1：内部服务间静态 token（与 gateway/rag 一致）
   internal:

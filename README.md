@@ -44,7 +44,7 @@
 - **人工审批（HITL）+ 软删除回收站**：高危工具（`delete_doc`）触发即落 PENDING 审批单、状态机挂起；审批通过用乐观锁 CAS 抢锁后投递线程池**异步执行**，前端轮询 `GET /api/approvals/{id}` 查 `QUEUED/RUNNING/SUCCEEDED/FAILED`；删除已改为**软删除进回收站（保留 7 天）**，可恢复或彻底 purge。
 - **认证收敛**：登录签发 `X-Auth-Token`（Redis 存，TTL 24h），服务端解析身份，移除客户端可传的 `?userId=`；`X-User-Id` 仅作 deprecated 兼容回退。
 - **可观测与评测**：MDC traceId 全链路日志、MetricsService 聚合指标、bad_cases 坏例登记、离线评测集（recall@k / precision@k / MRR / 幻觉率）。
-- **容器隔离生产实践**：独立 Docker Compose 工程（`rag-agent-prod`）、独立网络与命名卷，与机器上既有 `kb-*` 项目完全隔离，不互相污染。
+- **容器隔离生产实践**：独立 Docker Compose 工程（`rag-agent-prod`）、私有网络 `rag-agent-net`（172.20.0.0/16）与全部命名卷（零匿名卷）；MySQL/Redis/MinIO/Milvus/RabbitMQ/Seata 六容器统一入网，业务端口段 18180–18182 与 `kb-*`、`rag-dev-*` 姊妹项目彻底隔离，无端口抢占、无数据交叉（见 `docs/docker-isolation.md`）。
 
 ---
 
@@ -54,7 +54,7 @@
 flowchart TB
     subgraph L1[接入层 Access]
         A1[Web 前端 static/index.html]
-        A2[REST / SSE API :18080]
+        A2[REST / SSE API :18180]
         A3[Swagger UI /swagger-ui.html]
     end
     subgraph L2[能力层 Agent & Tools]
@@ -173,17 +173,18 @@ flowchart TB
 
 前置：Docker Desktop 已启动；宿主机 Ollama 已跑起 `http://localhost:11434`（含 `qwen3-4b:latest` 与 `bge-m3`）；JDK 17 + Maven 3.9 在 PATH。
 
-### 4.1 一键起依赖栈（MySQL / Redis / MinIO / Milvus）
+### 4.1 一键起依赖栈（MySQL / Redis / MinIO / Milvus / RabbitMQ / Seata）
 
 ```powershell
 # 在项目根目录 D:\C_Userfiles\desktop\DSH\agent
 docker compose up -d
-# 等待四容器 healthy（Milvus 启动较慢，约 1–2 分钟）
+# 等待六容器 healthy（Milvus 启动较慢，约 1–2 分钟）
 docker compose ps
 ```
 
-> Compose 工程名固定 `rag-agent-prod`，独立网络 `rag-agent-net`、命名卷 `rag-*-data`，与既有 `kb-*` 容器互不影响。
+> Compose 工程名固定 `rag-agent-prod`，私有网络 `rag-agent-net`、命名卷 `rag-{组件}-data`（含 `rag-seata-data`、`rag-minio-cache-data`），与既有 `kb-*` 容器互不影响。
 > 镜像拉取策略为 `pull_policy: missing`——本机已有缓存即用本地镜像、不联网校验，保证离线可起。
+> 六容器（mysql/redis/minio/milvus/rabbitmq/seata）一律 `restart: unless-stopped` + 健康检查，全部只挂项目私有网络（不挂默认 bridge）。
 
 ### 4.2 启动后端 jar（宿主机直跑，演示默认）
 
@@ -194,15 +195,15 @@ mvn clean package -DskipTests
 java -jar target\rag-agent-backend-1.0.0.jar
 ```
 
-启动成功标志：日志出现 `Tomcat started on port 18080`、`MinIO 建桶完成: rag-docs`、`collection 创建成功: rag_chunks`。
+启动成功标志：日志出现 `Tomcat started on port 18180`（gateway；agent 18181 / rag 18182 独立启动时各自日志）、`MinIO 建桶完成: rag-docs`、`collection 创建成功: rag_chunks`。
 
 > 若以后端容器方式运行（`--spring.profiles.active=docker`），MySQL/Redis/Milvus/MinIO 走容器服务名，**Ollama 仍在宿主机，容器内必须用 `host.docker.internal:11434` 访问**（见 `application-docker.yml`）；宿主机直跑则用 `localhost:11434`。
 
 ### 4.3 访问前端 / 接口
 
-- 前端页面：<http://localhost:18080/>
-- 健康检查：<http://localhost:18080/api/health>
-- Swagger UI：<http://localhost:18080/swagger-ui.html>
+- 前端页面：<http://localhost:18180/>
+- 健康检查：<http://localhost:18180/api/health>
+- Swagger UI：<http://localhost:18180/swagger-ui.html>
 - Postman 集合：[`postman/rag-agent.postman_collection.json`](postman/rag-agent.postman_collection.json)
 
 ---
@@ -211,7 +212,9 @@ java -jar target\rag-agent-backend-1.0.0.jar
 
 | 端口 | 服务 | 容器内端口 | 备注 |
 |---|---|---|---|
-| **18080** | SpringBoot 后端 | 8080 | API + 前端静态页 |
+| **18180** | SpringBoot 后端（gateway） | 8080 | API + 前端静态页；⚠️ 原 18080 被姊妹项目 rag-dev-backend 占用，2026-10-20 隔离拆分后迁至 18180 |
+| **18181** | agent-service（独立进程） | — | 仅内部调用（X-Internal-Token）；宿主 jar 直跑，不占容器端口 |
+| **18182** | rag-service（独立进程） | — | 仅内部调用；宿主 jar 直跑，不占容器端口 |
 | **13306** | MySQL | 3306 | 库 `rag_agent` |
 | **16379** | Redis | 6379 | 宿主机 6379 被既有 kb-redis 占用 |
 | **19000** | MinIO API | 9000 | S3 |
@@ -220,6 +223,10 @@ java -jar target\rag-agent-backend-1.0.0.jar
 | **19092** | Milvus 管理 / 健康 | 9091 | ⚠️ 宿主机 9091 被 kb-milvus 占用，改用 19092 |
 | **12379** | etcd | 2379 | **预留**（本期 Milvus 用嵌入式 etcd，未独立部署） |
 | **13000** | Attu（Milvus UI） | 3000 | **预留**（本期镜像不可达未部署，取消注释 compose 段即可启用） |
+| **15672** | RabbitMQ AMQP | 5672 | 凭据 ragmq/ragmq2026；async 默认模式不连接 |
+| **25672** | RabbitMQ Management | 15672 | <http://localhost:25672> |
+| **18091** | Seata RPC | 8091 | 分布式事务 TC（file store；卷 rag-seata-data） |
+| **17091** | Seata Console | 7091 | <http://localhost:17091> |
 
 ---
 

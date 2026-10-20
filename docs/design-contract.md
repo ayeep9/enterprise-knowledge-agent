@@ -31,6 +31,11 @@
 | 服务 | 宿主机 | 容器内 | 备注 |
 |---|---|---|---|
 | SpringBoot 后端 | 18080 | 8080 | 演示默认宿主机直接运行（`mvn spring-boot:run`）；容器模式 18080→8080 |
+
+> ⚠️ **2026-10-20 变更（Docker 隔离拆分）**：本表为 FROZEN SPEC v1.0 的历史快照，端口编排已被
+> 后续任务调整——gateway **18180**、agent **18181**、rag **18182**（原 18080 被姊妹项目 rag-dev-backend
+> 占用）；其余基础设施端口不变，新增 Seata 18091(RPC)/17091(Console)。以 `docs/docker-isolation.md`
+> 与 `docker-compose.yml` 为准，本表仅作基线留档。 |
 | MySQL | 13306 | 3306 | |
 | Redis | 16379 | 6379 | |
 | MinIO API | 19000 | 9000 | |

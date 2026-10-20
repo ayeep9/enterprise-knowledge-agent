@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  agent-service：Agent 编排域（端口 18081，独立启动仅做 Bean 装配/健康自检）
+  agent-service：Agent 编排域（端口 18181，独立启动仅做 Bean 装配/健康自检）
   包含：service/agent（ReAct/子代理/工具路由/人工审批 MQ）、service/eval、service/obs，
         以及 AsyncConfig/RabbitMqConfig（MQ 归属 agent 域）。
   依赖 rag-service（MainAgent→RagSubAgent→检索；DeleteDocTool/KnowledgeBaseTool 在 rag）与 common-core。
@@ -75,7 +75,7 @@
 
     <build>
         <plugins>
-            <!-- P4-1：agent-service 独立可执行 jar（18081） -->
+            <!-- P4-1：agent-service 独立可执行 jar（18181） -->
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>

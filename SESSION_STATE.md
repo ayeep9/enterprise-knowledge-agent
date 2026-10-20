@@ -2,6 +2,7 @@
 
 > 更新时间：2026-10-17（P4-1 OpenFeign + P4-2 Seata 完成并现场核验）
 > 状态：**main 锁定单机基线；feature 分支分布式演进 P1 模块拆分 → P2 Nacos+split-package+ADR-01 → P3 分布式锁 → P4-1 OpenFeign 跨服务调用 → P4-2 Seata 分布式事务全部闭环并推送 Gitee**。
+> 2026-10-20 追加：**Docker 隔离拆分完成**（业务端口迁移 18180/18181/18182，6 基础设施容器全入 rag-agent-net，零匿名卷，160 测试全绿 + e2e 10/10），详见文末章节与 docs/docker-isolation.md。
 
 ---
 
@@ -46,7 +47,7 @@
 ## 恢复接续步骤（下次会话照做）
 
 1. 读本文件恢复上下文（头部为最新总览，正文含 P1→P4-2 各阶段详细记录）。
-2. 现场核对（2026-10-17 实测基线）：`git -C D:\C_Userfiles\desktop\DSH\agent status -sb` 应干净；feature HEAD=4f39962、main=b65c475；三服务端口 18080(gateway)/18081(agent)/18082(rag) UP；Nacos 18848 UP；Seata 18091 UP；5 容器 healthy。
+2. 现场核对（**2026-10-20 Docker 隔离后新基线；2026-10-17 旧基线为 18080/18081/18082 + 5 容器**）：`git -C D:\C_Userfiles\desktop\DSH\agent status -sb` 应干净；分支 feature/distributed-agent；三服务端口 **18180(gateway)/18181(agent)/18182(rag)**（宿主 jar 进程，需 Nacos 18848 或 gateway local 单进程）；**6 容器** healthy（mysql/redis/minio/milvus/rabbitmq/seata，全部入 rag-agent-net，零匿名卷）；Nacos 为本地 18848（**无容器，未必在跑**）；Seata 18091(容器)。详见 docs/docker-isolation.md。
 3. 执行 Agent `o_000EMjKVCtT` 可唤醒复用（idle-resumable，P1–P4-2 均已闭环；如任务规模需要直接 send_message 唤醒，或 peek_task_progress 查进度）。
 4. 待命口令：P5（SSE 流式远程化、Sentinel 流控、Seata db 存储+集群 + mTLS、容器 Nacos/Seata 切回）；main 分支新任务仅限 bug 修复/文档微调。
 5. 用户新指令正常处理；遇需用户决策的分叉先报告。
@@ -155,3 +156,19 @@
 - common-core OpenAiCompatModelGatewayTest +2（streamChat 逐 token 序列 + reasoning_content 过滤）；common 19→21，全量 160。
 - 配置名 rag.llm.stream-enabled（沿用 rag.llm.* 块一致性）。
 - 四组合矩阵实测：true×remote/local 逐 token（时间戳分散）；false×remote agent 日志 stream=false 走 20 字回放。
+
+
+## Docker 隔离拆分（2026-10-20，feature/distributed-agent）
+
+- 目标：彻底隔离姊妹项目（rag-dev-* / kb-* / rag-test）的网络、数据卷、宿主机端口；补齐全套容器编排；数据零丢失。
+- 网络：6 容器（mysql/redis/minio/milvus/rabbitmq/seata）全部只挂 rag-agent-net（172.20.0.0/16，无子网重叠），rag-seata 脱离默认 bridge；无新增全局网络。
+- 卷：全部命名卷、零匿名卷——rag-mysql-data / rag-redis-data / rag-minio-data / rag-minio-cache-data（新增，占位消除 /data 匿名卷）/ rag-milvus-data / rag-rabbitmq-data / rag-seata-data（新增，seata file sessionStore 持久化）。原匿名卷 dc6323ec…7639b8 已备份后删除。
+- 端口：gateway 18080→**18180**（18080 被 rag-dev-backend 硬占，PID 37308）；agent 18081→**18181**；rag 18082→**18182**；基础设施 13306/16379/19000-19001/19531/19092/15672/25672/18091/17091 不变。配置与脚本同步：3 个 application.yml、SseProperties.java:31-32、3 个 pom、6 个 ps1、postman json、README/docs。
+- 编排：mysql/minio/milvus/seata 全部纳入 compose（seata 由 docker run 收编），统一 restart: unless-stopped + healthcheck；docker compose config 校验通过，services=6。
+- 重建：先备份（docker-compose.yml.bak、MySQL 全库 dump 4.07MB、redis/minio/milvus/rabbitmq 卷 tar.gz、seata sessionStore；目录 logs/docker-isolation-backup-20261020-2040/），compose stop → up -d，6 容器 healthy（seata ~11s、milvus ~17s），未删任何命名卷。
+- 数据核验（dump 还原临时库逐表 COUNT 对比）：approvals 58 / bad_cases 30 / chat_messages 450 / doc_permission 99 / documents 111 / flyway_schema_history 6 / recycle_outbox 57 / sessions 98 / tool_records 179 / undo_log 0 / users 2，全部一致；MinIO rag-docs+a-bucket 存在；Milvus rag_chunks 存在；MQ 队列存在（0 条）。
+- Seata 持久化实测：写探针到 /seata-server/sessionStore/8091/ → docker restart rag-seata → 文件仍在（root.data 重新生成），探针已清理，容器 healthy。
+- 门禁：mvn clean package BUILD SUCCESS，**160 测试全绿**（common21/rag64/agent43/gateway32），与基线一致；gateway local 单进程（18180）跑 scripts/e2e-demo.ps1 = **10/10 PASS**（health 五项 UP 含 mysql/redis/milvus/minio/ollama）。验证后进程已停，18180-18182 恢复空闲。
+- 边界：agent/rag 独立进程需 Nacos 18848，本机 Nacos 未运行 → 客户端 22 次重连后退出（既有本地兜底前提，非本次引入）；另 agent/rag 必须用 -exec 分类器 jar（瘦 jar 无 Main-Class）。
+- 文档：docs/docker-isolation.md 交付（自检前后对比、网络/卷/端口对照、数据核验、回滚、运维命令）；README/container-startup-plan/design-contract 同步；历史里程碑文档保留 18080 原文。
+- 回滚：git revert 本次提交 + 恢复 docker-compose.yml.bak + docker compose up -d（卷未删，数据不受影响）。

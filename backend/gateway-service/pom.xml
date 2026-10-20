@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  gateway-service：接入层（端口 18080，对外唯一入口，聚合启动）
+  gateway-service：接入层（端口 18180，对外唯一入口，聚合启动）
   包含：全部 controller、service/auth、service/session、service/chat、UserContextFilter、
         启动类 RAGAgentApplication、application*.yml、Flyway 脚本 db/migration、静态页。
   聚合启动（Demo）：扫描 com.rag.agent 全包，本地注入 agent/rag Bean，跑完整业务链路（无 RPC）。

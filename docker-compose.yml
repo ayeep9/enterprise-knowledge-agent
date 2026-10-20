@@ -2,11 +2,21 @@
 # 企业私有知识库 Agent（RAG）—— 基础设施编排（离线启动版）
 # 设计依据：docs/design-contract.md（FROZEN SPEC v1.0, 2026-10-14）§2
 #
-# 顶层约束：
+# 顶层约束（2026-10-20 Docker 隔离拆分后更新，详见 docs/docker-isolation.md）：
 #   - project name = rag-agent-prod（顶层 name 字段，Compose v2 原生支持）
-#   - 独立网络 rag-agent-net（bridge，显式 name）
-#   - 数据卷显式命名（rag-mysql-data / rag-redis-data / rag-minio-data / rag-milvus-data）
-#   - 容器名固定：rag-mysql / rag-redis / rag-minio / rag-milvus /（rag-attu 本期注释）
+#   - 独立网络 rag-agent-net（bridge 172.20.0.0/16，显式 name）；6 个基础设施容器
+#     全部接入本项目私有网络，禁止挂默认 bridge、禁止新增全局网络
+#   - 数据卷全部显式命名、零匿名卷（格式 rag-{组件}-data）：
+#     rag-mysql-data / rag-redis-data / rag-minio-data / rag-minio-cache-data /
+#     rag-milvus-data / rag-rabbitmq-data / rag-seata-data
+#   - 容器名固定：rag-mysql / rag-redis / rag-minio / rag-milvus / rag-rabbitmq / rag-seata
+#
+# 宿主机端口段（本项目专属，与 rag-dev-* / kb-* / rag-test 等姊妹项目完全隔离）：
+#   - 业务服务（宿主机 jar 进程，非容器）：gateway 18180 / agent 18181 / rag 18182
+#     ⚠ 18080 原被姊妹项目 rag-dev-backend 占用，2026-10-20 整体迁移到 18180 段；
+#       端口在各自 application.yml 中配置，容器不参与这三个端口的映射
+#   - 基础设施容器：mysql 13306 / redis 16379 / minio 19000+19001 /
+#     milvus 19531+19092 / rabbitmq 15672+25672 / seata 18091(RPC)+17091(Console)
 #
 # 镜像策略（2026-10-14 网络实测后定稿）：
 #   Docker Hub 直连被拒；镜像源 metadata 可达但 blob 下载超时；quay CDN 被阻断。
@@ -114,6 +124,9 @@ services:
       - "19001:9001"
     volumes:
       - rag-minio-data:/minio_data
+      # 镜像 Config.Volumes 声明了 /data（MinIO 默认数据目录），Docker 会据此自动创建
+      # 匿名卷。此处显式挂载命名卷占位，消除匿名卷（真实数据仍在 /minio_data）。
+      - rag-minio-cache-data:/data
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
       interval: 10s
@@ -220,6 +233,45 @@ services:
       - rag-agent-net
 
   # ---------------------------------------------------------------------------
+  # Seata Server 2.0.0（P4-2 分布式事务 TC；2026-10-20 由 docker run 收编进 compose）
+  # 治理要点（本次 Docker 隔离拆分）：
+  #   - 接入项目私有网络 rag-agent-net，脱离默认 bridge（原无 network，容器间只能走宿主端口）
+  #   - file 存储目录 /seata-server/sessionStore 挂命名卷 rag-seata-data，
+  #     容器重建不再丢失会话/root.data（原数据存在容器内部，重建即丢）
+  #   - 增加 restart: unless-stopped + 健康检查，与其余基础设施容器一致
+  #   - 业务侧不变：SEATA_PORT=8091（RPC，映射 18091）、console 7091（映射 17091），
+  #     registry/config 均为 file 模式，vgroup rag-tx-group -> default
+  # 宿主机 18091 -> 容器 8091（RPC）、17091 -> 7091（Console）
+  # ---------------------------------------------------------------------------
+  rag-seata:
+    image: docker.1panel.live/seataio/seata-server:2.0.0
+    container_name: rag-seata
+    restart: unless-stopped
+    pull_policy: missing
+    environment:
+      SEATA_PORT: "8091"
+      SEATA_STORE_MODE: file
+      SEATA_REGISTRY_TYPE: file
+      SEATA_CONFIG_TYPE: file
+      SEATA_SERVICE_VGROUP_MAPPING: rag-tx-group=default
+      TZ: Asia/Shanghai
+    ports:
+      - "18091:8091"
+      - "17091:7091"
+    volumes:
+      # 相对路径 sessionStore 解析到 WorkDir=/seata-server 下，即此目录
+      - rag-seata-data:/seata-server/sessionStore
+    healthcheck:
+      # 镜像自带 curl；console 端口存活即视为 TC 可用（Tomcat 登录页返回 200）
+      test: ["CMD-SHELL", "curl -f -s -o /dev/null http://127.0.0.1:7091/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - rag-agent-net
+
+  # ---------------------------------------------------------------------------
   # Attu（Milvus Web UI）—— 本期【不部署】（2026-10-14 实测）：
   #   attuai/attu 本机镜像源未收录（registry API NAME_UNKNOWN），
   #   Docker Hub 直连被拒，本项目网络下无法获取该镜像。
@@ -271,3 +323,7 @@ volumes:
     name: rag-milvus-data
   rag-rabbitmq-data:
     name: rag-rabbitmq-data
+  rag-minio-cache-data:
+    name: rag-minio-cache-data
+  rag-seata-data:
+    name: rag-seata-data

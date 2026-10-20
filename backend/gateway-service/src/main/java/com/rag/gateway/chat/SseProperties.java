@@ -28,8 +28,8 @@ public class SseProperties {
     /** gateway 最大并发 SSE 连接数（超过拒绝，防资源耗尽） */
     private int maxConnections = 64;
 
-    /** agent 内部流式接口基址（remote 模式；直连 18081，内部端口不对外） */
-    private String agentBaseUrl = "http://localhost:18081";
+    /** agent 内部流式接口基址（remote 模式；直连 18181，内部端口不对外） */
+    private String agentBaseUrl = "http://localhost:18181";
 
     /** 内部鉴权 token（与 InternalAuthFilter 一致） */
     private String internalToken = "rag-internal-2026";

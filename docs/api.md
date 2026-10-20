@@ -4,7 +4,7 @@
 > `backend/src/main/java/com/rag/agent/controller/*.java` 与 `dto/request`、`dto/response`。
 > 凡契约与实现不一致处，**以真实代码为准**（本文已按代码修正，例如健康检查 `status` 取值、approve 返回结构）。
 >
-> 基础地址：`http://localhost:18080`（宿主机直跑）。
+> 基础地址：`http://localhost:18180`（宿主机直跑；2026-10-20 Docker 隔离拆分后由 18080 迁至 18180）。
 
 ---
 
@@ -373,7 +373,7 @@ data: [DONE]
 - `SUB_AGENT`：`{"subAgent":"RAG","summary":"..."}`
 - `ANSWER`：`{"mode":"agent"}`（或 `"mode":"direct"` 无权限直答）
 
-> 拉取建议：`curl.exe -N "http://localhost:18080/api/chat/stream?sessionId=3&message=今天乌鲁木齐天气怎么样" -H "X-Auth-Token: <token>"`。
+> 拉取建议：`curl.exe -N "http://localhost:18180/api/chat/stream?sessionId=3&message=今天乌鲁木齐天气怎么样" -H "X-Auth-Token: <token>"`。
 
 ---
 

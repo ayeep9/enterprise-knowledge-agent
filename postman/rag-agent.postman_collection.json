@@ -2,11 +2,11 @@
   "info": {
     "_postman_id": "a1b2c3d4-0000-4000-8000-ragagent0001",
     "name": "企业私有知识库 Agent",
-    "description": "RAG Agent 接口集合（R2 阶段B 版）。基础地址 baseUrl=http://localhost:18080。R2-B1 起：先跑 Auth/Login（body 带 password，种子用户密码 rag123456）换取 token（自动写入集合变量 token），其余请求默认带 X-Auth-Token: {{token}}。R2-B2：登录时若带 X-Device-Fingerprint 头，后续请求必须带同一指纹，否则 401(1008)。X-User-Id 为 @Deprecated 兼容回退头；?userId= 与 body userId 已全部移除。字段以 docs/api.md 与后端实读为准。",
+    "description": "RAG Agent 接口集合（R2 阶段B 版）。基础地址 baseUrl=http://localhost:18180。R2-B1 起：先跑 Auth/Login（body 带 password，种子用户密码 rag123456）换取 token（自动写入集合变量 token），其余请求默认带 X-Auth-Token: {{token}}。R2-B2：登录时若带 X-Device-Fingerprint 头，后续请求必须带同一指纹，否则 401(1008)。X-User-Id 为 @Deprecated 兼容回退头；?userId= 与 body userId 已全部移除。字段以 docs/api.md 与后端实读为准。",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
-    { "key": "baseUrl", "value": "http://localhost:18080", "type": "string" },
+    { "key": "baseUrl", "value": "http://localhost:18180", "type": "string" },
     { "key": "token", "value": "", "type": "string" },
     { "key": "userId", "value": "alice", "type": "string" },
     { "key": "sessionId", "value": "9", "type": "string" },

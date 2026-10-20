@@ -1,7 +1,7 @@
-﻿# =============================================================================
+# =============================================================================
 # 企业私有知识库 Agent —— 端到端 Demo 自动化脚本（PowerShell 5.1）
 # -----------------------------------------------------------------------------
-# 前置：docker compose 依赖栈已起、后端 jar 运行在 http://localhost:18080、
+# 前置：docker compose 依赖栈已起、后端 jar 运行在 http://localhost:18180、
 #       宿主机 Ollama（qwen2.5-3b-instruct + bge-m3）可用。
 #
 # 流程：health 检查 → 创建会话 → 上传员工手册 → 知识库问答（断言 SUB_AGENT）
@@ -20,7 +20,7 @@ $ErrorActionPreference = 'Continue'
 # ---- 路径与常量 ----
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $root      = Split-Path -Parent $scriptDir
-$base      = 'http://localhost:18080'
+$base      = 'http://localhost:18180'
 $userId    = 'alice'
 # R2 阶段B-B1：种子用户演示默认密码（DataSeeder 启动 backfill BCrypt 哈希）
 $password  = 'rag123456'

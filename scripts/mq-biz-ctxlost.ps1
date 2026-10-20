@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Continue'
-$base = 'http://localhost:18080'
+$base = 'http://localhost:18180'
 $fp = 'mq-dlq-biz-001'
 $tmp = Join-Path $env:TEMP 'rag_mq'
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null

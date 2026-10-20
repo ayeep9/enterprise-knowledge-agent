@@ -1,10 +1,10 @@
-﻿# ============================================================================
+# ============================================================================
 # 企业私有知识库 Agent —— 本地（宿主机直跑）配置
 # 端口/凭据全部与冻结契约 docs/design-contract.md §1/§2 一致，禁止改端口
 # ============================================================================
 server:
-  # SpringBoot 对外端口（契约：宿主机 18080）
-  port: 18080
+  # SpringBoot 对外端口（Docker 隔离拆分后：宿主机 18180；原 18080 被姊妹项目 rag-dev-backend 占用）
+  port: 18180
 
 spring:
   main:
@@ -257,7 +257,7 @@ rag:
   internal:
     token: rag-internal-2026
 
-# P4-1：gateway→agent 调用模式（local=进程内 MainAgent/HumanApprovalService；openfeign=远程 rag-agent 18081）
+# P4-1：gateway→agent 调用模式（local=进程内 MainAgent/HumanApprovalService；openfeign=远程 rag-agent 18181）
 agent:
   call-mode: local
 
@@ -297,6 +297,6 @@ sse:
   mode: local
   timeout-ms: 120000
   max-connections: 64
-  agent-base-url: http://localhost:18081
+  agent-base-url: http://localhost:18181
   internal-token: rag-internal-2026
 

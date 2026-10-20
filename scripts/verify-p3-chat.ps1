@@ -1,5 +1,5 @@
 # P3 聊天回归：知识库 RAG + 天气工具
-$base = 'http://localhost:18080'
+$base = 'http://localhost:18180'
 $tmp = Join-Path $env:TEMP 'rag_p3'
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 function Read-Json($p) {
