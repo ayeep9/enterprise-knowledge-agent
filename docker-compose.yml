@@ -274,18 +274,20 @@ services:
       - rag-agent-net
 
   # ---------------------------------------------------------------------------
-  # Nacos 3.0.2（P2 配置中心 + 注册发现；2026-10-20 由本地 D:\Nacos 兜底改为容器部署）
-  # 治理要点（本次 Nacos 容器化）：
-  #   - 接入项目私有网络 rag-agent-net：容器间用服务名 rag-nacos:18848 直连，
-  #     宿主机调试仍走 127.0.0.1:18848；端口与本地兜底期完全一致（业务侧零改动）
-  #   - 端口对齐本地 standalone：main 18848（SDK gRPC = main+1000 = 19848）、
-  #     console 18849（Nacos 3.x 控制台独立端口）、cluster gRPC 19849、raft 17848
-  #   - 内嵌 Derby 落在命名卷 rag-nacos-data（/home/nacos/data）：配置、注册快照、
-  #     控制台账号随卷持久化，容器删除重建不丢；无匿名卷
+  # Nacos 3.0.2（P6：项目容器化 Nacos，配置中心 + 注册发现）
+  # 治理要点：
+  #   - 接入项目私有网络 rag-agent-net：容器内互访用服务名 rag-nacos:8848（服务自身容器化时），
+  #     宿主机调试走 127.0.0.1:18848（宿主映射，与本地兜底期一致，业务侧零改动）
+  #   - 容器内部端口 = Nacos 官方默认：main 8848、console 8080、SDK gRPC 9848、
+  #     cluster gRPC 9849、raft 7848；宿主端口 18848/18849/19848/19849/17848（避开姊妹项目）
+  #   - 内嵌 Derby 落命名卷 rag-nacos-data（/home/nacos/data）：配置、注册快照、控制台账号
+  #     随卷持久化，容器删除重建不丢；无匿名卷。可选 MySQL 持久化见
+  #     docker-compose.nacos-mysql.yml（复用 rag-mysql），说明见 docs/nacos-container-guide.md
   #   - MODE=standalone 单机；鉴权关闭（与既有匿名客户端一致）；控制台 admin 账号
   #     首次部署用 POST /v3/auth/user/admin 初始化，账号数据同样落卷
-  # 宿主机映射：18848->18848(主) / 18849->18849(Console) / 19848->19848(SDK gRPC) /
-  #   19849->19849(cluster gRPC) / 17848->17848(raft)
+  #   - 双模式开关 nacos.docker-mode（true=本容器 / false=外部独立 Nacos），见 docs/nacos-container-guide.md
+  # 宿主机映射：18848->8848(主) / 18849->8080(Console) / 19848->9848(SDK gRPC) /
+  #   19849->9849(cluster gRPC) / 17848->7848(raft)
   # ---------------------------------------------------------------------------
   rag-nacos:
     image: docker.1panel.live/nacos/nacos-server:v3.0.2
@@ -294,8 +296,9 @@ services:
     pull_policy: missing
     environment:
       MODE: standalone
-      NACOS_APPLICATION_PORT: "18848"
-      NACOS_CONSOLE_PORT: "18849"
+      # 容器内部端口 = Nacos 官方默认（8848/8080），外部宿主机端口在 ports 段映射
+      NACOS_APPLICATION_PORT: "8848"
+      NACOS_CONSOLE_PORT: "8080"
       # 服务端鉴权关闭：与既有客户端（gateway/agent/rag + Sentinel 数据源）匿名访问一致
       NACOS_AUTH_ENABLE: "false"
       # 以下三项是镜像启动脚本的强制校验项（缺失即退出），鉴权关闭时不参与校验
@@ -308,16 +311,17 @@ services:
       JVM_XMN: 256m
       TZ: Asia/Shanghai
     ports:
-      - "18848:18848"
-      - "18849:18849"
-      - "19848:19848"
-      - "19849:19849"
-      - "17848:17848"
+      # 宿主端口保持不变（兄弟项目规避 + 存量脚本零改动），容器内部为标准 Nacos 端口
+      - "18848:8848"
+      - "18849:8080"
+      - "19848:9848"
+      - "19849:9849"
+      - "17848:7848"
     volumes:
       - rag-nacos-data:/home/nacos/data
     healthcheck:
-      # 控制台根路径 200 即代表 main(18848) 与 console(18849) 双端口已就绪
-      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1:18849/ || exit 1"]
+      # 控制台根路径 200 即代表 main(8848) 与 console(8080) 双端口已就绪（容器内端口）
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1:8080/ || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 20

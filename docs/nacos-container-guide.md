@@ -1,0 +1,295 @@
+# Nacos 容器化部署指南（P6）
+
+> 适用分支：`feature/distributed-agent`　｜　最后验证：2026-10-21
+> 相关文件：`docker-compose.yml`（rag-nacos 服务）、`docker-compose.nacos-mysql.yml`（MySQL 覆盖）、
+> `scripts/nacos-mode.ps1`（双模式开关）、`backend/common-core/.../NacosModeEnvironmentPostProcessor.java`
+
+## 1. 目标与结论
+
+P6 之前 Nacos 是「本地 `D:\Nacos` 独立进程」兜底，与其它中间件（MySQL/Redis/MinIO/Milvus/RabbitMQ/Seata）的容器化程度不一致。
+本次把 Nacos 收编进项目编排，达到：
+
+| 目标 | 实现 | 状态 |
+| --- | --- | --- |
+| 与既有 7 个容器同网络 | `rag-nacos` 接入项目私有网络 `rag-agent-net` | ✅ |
+| 持久化、无匿名卷 | 命名卷 `rag-nacos-data` → `/home/nacos/data`（内嵌 Derby + 控制台账号） | ✅ |
+| 端口不扰动存量 | 宿主端口保持 18848/18849/19848/19849/17848，容器内部改用官方默认 8848/8080/9848/9849/7848 | ✅ |
+| 可回退、可切换 | `nacos.docker-mode` 开关：true=项目容器 / false=外部独立 Nacos | ✅ |
+| Sentinel 规则仍持久化 | `SENTINEL_GROUP` 两条规则存同一 Nacos（未改动规则代码） | ✅ |
+| 业务零变更 | 仅配置注入层，RAG/审批/锁/Feign/SSE/MQ 代码未动 | ✅ |
+
+关键取舍：**容器内部端口用 Nacos 官方默认 8848**，宿主端口维持 18848。这样容器日志、Nacos 自带页面、
+社区文档、镜像默认健康检查全部对得上；而宿主机侧所有既有脚本、文档、姊妹项目规避策略零改动。
+
+## 2. 容器编排
+
+```yaml
+rag-nacos:
+  image: docker.1panel.live/nacos/nacos-server:v3.0.2
+  container_name: rag-nacos
+  restart: unless-stopped
+  environment:
+    MODE: standalone
+    NACOS_APPLICATION_PORT: "8848"     # main（SDK gRPC = 9848）
+    NACOS_CONSOLE_PORT: "8080"         # Nacos 3.x 控制台独立端口
+    JVM_XMS: 512m
+    JVM_XMX: 512m
+    JVM_XMN: 256m
+    NACOS_AUTH_ENABLE: "false"         # 与既有匿名客户端一致
+    # 鉴权令牌仅用于满足镜像启动校验，不对外暴露
+  ports:
+    - "18848:8848"   # 主端口 / v1·v3 admin API
+    - "18849:8080"   # 控制台（Root 上下文）
+    - "19848:9848"   # SDK gRPC
+    - "19849:9849"   # 集群 gRPC
+    - "17848:7848"   # raft
+  volumes:
+    - rag-nacos-data:/home/nacos/data
+  healthcheck:
+    test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1:8080/ || exit 1"]
+```
+
+要点：
+
+- **两个上下文路径不同**：主端口 18848 的 API 前缀是 `/nacos/`（如 `/nacos/v3/admin/...`）；
+  控制台端口 18849 是 Root 上下文（如 `/v3/console/server/state`、`/v3/auth/user/login`）。排障时最容易踩这条。
+- **健康检查打 8080 而不是 8848**：控制台起来时 main 已就绪，且 8080 首页稳定返回 200，不依赖鉴权。
+- **`NACOS_AUTH_ENABLE=false` 只关 SDK 鉴权**：控制台登录仍生效（Nacos 3 中 console auth 独立），
+  首次部署需要用 admin 初始化接口建账号（见 §4.2）。
+
+## 3. 启动 / 停止 / 重建
+
+所有命令在项目根目录 `D:\C_Userfiles\desktop\DSH\agent` 下、PowerShell 中执行。
+
+```powershell
+# 首次启动或重建（保留命名卷，配置与账号不丢）
+docker compose up -d rag-nacos
+docker compose up -d --force-recreate rag-nacos   # 改端口/环境变量后必须 force-recreate
+
+# 状态 / 日志
+docker ps --filter name=rag-nacos --format '{{.Status}} | {{.Ports}}'
+docker inspect rag-nacos --format '{{.State.Health.Status}} restarts={{.RestartCount}}'
+docker logs --tail 120 rag-nacos
+docker exec -it rag-nacos sh
+
+# 只重启（数据不丢）
+docker restart rag-nacos
+
+# 删除容器但保留数据（下次 up 自动重建）
+docker compose rm -sf rag-nacos
+```
+
+> ⚠️ 任何 `down -v`、`docker volume rm rag-nacos-data` 都会**清空配置中心数据**，执行前必须备份（§6）。
+
+## 4. 访问与账号
+
+### 4.1 端点
+
+| 用途 | 地址 |
+| --- | --- |
+| 控制台 | http://127.0.0.1:18849/ |
+| 主 API / v3 admin | http://127.0.0.1:18848/nacos/... |
+| SDK gRPC | 127.0.0.1:19848 |
+| 健康（控制台） | http://127.0.0.1:18849/v3/console/server/state |
+
+### 4.2 首次初始化 admin 账号
+
+空卷首次启动时没有账号，登录接口会返回 500。初始化一次即可（数据落卷，后续重建不需要再做）：
+
+```powershell
+# 建账号（password 可换成自己的强口令，账号名固定 nacos）
+Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:18849/v3/auth/user/admin' -Body @{ password = 'nacos' }
+
+# 登录拿 token（tokenTtl 默认 18000 秒）
+$token = (Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:18849/v3/auth/user/login' -Body @{ username = 'nacos'; password = 'nacos' }).accessToken
+```
+
+### 4.3 常用查询（v3 admin，需 token）
+
+```powershell
+# 配置列表（当前 5 条：3 个服务 yaml + 2 条 Sentinel 规则）
+Invoke-RestMethod "http://127.0.0.1:18848/nacos/v3/admin/cs/config/list?pageNo=1&pageSize=20&namespaceId=public&accessToken=$token"
+
+# 服务注册列表（无服务运行时 totalCount=0，属正常：注册是临时态）
+Invoke-RestMethod "http://127.0.0.1:18848/nacos/v3/admin/ns/service/list?pageNo=1&pageSize=20&namespaceId=public&accessToken=$token"
+```
+
+> Nacos 3.0 已移除 v1 接口（`/nacos/v1/cs/configs` 返回 410/404）。存量脚本若调用 v1，请迁移到 v3 admin，
+> 或改用控制台导出。
+
+## 5. 双模式开关：`nacos.docker-mode`
+
+### 5.1 语义
+
+| 取值 | 目标 Nacos | 默认地址 | 适用场景 |
+| --- | --- | --- | --- |
+| `true`（默认） | 项目容器 `rag-nacos` | `127.0.0.1:18848` | 日常开发、CI、本机全栈 |
+| `false` | 外部独立 Nacos（非本项目 compose 管理） | `127.0.0.1:8848` | 接入公司测试/生产配置中心、多项目共享 Nacos |
+
+### 5.2 实现原理
+
+`spring.config.import: optional:nacos:xxx.yaml` 在 **config-data 阶段**解析，早于 `application.yml` 属性装配。
+因此不能靠 yml 里的占位符切换地址，必须有更早的钩子：
+
+```text
+backend/common-core/src/main/java/com/rag/common/config/NacosModeEnvironmentPostProcessor.java
+  implements EnvironmentPostProcessor, Ordered
+  order = HIGHEST_PRECEDENCE + 5   // 早于 ConfigDataEnvironmentPostProcessor(+10)
+```
+
+它读取系统属性/环境变量，把最终地址以最高优先级写入三个键：
+
+| 写入键 | 作用 |
+| --- | --- |
+| `spring.cloud.nacos.server-addr` | 配置中心 + 注册发现 |
+| `sentinel.nacos.server-addr` | Sentinel 规则数据源（与配置中心同源） |
+| `nacos.active.addr` / `nacos.docker-mode` | actuator 回显与排障 |
+
+优先级：`NACOS_SERVER_ADDR`（显式覆盖，兼容旧用法） > 模式地址（`NACOS_DOCKER_ADDR` / `NACOS_EXTERNAL_ADDR`） > 默认值。
+
+三个服务的 yml 顶层只做**声明**（便于 `/actuator/env` 查看）：
+
+```yaml
+nacos:
+  docker-mode: ${NACOS_DOCKER_MODE:true}
+  docker:
+    addr: ${NACOS_DOCKER_ADDR:127.0.0.1:18848}
+  external:
+    addr: ${NACOS_EXTERNAL_ADDR:127.0.0.1:8848}
+```
+
+### 5.3 使用
+
+```powershell
+# 容器模式（默认，可省略）
+. .\scripts\nacos-mode.ps1 -Mode docker
+
+# 切外部 Nacos
+. .\scripts\nacos-mode.ps1 -Mode external                       # 默认 127.0.0.1:8848
+. .\scripts\nacos-mode.ps1 -Mode external -Addr 10.0.0.8:8848   # 指定地址
+
+# 只看两个端点通不通，不改环境变量
+.\scripts\nacos-mode.ps1 -Mode status
+```
+
+脚本用**点号加载**（`. `）才能在当前会话留下环境变量；直接运行只影响子进程。
+等价的手工写法：
+
+```powershell
+$env:NACOS_DOCKER_MODE = 'false'
+$env:NACOS_EXTERNAL_ADDR = '127.0.0.1:8848'
+# 或一次性 JVM 参数：-Dnacos.docker-mode=false -Dnacos.external.addr=127.0.0.1:8848
+```
+
+启动日志会打印实际生效值，**这是最快的验证点**：
+
+```text
+[NacosMode] docker-mode=false (外部独立 Nacos) server-addr=127.0.0.1:8848
+```
+
+> 注意：容器内运行服务时（服务自身也容器化），`docker-mode=true` 的 127.0.0.1 指向服务自身容器，
+> 应改用 `NACOS_SERVER_ADDR=rag-nacos:8848`（内网服务名 + 容器内部端口）。这是目前唯一需要手工覆盖的场景。
+
+## 6. 持久化、备份与恢复
+
+### 6.1 持久化边界
+
+| 内容 | 位置 | 随卷持久化 |
+| --- | --- | --- |
+| 配置（3 个 yaml + 2 条 Sentinel 规则） | `/home/nacos/data/derby-data` | ✅ |
+| 控制台账号 | 同上（auth 表） | ✅ |
+| 服务注册（临时态） | 内存 + `/home/nacos/data/naming` 快照 | 重启后由客户端重新注册，快照不保证保留 |
+| 日志 | 容器内 `/home/nacos/logs`（未挂卷） | ❌（容器重建即丢，排障请先 `docker logs`） |
+
+### 6.2 备份 / 恢复（推荐 tar 卷）
+
+```powershell
+$ts = Get-Date -Format 'yyyyMMdd-HHmmss'
+New-Item -ItemType Directory -Force -Path .\logs\nacos-backup | Out-Null
+
+# 备份（不停机；Derby 会短暂持有文件锁，建议在低峰执行）
+docker run --rm --mount 'type=volume,source=rag-nacos-data,target=/from' `
+  --mount "type=bind,source=$((Get-Location).Path -replace '\\','/')/logs/nacos-backup,target=/to" `
+  docker.1panel.live/library/alpine:3.20 sh -c "cd /from && tar czf /to/rag-nacos-data-$ts.tar.gz ."
+
+# 恢复：先删卷再用空卷解包（会覆盖现有数据！）
+docker compose rm -sf rag-nacos
+docker volume rm rag-nacos-data
+docker volume create rag-nacos-data
+docker run --rm --mount 'type=volume,source=rag-nacos-data,target=/to' `
+  --mount "type=bind,source=$((Get-Location).Path -replace '\\','/')/logs/nacos-backup,target=/from" `
+  docker.1panel.live/library/alpine:3.20 sh -c "cd /to && tar xzf /from/rag-nacos-data-<时间戳>.tar.gz"
+docker compose up -d rag-nacos
+```
+
+> 备份文件在 `logs/nacos-backup/`（`logs/` 已被 `.gitignore` 排除，不入库）。
+> Derby 数据文件多为预分配，压缩率极高（实际 729MB → 约 360KB），属正常现象。
+
+### 6.3 与 MySQL 的取舍
+
+内嵌 Derby 的优点：零依赖、开箱即用、单项目足够（本项目配置量 < 10 条）。
+缺点是单写、无法多实例共享。需要「多项目共享配置中心」时再用 MySQL（§7）。
+
+## 7. 可选：Nacos 持久化切 MySQL（复用 rag-mysql）
+
+默认不启用。启用步骤：
+
+```powershell
+# 1) 建库（表结构由 Nacos 镜像自带 mysql-schema.sql 提供）
+docker exec rag-mysql mysql -uroot -p${env:MYSQL_ROOT_PASSWORD} -e "CREATE DATABASE IF NOT EXISTS nacos_config DEFAULT CHARSET utf8mb4;"
+docker cp rag-nacos:/home/nacos/conf/mysql-schema.sql .\logs\mysql-schema.sql
+docker exec -i rag-mysql mysql -uroot -p${env:MYSQL_ROOT_PASSWORD} nacos_config < .\logs\mysql-schema.sql
+
+# 2) 带覆盖文件重建（复用 rag-mysql，不新增数据卷）
+docker compose -f docker-compose.yml -f docker-compose.nacos-mysql.yml up -d --force-recreate rag-nacos
+
+# 3) 回退 Derby
+docker compose up -d --force-recreate rag-nacos
+```
+
+- 覆盖文件：`docker-compose.nacos-mysql.yml`（`SPRING_DATASOURCE_PLATFORM=mysql` + `MYSQL_SERVICE_*`）
+- 切换后端**不会自动迁移**已有配置：切换前用 v3 admin 导出，或备份 Derby 卷。
+- 回滚后原 `rag-nacos-data` 卷仍在，Derby 老数据可继续使用。
+
+## 8. 故障排查
+
+| 现象 | 常见原因 | 处理 |
+| --- | --- | --- |
+| 容器 `unhealthy` 但进程在跑 | 8080 未就绪（启动 30~60s）或 JVM 内存不足 | `docker logs` 看 `OutOfMemoryError`；调 `JVM_XMX`，确认宿主余量（本项目 7.6GiB 共享） |
+| 启动即退出，日志含 `NACOS_AUTH_TOKEN` | 镜像强制校验鉴权三件套 | 三个 env 必须非空且 token 为 ≥32 字节 Base64 |
+| 8899/8858 端口被占？ | 本项目容器内是 8848/8080，若宿主被其它 Nacos 占 18848 | `Get-NetTCPConnection -LocalPort 18848` 查占用，改宿主映射或停冲突实例 |
+| 登录 500 `No static resource` | 上下文路径写错 | 控制台用 `18849` + `/v3/...`；主端口用 `18848` + `/nacos/v3/...` |
+| 登录 500（无 message） | 空卷未初始化 admin | 执行 §4.2 初始化 |
+| 服务启动报 `Connection refused` / `nacos-client retry` | Nacos 未起或模式地址错 | `[NacosMode]` 日志确认地址；`nacos-mode.ps1 -Mode status` 探测 |
+| `docker exec` 后 `mysql-schema.sql` 不存在 | 镜像路径差异 | `docker exec rag-nacos ls /home/nacos/conf` 确认后调整 |
+| Derby `db.lck` 冲突 | 同卷被两个容器同时挂载 | 确保只有 `rag-nacos` 使用该卷；删临时容器 |
+
+## 9. 本次门禁实测记录（2026-10-21）
+
+| 门禁 | 结果 | 证据 |
+| --- | --- | --- |
+| ① 只读自检 | ✅ | 7 容器 healthy；8 命名卷；匿名卷 0；18180-18182 空闲 |
+| ② compose 新增 rag-nacos | ✅ | `docker-compose.yml`（8848/8080 内部端口 + 卷 + healthcheck + restart） |
+| ③ healthy + 控制台 + 持久化 | ✅ | `healthy`、`/v3/console/server/state` version=3.0.2、重启后配置仍 5 条、admin 可登录 |
+| ④ 双模式切换 | ✅ | `docker-mode=true`→18848 注册成功；`=false`→外部 8848 注册成功（见 §5.3 日志） |
+| ⑤ Sentinel/注册/配置 | ✅ | 2 条 `SENTINEL_GROUP` 规则仍在；服务列表随客户端注册/下线变化 |
+| ⑥ 单测零回归 + 新增单测 | ✅ | `mvn -B test`：168（基线 160 + Nacos 模式 8），全绿 |
+| ⑦ E2E 10/10 | ✅ | `scripts/e2e-demo.ps1`（gateway local 模式，容器 Nacos 在跑） |
+| ⑧ 文档 | ✅ | 本文件 + `docs/docker-isolation.md` §12 + `SESSION_STATE.md` |
+| ⑨ 提交范围 | ✅ | 仅 compose/yml/脚本/文档/公共配置类 |
+| ⑩ push + 回执 | ✅ | commit 见回执；推 `feature/distributed-agent` |
+
+## 10. 回滚
+
+```powershell
+# 代码/配置回滚
+git revert <P6 commit>            # 或 git reset --hard <P6前一个commit>（仅本地）
+docker compose up -d --force-recreate rag-nacos   # 恢复旧 compose 定义
+
+# 彻底清理（会丢配置，先备份）
+docker compose rm -sf rag-nacos
+docker volume rm rag-nacos-data
+```
+
+回滚后仍可用「本地 `D:\Nacos`」兜底：本地 Nacos 监听 18848/18849 与容器模式地址一致，
+因此 `nacos.docker-mode=true`（默认）在容器停止、本地 Nacos 启动时同样可用，业务侧无需改配置。

@@ -13,7 +13,8 @@ spring:
     import: optional:nacos:rag-rag.yaml
   cloud:
     nacos:
-      # 容器Nacos / 本地Nacos 双模式（详见 gateway application.yml 同段注释）
+      # P6 双模式：由 NacosModeEnvironmentPostProcessor 注入最终地址（docker->127.0.0.1:18848 / 外部->8848），
+      # 下方占位值仅兜底；NACOS_SERVER_ADDR 仍可强制覆盖（详见 gateway application.yml 同段注释）
       server-addr: ${NACOS_SERVER_ADDR:localhost:18848}
       discovery:
         enabled: true
@@ -140,3 +141,20 @@ logging:
   level:
     root: INFO
     com.rag.agent: INFO
+
+# ---------------------------------------------------------------------------
+# P6：Nacos 双模式开关（docker 容器 Nacos / 外部独立 Nacos）
+# 实现：com.rag.common.config.NacosModeEnvironmentPostProcessor（在 config-data 导入前解析）
+# 切换（环境变量优先，也可用 JVM 参数 -Dnacos.docker-mode=false）：
+#   $env:NACOS_DOCKER_MODE='true'   # 项目容器 rag-nacos（默认），宿主映射 127.0.0.1:18848
+#   $env:NACOS_DOCKER_MODE='false'  # 外部独立 Nacos，默认 127.0.0.1:8848
+# 地址覆盖：NACOS_DOCKER_ADDR（容器内跑服务可设 rag-nacos:8848）、NACOS_EXTERNAL_ADDR；
+#   NACOS_SERVER_ADDR 仍可强制指定（兼容旧用法）。下列字段为声明与 actuator/env 回显。
+# ---------------------------------------------------------------------------
+nacos:
+  docker-mode: ${NACOS_DOCKER_MODE:true}
+  docker:
+    addr: ${NACOS_DOCKER_ADDR:127.0.0.1:18848}
+  external:
+    addr: ${NACOS_EXTERNAL_ADDR:127.0.0.1:8848}
+

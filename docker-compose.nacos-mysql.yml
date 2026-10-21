@@ -1,0 +1,31 @@
+# =============================================================================
+# 可选覆盖文件：Nacos 持久化切换为 MySQL（复用项目已有 rag-mysql）
+#
+# 默认（不加载本文件）= 内嵌 Derby，落命名卷 rag-nacos-data，开箱即用。
+# 使用 MySQL 时：
+#   1) 先建库并导入 Nacos 3.x 表结构（见 docs/nacos-container-guide.md §5）；
+#   2) PowerShell:
+#        docker compose -f docker-compose.yml -f docker-compose.nacos-mysql.yml up -d rag-nacos
+#   3) 回退 Derby:
+#        docker compose up -d --force-recreate rag-nacos
+#
+# 注意：切换持久化后端不会自动迁移已有配置，切换前请用
+#   GET /nacos/v1/cs/configs 导出或备份卷 rag-nacos-data。
+# =============================================================================
+services:
+  rag-nacos:
+    environment:
+      # 打开 Nacos 的 MySQL 数据源（镜像内置 mysql-schema.sql）
+      SPRING_DATASOURCE_PLATFORM: mysql
+      MYSQL_SERVICE_HOST: rag-mysql
+      MYSQL_SERVICE_PORT: "3306"
+      MYSQL_SERVICE_DB_NAME: ${NACOS_MYSQL_DB:-nacos_config}
+      MYSQL_SERVICE_USER: root
+      MYSQL_SERVICE_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_SERVICE_DB_PARAM: "characterEncoding=utf8&connectTimeout=1000&socketTimeout=3000&autoReconnect=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai"
+    depends_on:
+      rag-mysql:
+        condition: service_healthy
+    # 卷挂载保持与主文件一致，避免 compose 合并时丢失挂载；MySQL 模式下该目录不再承载配置
+    volumes:
+      - rag-nacos-data:/home/nacos/data

@@ -19,8 +19,9 @@ spring:
     import: optional:nacos:rag-gateway.yaml
   cloud:
     nacos:
-      # 容器Nacos / 本地Nacos 双模式：默认走宿主映射 localhost:18848（等效 127.0.0.1:18848）；
-      # 服务自身容器化后用 NACOS_SERVER_ADDR=rag-nacos:18848 覆盖（走 rag-agent-net 内网，不依赖宿主端口）。
+      # P6 双模式（nacos.docker-mode）：最终地址由 NacosModeEnvironmentPostProcessor 注入并置于属性源首位；
+      #   默认 docker 模式 -> 127.0.0.1:18848（容器 rag-nacos 宿主映射）；false -> 外部独立 Nacos 127.0.0.1:8848。
+      # 这里的占位值仅作为兜底（后置处理器未生效时使用），NACOS_SERVER_ADDR 仍可强制覆盖。
       # 兜底：Nacos 不可达时 optional:nacos: import 降级本地 application.yml 启动（见上方 config.import）。
       server-addr: ${NACOS_SERVER_ADDR:localhost:18848}
       discovery:
@@ -295,7 +296,8 @@ logging:
     level: "%5p [%X{traceId:-}]"
 
 # P5-B Sentinel：入口限流 + Feign 熔断降级；规则 dataId 存 Nacos（SENTINEL_GROUP）。
-# 数据源地址与 bootstrap Nacos 同源，可用 NACOS_SERVER_ADDR 覆盖为 rag-nacos:18848。
+# 数据源地址与 bootstrap Nacos 同源（受 nacos.docker-mode 影响：docker->18848 / 外部->8848），
+# 也可用 NACOS_SERVER_ADDR 强制覆盖（容器内跑服务可设 rag-nacos:8848）。
 sentinel:
   enabled: true
   nacos:
@@ -309,4 +311,20 @@ sse:
   max-connections: 64
   agent-base-url: http://localhost:18181
   internal-token: rag-internal-2026
+
+# ---------------------------------------------------------------------------
+# P6：Nacos 双模式开关（docker 容器 Nacos / 外部独立 Nacos）
+# 实现：com.rag.common.config.NacosModeEnvironmentPostProcessor（在 config-data 导入前解析）
+# 切换（环境变量优先，也可用 JVM 参数 -Dnacos.docker-mode=false）：
+#   $env:NACOS_DOCKER_MODE='true'   # 项目容器 rag-nacos（默认），宿主映射 127.0.0.1:18848
+#   $env:NACOS_DOCKER_MODE='false'  # 外部独立 Nacos，默认 127.0.0.1:8848
+# 地址覆盖：NACOS_DOCKER_ADDR（容器内跑服务可设 rag-nacos:8848）、NACOS_EXTERNAL_ADDR；
+#   NACOS_SERVER_ADDR 仍可强制指定（兼容旧用法）。下列字段为声明与 actuator/env 回显。
+# ---------------------------------------------------------------------------
+nacos:
+  docker-mode: ${NACOS_DOCKER_MODE:true}
+  docker:
+    addr: ${NACOS_DOCKER_ADDR:127.0.0.1:18848}
+  external:
+    addr: ${NACOS_EXTERNAL_ADDR:127.0.0.1:8848}
 

@@ -4,6 +4,7 @@
 > 状态：**main 锁定单机基线；feature 分支分布式演进 P1 模块拆分 → P2 Nacos+split-package+ADR-01 → P3 分布式锁 → P4-1 OpenFeign 跨服务调用 → P4-2 Seata 分布式事务全部闭环并推送 Gitee**。
 > 2026-10-20 追加：**Docker 隔离拆分完成**（业务端口迁移 18180/18181/18182，6 基础设施容器全入 rag-agent-net，零匿名卷，160 测试全绿 + e2e 10/10），详见文末章节与 docs/docker-isolation.md。
 > 2026-10-20 再追加：**Nacos 容器化完成**（rag-nacos v3.0.2 + 命名卷 rag-nacos-data，接入 rag-agent-net，替代本地 D:\Nacos 兜底；控制台/配置/规则/注册全链路实测），详见 docs/docker-isolation.md §12 与文末章节。
+> 2026-10-21 追加：**P6 Nacos 容器端口规范化 + 双模式开关完成**（容器内 8848/8080 官方默认，宿主仍 18848/18849；`nacos.docker-mode` 或 `NACOS_DOCKER_MODE` 一键切换容器/外部，168 测试全绿，docker 模式 E2E 10/10），详见 docs/nacos-container-guide.md。
 
 ---
 
@@ -48,7 +49,7 @@
 ## 恢复接续步骤（下次会话照做）
 
 1. 读本文件恢复上下文（头部为最新总览，正文含 P1→P4-2 各阶段详细记录）。
-2. 现场核对（**2026-10-20 Nacos 容器化后新基线；更早基线：隔离期 6 容器 + 本地 Nacos；2026-10-17 为 18080/18081/18082 + 5 容器**）：`git -C D:\C_Userfiles\desktop\DSH\agent status -sb` 应干净；分支 feature/distributed-agent；三服务端口 **18180(gateway)/18181(agent)/18182(rag)**（宿主 jar 进程）；**7 容器** healthy（mysql/redis/minio/milvus/rabbitmq/seata/**nacos**，全部入 rag-agent-net，零匿名卷，8 个命名卷）；Nacos = 容器 **rag-nacos**（18848 主 / 18849 控制台 / 19848 gRPC，IP 172.20.0.6，admin nacos/nacos）；未起 Nacos 时用 gateway local 单进程模式仍可跑 e2e。详见 docs/docker-isolation.md §12。
+2. 现场核对（**2026-10-20 Nacos 容器化后新基线；更早基线：隔离期 6 容器 + 本地 Nacos；2026-10-17 为 18080/18081/18082 + 5 容器**）：`git -C D:\C_Userfiles\desktop\DSH\agent status -sb` 应干净；分支 feature/distributed-agent；三服务端口 **18180(gateway)/18181(agent)/18182(rag)**（宿主 jar 进程）；**7 容器** healthy（mysql/redis/minio/milvus/rabbitmq/seata/**nacos**，全部入 rag-agent-net，零匿名卷，8 个命名卷）；Nacos = 容器 **rag-nacos**（宿主 18848 主 / 18849 控制台 / 19848 gRPC，容器内 8848/8080/9848，IP 动态分配（当前 172.20.0.2），admin nacos/nacos；`nacos.docker-mode` 开关默认 true）；未起 Nacos 时用 gateway local 单进程模式仍可跑 e2e。详见 docs/docker-isolation.md §12。
 3. 执行 Agent `o_000EMjKVCtT` 可唤醒复用（idle-resumable，P1–P4-2 均已闭环；如任务规模需要直接 send_message 唤醒，或 peek_task_progress 查进度）。
 4. 待命口令：P5 收尾项（Seata db 存储+集群 + mTLS、Sentinel 容器化）；Nacos 容器化已于 2026-10-20 闭环；main 分支新任务仅限 bug 修复/文档微调。
 5. 用户新指令正常处理；遇需用户决策的分叉先报告。
@@ -187,3 +188,13 @@
 - 文档：docs/docker-isolation.md 新增 §12（Nacos 编排/变量/dataId/双地址/验证记录/运维命令/回滚/遗留风险），§3.1、§3.3、§6.1–6.3、§10、§11 同步为 7 容器 / 8 命名卷。
 - 回滚：git revert 本提交 + 恢复 docker-compose.yml 备份 → docker compose up -d；本地 D:\Nacos 兜底路径保留，`NACOS_SERVER_ADDR` 不设则回落到 localhost:18848。
 - 提交：`Nacos容器化部署，接入rag-agent-net，新增rag-nacos-data持久卷，替代本地Nacos兜底`（仅推送 feature/distributed-agent，main 未动）。
+
+## P6 Nacos 容器端口规范化 + 双模式（2026-10-21，feature/distributed-agent）
+
+- 目标：容器内端口回归官方默认 8848(主)/8080(控制台)/9848(9849 gRPC)/7848(raft)，宿主侧端口保持 18848/18849/19848/19849/17848 不变；新增 `nacos.docker-mode` 双模式开关，同一份 jar 可指向项目容器 Nacos 或任意外部 Nacos；持久化仍 Derby 优先，可选 MySQL。
+- 新增代码：`backend/common-core/src/main/java/com/rag/common/config/NacosModeEnvironmentPostProcessor.java`（EnvironmentPostProcessor + Ordered，order=HIGHEST_PRECEDENCE+5；在属性源首位插入 nacosModeProperties：`spring.cloud.nacos.server-addr`、`sentinel.nacos.server-addr`、`nacos.active.addr`；默认 docker=127.0.0.1:18848、external=127.0.0.1:8848；支持 `nacos.docker-mode` 与 `NACOS_DOCKER_MODE`/`NACOS_DOCKER_ADDR`/`NACOS_EXTERNAL_ADDR`；启动打印 `[NacosMode] docker-mode=... server-addr=...`），`META-INF/spring.factories` 注册，`NacosModeEnvironmentPostProcessorTest` 8 用例。
+- 编排：docker-compose.yml 的 rag-nacos 改 `NACOS_APPLICATION_PORT=8848`/`NACOS_CONSOLE_PORT=8080`，ports 18848:8848、18849:8080、19848:9848、19849:9849、17848:7848；healthcheck 改 `curl -fsS http://127.0.0.1:8080/`。新增可选 `docker-compose.nacos-mysql.yml`（SPRING_DATASOURCE_PLATFORM=mysql + MYSQL_SERVICE_*，depends_on rag-mysql healthy）。
+- 脚本：`scripts/nacos-mode.ps1`（-Mode docker|external|status，-Addr 覆盖；输出可直接点号加载的环境变量）。
+- 实测：容器 healthy，映射符合预期，`/v3/console/server/state` 报 server_port=8848；`--force-recreate` 后 `/home/nacos/data` 729.8M 保留、5 条配置仍在、admin 登录成功；docker 模式 gateway 注册 rag-gateway 且 E2E 10/10；external 模式指向 8848 临时实例同样注册成功（已删）。
+- 文档：新增 docs/nacos-container-guide.md（10 节，含端点表、v3 admin 初始化、双模式用法、备份恢复、排障表、回滚）；docs/docker-isolation.md §12 同步 P6 复核 9–14 条与新运维命令。
+- 教训：① Nacos 客户端用「主端口+1000」推导 gRPC，外部 Nacos 只映射 8848 会报 `port 9848 is available`；② Nacos 3.x 移除 v1 接口（410/404），改用 `/v3/admin/*` + accessToken；③ Ollama 不自启，E2E 前必须 `ollama serve`；④ pwsh 的 Start-Process 起的子进程随工具调用结束被杀，需 run_in_background。
