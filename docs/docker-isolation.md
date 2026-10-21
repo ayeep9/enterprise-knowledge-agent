@@ -344,7 +344,9 @@ P6 复核（2026-10-21，容器内部端口 8848 + 双模式）：
 11. 双模式（门禁④）：同一 gateway jar 分别启动——
     - `docker-mode=true`：日志 `[NacosMode] docker-mode=true (项目容器 rag-nacos) server-addr=127.0.0.1:18848`，项目 Nacos 服务列表出现 `rag-gateway`（healthyInstanceCount=1），`/api/health` 返回 200；
     - `docker-mode=false`：临时外部 Nacos（8848）上日志 `[NacosMode] docker-mode=false server-addr=127.0.0.1:8848`，外部 Nacos 服务列表出现 `rag-gateway`，项目 Nacos 未新增；验证后临时容器已删除。
-12. Sentinel / 配置（门禁⑤）：docker 模式启动日志 `[Nacos Config] Load config[dataId=rag-gateway.yaml] success`、两条 `SENTINEL_GROUP` 规则 `add-listener ok`、`[Sentinel] Nacos 规则数据源就绪 server=127.0.0.1:18848`。
+12. 三服务同注册（门禁②）：gateway(18180) + agent(18181) + rag(18182) 三进程同时以 `NACOS_DOCKER_MODE=true` 启动（`-Xmx256~288m` 紧凑参数），Nacos 服务列表同时出现 `rag-gateway`(192.168.59.1:18180) / `rag-rag` / `rag-agent`，各 healthyInstanceCount=1；三者日志均 `[Config-fixed-public-127.0.0.1_18848] [subscribe] ... [add-listener] ok`，即各自从项目容器 Nacos 读取配置成功。
+12.1 Sentinel 动态规则（门禁③）：v3 admin 发布 rag-gateway-flow-rules.json，count 2→100 后 8s 内 6 次 `/api/auth/login` 全部 code=1007（通过限流）；改回 count=2 后恢复为 1007,4299,4299,4299,4299,4299（限流时 HTTP 200，须看响应体 code=4299）；配置内容已复原。
+12.2 Sentinel / 配置（门禁⑤）：docker 模式启动日志 `[Nacos Config] Load config[dataId=rag-gateway.yaml] success`、两条 `SENTINEL_GROUP` 规则 `add-listener ok`、`[Sentinel] Nacos 规则数据源就绪 server=127.0.0.1:18848`。
 13. 单测（门禁⑥）：`mvn -B test` → 168 全绿（基线 160 + 新增 NacosModeEnvironmentPostProcessorTest 8），零回归。
 14. E2E（门禁⑦）：**10/10 PASS**。启动宿主 Ollama（`ollama serve`，OLLAMA_MODELS=D:\Ollama\models，bge-m3 1024 维）后，以 **docker 模式**启动 gateway（`-Xmx320m -Xss256k -XX:MaxMetaspaceSize=192m -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:TieredStopAtLevel=1`，日志 `[NacosMode] docker-mode=true ... 127.0.0.1:18848`，21.7s 启动），`/api/health` 五项全 UP（mysql/redis/milvus/minio/ollama），`scripts/e2e-demo.ps1` 结果 PASS=10 FAIL=0（会话 104、上传 docId=130 chunk 2、问答命中请假流程、天气、一次性文档 131、高危删除审批 62 → APPROVED/SUCCEEDED、/docs 无 + /recycle 有），EXITCODE=0。
     > 首次执行时宿主 Ollama 未运行（11434 拒绝连接），E2E 为 PASS=3 FAIL=6、失败项全部是「Embedding 服务不可用」——属宿主模型服务前置缺失，非改造回归；Ollama 恢复后同一 jar 立即 10/10。
