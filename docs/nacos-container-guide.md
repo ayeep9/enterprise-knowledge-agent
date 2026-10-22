@@ -293,3 +293,79 @@ docker volume rm rag-nacos-data
 
 回滚后仍可用「本地 `D:\Nacos`」兜底：本地 Nacos 监听 18848/18849 与容器模式地址一致，
 因此 `nacos.docker-mode=true`（默认）在容器停止、本地 Nacos 启动时同样可用，业务侧无需改配置。
+
+## 11. Milvus 向量库配置下发（P7，2026-10-22）
+
+> 目的：向量库连接参数不写死在 jar 里，由 Nacos 下发；改地址/库名/分片数无需重启服务。容器侧编排与双模式细节见 [docs/docker-isolation.md](docker-isolation.md) §13。
+
+### 11.1 配置项
+
+| 配置键 | 含义 | 默认 | 生效时机 |
+|--------|------|------|----------|
+| `rag.milvus.uri` | Milvus 地址（含协议） | 由 `milvus.docker-mode` 推导：true → `http://127.0.0.1:19531`；false → `http://127.0.0.1:19530` | 热生效（`@RefreshScope` 重建客户端） |
+| `rag.milvus.collection` | 集合名 | `rag_chunks` | 热生效（下次取用） |
+| `rag.milvus.database` | 数据库名 | `default` | 新建集合生效 |
+| `rag.milvus.shards-num` | 分片数 | `1` | 新建集合生效 |
+| `rag.milvus.connect-timeout-ms` | 连接超时 | `5000` | 重建客户端生效 |
+| `milvus.docker-mode` / `MILVUS_DOCKER_MODE` | 双模式开关 | `true` | 启动时（也可用 `MILVUS_URI` 强制覆盖地址） |
+
+### 11.2 Nacos dataId 与内容
+
+两个 dataId 分别服务不同进程，**内容需同步维护**：
+
+| dataId | 使用方 |
+|--------|--------|
+| `rag-gateway.yaml` | gateway 单进程（本地直跑 demo / 开发），RAG Bean 与 Milvus 客户端都在该进程 |
+| `rag-rag.yaml` | 分布式部署下的 rag-service 独立进程 |
+
+```yaml
+rag:
+  meta:
+    config-source: rag-nacos-container
+    published-at: "2026-10-22"
+  milvus:
+    uri: http://127.0.0.1:19531
+    collection: rag_chunks
+    database: default
+    shards-num: 1
+```
+
+> 容器内进程若要写容器名地址，用 `http://rag-milvus:19530`（application-docker.yml 已是该值）。
+
+### 11.3 发布与生效验证
+
+```powershell
+# 方式一：脚本发布（自动合并到已有 rag: 层级，缺段则补齐）
+.\scripts\milvus-mode.ps1 -Mode publish -Uri http://127.0.0.1:19531 -DataId rag-gateway.yaml
+
+# 方式二：Nacos v1 配置接口（3.0.2 实测仍可用；v1 的 config list 接口已 410）
+#   POST http://127.0.0.1:18848/nacos/v1/cs/configs
+#   dataId=rag-gateway.yaml&group=DEFAULT_GROUP&type=yaml&content=<YAML>
+```
+
+生效判据（服务日志）：
+
+```
+[Nacos Config] Receive Nacos config change: dataId=rag-gateway.yaml, group=DEFAULT_GROUP
+Refresh keys changed: [rag.milvus.shards-num, milvus.active.uri, rag.milvus.database, rag.milvus.uri]
+[MilvusConfig] (re)build MilvusClientV2, uri=http://localhost:19531, database=default, collection=rag_chunks, shardsNum=1
+```
+
+- 注意：`@RefreshScope` 为**懒重建**，刷新后需一次真实调用（`/api/health`、检索问答）才会打印 `(re)build`；只看"发布后立刻无日志"会误判。
+- 注意：单进程 gateway 只订阅 `rag-gateway.yaml`（`spring.config.import`），验证热刷新时不要发到 `rag-rag.yaml`。
+
+### 11.4 地址优先级（与 Nacos 的关系）
+
+```
+MILVUS_URI（环境变量/系统属性，强制覆盖，addFirst）
+  > Nacos 下发的 rag.milvus.uri
+  > application.yml / application-docker.yml
+  > milvus.docker-mode 推导的兜底值（addLast，仅当上述全为空）
+```
+
+因此：**Nacos 能覆盖模式默认值**（这是门禁③的前提）；若要临时强制指向某个实例，用 `MILVUS_URI` 而不是改 Nacos。
+
+### 11.5 回滚
+
+1. Nacos 侧删除 `rag.milvus` 段（或改回原地址）→ 服务自动回到模式默认地址，无需重启。
+2. 需要彻底回退到 P7 前行为：`git revert <P7 提交>` + `docker compose up -d --force-recreate rag-milvus`（卷保留，向量不丢）。

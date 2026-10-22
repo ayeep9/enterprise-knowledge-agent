@@ -408,3 +408,211 @@ P6 复核（2026-10-21，容器内部端口 8848 + 双模式）：
 - 容器堆固定 512m：受宿主 Docker VM 7.62GiB 限制，与 IDE 同时运行时会挤压（实测三服务 + 7 容器同时跑需 ~3.5GB 空闲）。宿主 jar 三服务在 FreeGB < 2.5 时易触发线程创建失败（_beginthreadex EACCES）静默退出，请用 12.6「内存紧张时的启动参数」启动，或先停非必需容器（如 rag-seata）腾内存。
 - 注册实例依赖服务存活：服务停止后实例在 ~15s 心跳超时后摘除，属 Nacos 临时实例语义，不是持久化缺陷。
 - Sentinel 仍为本地 jar（非容器），其规则数据源指向同一 rag-nacos；容器化另立任务。
+
+## 13. Milvus 容器标准化 + 向量库双模式（P7，2026-10-22）
+
+> 分支：feature/distributed-agent（main 未动，仍 b65c475）
+> 目标：rag-milvus 编排标准化（命名卷、健康检查、重启策略、资源限额）+ `milvus.docker-mode` 双模式（项目容器 / 原本地实例）+ Nacos 动态下发向量库连接参数；RAG 检索/分块/召回/重排业务代码零改动。
+
+### 13.1 目标与结论
+
+| # | 目标 | 实现 | 实测结论 |
+|---|------|------|----------|
+| 1 | 持久化脱离宿主裸目录 | 命名卷 `rag-milvus-data` → `/var/lib/milvus`（数据 + 嵌入式 etcd 同卷） | 删容器重建后 rowCount=117 / count(*)=112 前后一致，卷 300.4M ✅ |
+| 2 | 零匿名卷 | 仅命名卷挂载 | 项目容器匿名卷 0（见 13.5 ⑥） ✅ |
+| 3 | 健康检查 / 重启 / 限额 | `curl -f http://localhost:9091/healthz`（30s，start_period 120s）、`restart: unless-stopped`、limits 2GiB / 4 CPU、reservations 512MiB | `docker inspect` → healthy、mem=2147483648、nanoCpus=4000000000 ✅ |
+| 4 | 双模式开关 | `milvus.docker-mode=true/false`（+ `MILVUS_DOCKER_MODE`） | true/false 两模式均启动、连通、E2E 10/10 ✅ |
+| 5 | Nacos 动态下发 | rag.milvus.uri/database/shards-num 下发即生效，`@RefreshScope` 重建 MilvusClientV2 | 发布→58s 内重建为新地址，回滚配置即复原，全程不重启 ✅ |
+| 6 | 存量向量兼容 | 两种模式共用同一集合 `rag_chunks`，不做迁移/重灌 | 切模式检索结果一致，无重新向量化 ✅ |
+| 7 | 业务代码零改动 | 仅配置适配层（后置处理器 + @RefreshScope + 2 行 collection 参数） | 检索/分块/召回/重排类未改 ✅ |
+| 8 | 运维脚本 | `scripts/milvus-mode.ps1`（docker/local/publish/status） | status/publish 实测可用 ✅ |
+
+### 13.2 rag-milvus 编排（改造后）
+
+```yaml
+  rag-milvus:
+    image: milvusdb/milvus:v2.5.4
+    container_name: rag-milvus
+    restart: unless-stopped
+    pull_policy: missing
+    command: ["milvus", "run", "standalone"]
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      ETCD_USE_EMBED: "true"          # v2.5.4 镜像正确变量名（非 ETCD_USE_EMBEDDED）
+      ETCD_DATA_DIR: /var/lib/milvus/etcd
+      ETCD_CONFIG_PATH: /milvus/configs/advanced/etcd.yaml
+      MINIO_ADDRESS: rag-minio:9000
+      MINIO_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+      MINIO_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+      MINIO_USE_SSL: "false"
+      MINIO_REGION: us-east-1
+    ports:
+      - "19531:19530"   # gRPC（宿主 19530 被姊妹项目 kb-milvus 占用）
+      - "19092:9091"    # metrics/healthz（宿主 9091 同上）
+    volumes:
+      - rag-milvus-data:/var/lib/milvus
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 30s
+      timeout: 20s
+      retries: 5
+      start_period: 120s
+    deploy:
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 2g
+        reservations:
+          memory: 512m
+    depends_on:
+      rag-minio:
+        condition: service_healthy
+    networks:
+      - rag-agent-net
+```
+
+要点：
+- 元数据不依赖独立 etcd 容器（`ETCD_USE_EMBED=true`），etcd 数据随 `/var/lib/milvus` 同卷持久化，重建容器元数据不丢。
+- 对象存储用项目内 `rag-minio`，与姊妹项目 kb-milvus（本地存储）互不干扰。
+- 限额对 compose v2 生效口径为 `deploy.resources`；实测 `docker inspect` 已落到 HostConfig（Memory/NanoCpus），非仅编排声明。
+- 端口保持 19531/19092 不变（P6 基线），不新增宿主端口占用。
+
+### 13.3 双模式开关 `milvus.docker-mode`
+
+| 模式 | 开关值 | 默认地址 | 适用场景 |
+|------|--------|----------|----------|
+| docker | `true`（默认） | 宿主进程 `http://127.0.0.1:19531`；容器内进程 `http://rag-milvus:19530`（application-docker.yml 显式值） | 项目内 rag-milvus 容器，日常开发/联调 |
+| local | `false` | `http://127.0.0.1:19530`（原本地 Milvus 实例），可用 `MILVUS_EXTERNAL_URI` 覆盖 | 复用 D 盘本地 Milvus 部署，或指向任意外部实例 |
+
+实现：`backend/common-core/src/main/java/com/rag/common/config/MilvusModeEnvironmentPostProcessor.java`
+- `EnvironmentPostProcessor` + `Ordered`，`order = HIGHEST_PRECEDENCE + 20`（**晚于** `ConfigDataEnvironmentPostProcessor`=+10），因此在 config-data（Nacos / application.yml）解析之后才执行，兜底值以 `addLast`（最低优先级）注入。
+- 环境变量：`MILVUS_DOCKER_MODE`、`MILVUS_DOCKER_URI`、`MILVUS_EXTERNAL_URI`、`MILVUS_URI`；系统属性同名。
+- 启动打印（UTF-8 控制台）：
+  - `[MilvusMode] docker-mode=true (项目容器 rag-milvus, 宿主映射 19531) uri=http://127.0.0.1:19531`
+  - `[MilvusMode] docker-mode=false (原本地 Milvus 实例) uri=http://127.0.0.1:19530`
+
+**地址解析优先级（已单测锁定）**：
+
+```
+MILVUS_URI（强制覆盖，addFirst）
+  > Nacos rag-rag.yaml / rag-gateway.yaml 的 rag.milvus.uri
+  > application.yml / application-docker.yml 的 rag.milvus.uri
+  > milvus.docker-mode 推导的默认值（addLast 兜底）
+```
+
+> 设计取舍：P6 Nacos 后置处理器用 `addFirst` 是为了"环境变量优先"，但若 Milvus 也 `addFirst`，模式默认值会永远压住 Nacos 下发的 `rag.milvus.uri`，门禁③（动态下发）不可能通过。因此 P7 改为 `addLast` 兜底 + `MILVUS_URI` 单独 `addFirst` 强制覆盖；同时三个 `application.yml` 里原有的静态 `rag.milvus.uri: http://localhost:19531` 已删除（否则本地文件定义同样压住 Nacos），改由注释说明取值链。
+
+### 13.4 Nacos 动态下发与热刷新
+
+Nacos 侧配置样例（dataId `rag-rag.yaml` 给分布式 rag-service；`rag-gateway.yaml` 给单进程 gateway + RAG Bean）：
+
+```yaml
+rag:
+  milvus:
+    uri: http://127.0.0.1:19531
+    collection: rag_chunks
+    database: default
+    shards-num: 1
+```
+
+- `database` / `shards-num` 追加进 `MilvusProperties`，仅在**新建 collection** 时生效（`MilvusCollectionManager.ensureCollection` 的 `CreateCollectionReq` 加 `.databaseName(...)` + `.numShards(...)`），既有集合不受影响。
+- 热刷新机制：`MilvusConfig#milvusClient` 加 `@RefreshScope` + `@Bean(destroyMethod="close")`；Nacos 变更 → `NacosContextRefresher` 触发 RefreshEvent → `MilvusProperties` 重绑定 → 旧客户端关闭、下次调用重建。
+- 日志锚点（实测 2026-10-22）：
+
+```
+13:04:43.795 [Nacos Config] Receive Nacos config change: dataId=rag-gateway.yaml, group=DEFAULT_GROUP
+13:04:47.649 Refresh keys changed: [rag.milvus.shards-num, milvus.active.uri, rag.milvus.database, rag.milvus.uri]
+13:06:41.193 [MilvusConfig] (re)build MilvusClientV2, uri=http://localhost:19531, database=default, collection=rag_chunks, shardsNum=1
+13:07:43.556 [MilvusConfig] (re)build MilvusClientV2, uri=http://127.0.0.1:19531, ...   # 复原配置后自动切回
+```
+
+- 注意：`@RefreshScope` 是懒重建——刷新后需一次真实调用（如 `/api/health` 或检索）才会看到 `(re)build` 日志，不要以"刷新后立刻无日志"判定失败。
+- 注意：gateway 单进程只 `spring.config.import` 了 `rag-gateway.yaml`，所以单进程热刷新实验用 `rag-gateway.yaml`；分布式部署时 rag-service 读 `rag-rag.yaml`，两份 dataId 需同步维护。
+
+### 13.5 门禁实测记录（①–⑧）
+
+**① rag-milvus healthy + 命名卷生效 + 匿名卷 0**
+```
+docker inspect rag-milvus → status=running health=healthy
+  restart=unless-stopped mem=2147483648 nanoCpus=4000000000
+  mounts=rag-milvus-data:/var/lib/milvus
+docker volume ls -f dangling=true → 6 个，全部非本项目
+  kb-milvus-stack-data / kb-minio-data / kb-mysql-data / kb-redis-stack-data
+  proj3-test-milvus_proj3-test-milvus-data / rag-agent-prod_rag-nacos-data
+```
+> `rag-agent-prod_rag-nacos-data` 是历史 compose 项目名前缀遗留的命名卷（非匿名、当前未挂载），按"不删既有命名卷"红线保留，登记于 13.8。
+
+**② 两模式均启动并连通**
+- docker 模式（默认）：`[MilvusMode] docker-mode=true ... uri=http://127.0.0.1:19531`，`/api/health` → milvus=UP，E2E **10/10 PASS**（docId=132，approvalId=63）。
+- local 模式：`MILVUS_DOCKER_MODE=false` + `MILVUS_EXTERNAL_URI=http://127.0.0.1:19531`（本机无"原本地 Milvus"，用可达实例验证配置链路，避免误连姊妹项目 kb-milvus），`[MilvusMode] docker-mode=false (原本地 Milvus 实例) ...`，`/api/health` → milvus=UP，E2E **10/10 PASS**（docId=134，approvalId=64）。
+
+**③ Nacos 动态下发免重启**：见 13.4 日志锚点，发布 → 58s 内重建 → 检索问答正常（code=0，命中员工手册）→ 复原配置 → 自动 rebuild 回 127.0.0.1:19531。
+
+**④ RAG E2E 全链路 10/10**：docker 模式与 local 模式各跑一次，均 `PASS=10 FAIL=0`（上传→2 chunk→向量化→BM25→混合召回→rerank→问答命中）。
+
+**⑤ 单测零回归**：`mvn -B -q test`（backend 目录）→ **TESTS=182 FAIL=0 ERR=0**（基线 168 + 新增 14：MilvusModeEnvironmentPostProcessorTest 11 + MilvusConfigRefreshTest 3）。
+
+**⑥ 网络自检**
+```
+rag-milvus  → rag-agent-net
+rag-mysql / rag-redis / rag-minio / rag-rabbitmq / rag-seata / rag-nacos → rag-agent-net
+姊妹项目 rag-dev-* → rag-dev-net（无交集）
+```
+
+**⑦ 文档更新**：本节 + `docs/nacos-container-guide.md` §11 + `SESSION_STATE.md` 基线。
+
+**⑧ 运维脚本**：`scripts/milvus-mode.ps1`（`-Mode status|docker|local|publish`，内置 19531→19092 / 19530→9091 健康端口映射，因 Milvus gRPC 端口无 /healthz）。
+
+**数据完整性（重建前后对照）**
+| 指标 | 重建前 | 重建后 |
+|------|--------|--------|
+| `/v2/vectordb/collections/get_stats` rowCount | 117 | 117 |
+| `entities/query` count(*) | 112 | 112 |
+| collection | rag_chunks（dim 1024、COSINE、LoadStateLoaded、shardsNum 1） | 同左 |
+| 卷占用 `rag-milvus-data` | 300.4M | 300.4M |
+
+### 13.6 运维命令
+
+```powershell
+# 只读状态（容器/健康/限额/挂载/网络 + 两端点健康 + Nacos 中 milvus 行）
+.\scripts\milvus-mode.ps1
+.\scripts\milvus-mode.ps1 -Mode status
+
+# 切到项目容器模式（输出可直接点号加载的环境变量）
+.\scripts\milvus-mode.ps1 -Mode docker
+
+# 切到原本地实例模式（默认 127.0.0.1:19530，可用 -Uri 覆盖）
+.\scripts\milvus-mode.ps1 -Mode local -Uri http://127.0.0.1:19531
+
+# 向 Nacos 发布 rag.milvus.uri（dataId 默认 rag-rag.yaml，可 -DataId rag-gateway.yaml）
+.\scripts\milvus-mode.ps1 -Mode publish -Uri http://127.0.0.1:19531 -DataId rag-gateway.yaml
+
+# 编排侧
+docker compose up -d rag-milvus            # 应用编排变更（自动重建）
+docker logs --tail 50 rag-milvus
+docker stats --no-stream rag-milvus
+```
+
+### 13.7 回滚
+
+```powershell
+# 1) 代码/编排回滚
+git revert <本次P7提交hash>
+
+# 2) 重建容器（卷保留，向量不丢）
+docker compose up -d --force-recreate rag-milvus
+
+# 3) 配置回退：不设 milvus.docker-mode（或 -Mode local）即走原本地地址
+#    Nacos 侧若已下发 rag.milvus.uri，删除该键或改回原地址即可
+```
+
+回滚边界：compose 段仅新增 healthcheck/limits/注释（volumes/ports/network 与 P6 一致）；Java 侧仅 1 个后置处理器 + 1 个注解 + 2 行 collection 参数，revert 后回到 P6 行为；`rag-milvus-data` 卷不受影响。
+
+### 13.8 遗留与风险
+
+1. **本机无"原本地 Milvus"实例**：local 模式默认 19530 在本机会命中姊妹项目 kb-milvus。验证/使用 local 模式时务必用 `MILVUS_EXTERNAL_URI`（或 `-Uri`）指向真实可用的本地实例，避免跨项目读写污染。
+2. **`rag-agent-prod_rag-nacos-data` 遗留命名卷**：旧 compose 项目名前缀产生，未挂载、非匿名，按红线未删除；确认无用后可单独 `docker volume rm`（需先备份）。
+3. **BM25 索引为进程内内存结构**：新进程启动后 BM25 命中为 0，仅向量召回生效，需本进程内有文档入库后 BM25 才预热；这是既有设计（P7 未改），排查"召回声量低"时先看 `[HybridRetriever] ... BM250片`。
+4. **Milvus 限额为硬上限 2GiB**：大批量入库/大数据集时可能触发 OOM 重启；扩容需同步评估宿主 7.6GiB 与姊妹项目余量。
+5. **数据卷未做跨机备份**：当前仅同机命名卷；异地容灾需补 `volumes/ rag-milvus-data` 导出流程。

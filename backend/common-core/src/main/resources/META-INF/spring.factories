@@ -1,2 +1,3 @@
 org.springframework.boot.env.EnvironmentPostProcessor=\
-com.rag.common.config.NacosModeEnvironmentPostProcessor
+com.rag.common.config.NacosModeEnvironmentPostProcessor,\
+com.rag.common.config.MilvusModeEnvironmentPostProcessor

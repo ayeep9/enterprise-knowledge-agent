@@ -22,4 +22,17 @@ public class MilvusProperties {
 
     /** 建连超时（毫秒） */
     private long connectTimeoutMs = 5000L;
+
+    /**
+     * Milvus 逻辑库（database）名，默认 default。
+     * <p>P7 支持 Nacos 下发（rag.milvus.database），客户端重建后生效。</p>
+     */
+    private String database = "default";
+
+    /**
+     * 新建 collection 时的分片数（shard），默认 1。
+     * <p>P7 支持 Nacos 下发（rag.milvus.shards-num）。仅对**新建** collection 生效；
+     * 已存在的 rag_chunks 不受影响（改分片需重建 collection，不在本次范围）。</p>
+     */
+    private int shardsNum = 1;
 }

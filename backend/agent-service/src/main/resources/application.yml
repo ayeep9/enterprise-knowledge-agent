@@ -25,6 +25,8 @@ spring:
       config:
         file-extension: yaml
         group: DEFAULT_GROUP
+        # P7：运行时刷新（Nacos 下发即生效）
+        refresh-enabled: true
   # 与单体一致：排除 RabbitAutoConfiguration，默认 async 模式零 MQ Bean/零连接
   autoconfigure:
     exclude:
@@ -64,9 +66,13 @@ management:
         include: health
 
 rag:
+  # P7 双模式：最终 uri 由 MilvusModeEnvironmentPostProcessor 注入（容器 19531 / 本地 19530 / MILVUS_URI 覆盖）
   milvus:
-    uri: http://localhost:19531
+    # P7：uri 由 MILVUS_URI（强制）> Nacos 下发 > milvus.docker-mode 默认值（19531|19530）决定
     collection: rag_chunks
+    # P7：逻辑库名 / 分片数（仅新建 collection 生效），Nacos 可动态下发
+    database: ${MILVUS_DATABASE:default}
+    shards-num: ${MILVUS_SHARDS_NUM:1}
     connect-timeout-ms: 5000
   minio:
     endpoint: http://localhost:19000
@@ -174,4 +180,17 @@ nacos:
     addr: ${NACOS_DOCKER_ADDR:127.0.0.1:18848}
   external:
     addr: ${NACOS_EXTERNAL_ADDR:127.0.0.1:8848}
+
+# ---------------------------------------------------------------------------
+# P7：Milvus 双模式开关（项目容器 rag-milvus / 原本地 Milvus 实例）
+# 实现：com.rag.common.config.MilvusModeEnvironmentPostProcessor（写入 rag.milvus.uri，业务零改动）
+# 切换：MILVUS_DOCKER_MODE=true（默认，容器 19531；容器内进程用 MILVUS_DOCKER_URI=http://rag-milvus:19530）
+#       MILVUS_DOCKER_MODE=false（原本地实例 19530）；MILVUS_URI 可强制覆盖任意地址
+# ---------------------------------------------------------------------------
+milvus:
+  docker-mode: ${MILVUS_DOCKER_MODE:true}
+  docker:
+    uri: ${MILVUS_DOCKER_URI:http://127.0.0.1:19531}
+  external:
+    uri: ${MILVUS_EXTERNAL_URI:http://127.0.0.1:19530}
 

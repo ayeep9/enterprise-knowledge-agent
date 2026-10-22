@@ -110,9 +110,12 @@ public class MilvusCollectionManager {
                     .build();
 
             // 3) 创建 collection
+            // P7：分片数来自 rag.milvus.shards-num（Nacos 可下发，默认 1，仅影响新建 collection）
             CreateCollectionReq req = CreateCollectionReq.builder()
                     .collectionName(collection)
                     .collectionSchema(schema)
+                    .databaseName(milvusProps.getDatabase())
+                    .numShards(milvusProps.getShardsNum())
                     .indexParams(java.util.List.of(vectorIndex))
                     .build();
             client.createCollection(req);

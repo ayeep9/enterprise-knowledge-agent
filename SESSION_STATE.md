@@ -5,6 +5,7 @@
 > 2026-10-20 追加：**Docker 隔离拆分完成**（业务端口迁移 18180/18181/18182，6 基础设施容器全入 rag-agent-net，零匿名卷，160 测试全绿 + e2e 10/10），详见文末章节与 docs/docker-isolation.md。
 > 2026-10-20 再追加：**Nacos 容器化完成**（rag-nacos v3.0.2 + 命名卷 rag-nacos-data，接入 rag-agent-net，替代本地 D:\Nacos 兜底；控制台/配置/规则/注册全链路实测），详见 docs/docker-isolation.md §12 与文末章节。
 > 2026-10-21 追加：**P6 Nacos 容器端口规范化 + 双模式开关完成**（容器内 8848/8080 官方默认，宿主仍 18848/18849；`nacos.docker-mode` 或 `NACOS_DOCKER_MODE` 一键切换容器/外部，168 测试全绿，docker 模式 E2E 10/10），详见 docs/nacos-container-guide.md。
+> 2026-10-22 追加：**P7 Milvus 容器标准化 + 向量库双模式完成**（命名卷 rag-milvus-data、健康检查/重启策略/限额 2GiB·4CPU、`milvus.docker-mode` 双模式、Nacos 动态下发 rag.milvus.uri 热刷新、182 测试全绿、docker/local 两模式 E2E 各 10/10），详见 docs/docker-isolation.md §13 与 SESSION_STATE 文末章节。
 
 ---
 
@@ -50,6 +51,7 @@
 
 1. 读本文件恢复上下文（头部为最新总览，正文含 P1→P4-2 各阶段详细记录）。
 2. 现场核对（**2026-10-20 Nacos 容器化后新基线；更早基线：隔离期 6 容器 + 本地 Nacos；2026-10-17 为 18080/18081/18082 + 5 容器**）：`git -C D:\C_Userfiles\desktop\DSH\agent status -sb` 应干净；分支 feature/distributed-agent；三服务端口 **18180(gateway)/18181(agent)/18182(rag)**（宿主 jar 进程）；**7 容器** healthy（mysql/redis/minio/milvus/rabbitmq/seata/**nacos**，全部入 rag-agent-net，零匿名卷，8 个命名卷）；Nacos = 容器 **rag-nacos**（宿主 18848 主 / 18849 控制台 / 19848 gRPC，容器内 8848/8080/9848，IP 动态分配（当前 172.20.0.2），admin nacos/nacos；`nacos.docker-mode` 开关默认 true）；未起 Nacos 时用 gateway local 单进程模式仍可跑 e2e。详见 docs/docker-isolation.md §12。
+   - **P7 基线（2026-10-22）**：Milvus 持久化为命名卷 **rag-milvus-data**（非裸目录，删容器重建不丢向量），健康检查/重启策略/限额 2GiB·4CPU；`milvus.docker-mode`（默认 true=项目容器 127.0.0.1:19531，false=原本地 19530，可用 `MILVUS_EXTERNAL_URI` 覆盖）；地址优先级 MILVUS_URI > Nacos > yml > 模式默认；Nacos 改 `rag.milvus.uri` 热生效（`@RefreshScope` 重建客户端，日志 `[MilvusConfig] (re)build`）。详见 §13 与 docs/nacos-container-guide.md §11。
 3. 执行 Agent `o_000EMjKVCtT` 可唤醒复用（idle-resumable，P1–P4-2 均已闭环；如任务规模需要直接 send_message 唤醒，或 peek_task_progress 查进度）。
 4. 待命口令：P5 收尾项（Seata db 存储+集群 + mTLS、Sentinel 容器化）；Nacos 容器化已于 2026-10-20 闭环；main 分支新任务仅限 bug 修复/文档微调。
 5. 用户新指令正常处理；遇需用户决策的分叉先报告。
@@ -199,3 +201,24 @@
 - 实测：容器 healthy，映射符合预期，`/v3/console/server/state` 报 server_port=8848；`--force-recreate` 后 `/home/nacos/data` 729.8M 保留、5 条配置仍在、admin 登录成功；docker 模式 gateway 注册 rag-gateway 且 E2E 10/10；external 模式指向 8848 临时实例同样注册成功（已删）。
 - 文档：新增 docs/nacos-container-guide.md（10 节，含端点表、v3 admin 初始化、双模式用法、备份恢复、排障表、回滚）；docs/docker-isolation.md §12 同步 P6 复核 9–14 条与新运维命令。
 - 教训：① Nacos 客户端用「主端口+1000」推导 gRPC，外部 Nacos 只映射 8848 会报 `port 9848 is available`；② Nacos 3.x 移除 v1 接口（410/404），改用 `/v3/admin/*` + accessToken；③ Ollama 不自启，E2E 前必须 `ollama serve`；④ pwsh 的 Start-Process 起的子进程随工具调用结束被杀，需 run_in_background。
+
+## P7 Milvus 容器标准化 + 向量库双模式（2026-10-22，feature/distributed-agent）
+
+- 目标：rag-milvus 编排标准化（命名卷、健康检查、重启策略、资源限额）+ `milvus.docker-mode` 双模式（项目容器 / 原本地实例）+ Nacos 动态下发向量库参数；RAG 检索/分块/召回/重排业务代码零改动。
+- 编排（docker-compose.yml rag-milvus 段）：命名卷 `rag-milvus-data:/var/lib/milvus`；healthcheck `curl -f http://localhost:9091/healthz`（30s，start_period 120s）；`restart: unless-stopped`；`deploy.resources.limits` cpus 4.0 / memory 2g、reservations 512m；网络仅 `rag-agent-net`；端口仍 19531:19530、19092:9091。
+- 新增 `backend/common-core/src/main/java/com/rag/common/config/MilvusModeEnvironmentPostProcessor.java`（EnvironmentPostProcessor + Ordered，order=HIGHEST_PRECEDENCE+20，**晚于** ConfigDataEnvironmentPostProcessor(+10)，兜底值 `addLast`；`MILVUS_URI` 单独 `addFirst` 强制覆盖；支持 `milvus.docker-mode`/`MILVUS_DOCKER_MODE`/`MILVUS_DOCKER_URI`/`MILVUS_EXTERNAL_URI`；启动打印 `[MilvusMode] docker-mode=... uri=...`），spring.factories 增加第二行注册。
+- 配置适配：`MilvusConfig#milvusClient` 加 `@RefreshScope` + `@Bean(destroyMethod="close")`，日志 `[MilvusConfig] (re)build ... uri=`, `database=`, `shardsNum=`；`MilvusProperties` 新增 `database`(default) 与 `shardsNum`(1)；`MilvusCollectionManager` 仅在 CreateCollectionReq 加 `.databaseName(...)`+`.numShards(...)`（仅新建集合生效）。
+- 三个 application.yml：删除静态 `rag.milvus.uri`（否则压住 Nacos 下发），新增顶层 `milvus.docker-mode/docker.uri/external.uri` 与 `rag.milvus.database/shards-num`，并显式 `spring.cloud.nacos.config.refresh-enabled: true`。
+- 脚本：`scripts/milvus-mode.ps1`（`-Mode status|docker|local|publish`、`-Uri`、`-DataId`、`-NacosAddr`；内置 19531→19092 / 19530→9091 健康端口映射，因为 Milvus gRPC 端口无 /healthz；publish 用 Nacos v1 `POST /nacos/v1/cs/configs`，自动合并到已有 `rag:` 层级）。
+- 门禁实测（①–⑧ 全过）：
+  - ① `docker compose up -d rag-milvus` 重建后 status=running health=healthy，`mem=2147483648 nanoCpus=4000000000 restart=unless-stopped mounts=rag-milvus-data:/var/lib/milvus nets=rag-agent-net`；项目匿名卷 0（6 个 dangling 全为他人卷，含遗留 `rag-agent-prod_rag-nacos-data`，未删）。
+  - ② docker 模式：`[MilvusMode] docker-mode=true (项目容器 rag-milvus, 宿主映射 19531)`，health milvus=UP，E2E **10/10**（docId=132/approvalId=63）；local 模式：`MILVUS_DOCKER_MODE=false` + `MILVUS_EXTERNAL_URI=http://127.0.0.1:19531`，`[MilvusMode] docker-mode=false (原本地 Milvus 实例)`，health milvus=UP，E2E **10/10**（docId=134/approvalId=64）。
+  - ③ 热刷新：发布 `rag-gateway.yaml` 加 `rag.milvus.uri: http://localhost:19531` → 13:04:43 `Receive Nacos config change` → 13:04:47 `Refresh keys changed: [rag.milvus.shards-num, milvus.active.uri, rag.milvus.database, rag.milvus.uri]` → 13:06:41 `[MilvusConfig] (re)build ... uri=http://localhost:19531`，检索问答正常；复原配置后 13:07:43 自动 rebuild 回 `127.0.0.1:19531`，全程未重启。
+  - ④ 数据完整性：重建前后 rowCount 117→117、count(*) 112→112、collection rag_chunks（dim 1024/COSINE/Loaded/shards 1）、卷 300.4M→300.4M。
+  - ⑤ 单测：`mvn -B -q test`（backend 目录）→ **TESTS=182 FAIL=0 ERR=0**（168 基线 + 14 新增：MilvusModeEnvironmentPostProcessorTest 11、MilvusConfigRefreshTest 3）。
+  - ⑥ 网络：`rag-milvus → rag-agent-net`，与姊妹项目 `rag-dev-*`（rag-dev-net）无交集。
+  - ⑦ 文档：docs/docker-isolation.md §13、docs/nacos-container-guide.md §11、本文件。
+  - ⑧ 脚本 status/publish 实测可用。
+- 文档：docs/docker-isolation.md 新增 §13（目标结论表/编排/双模式/热刷新/门禁实测/运维命令/回滚/遗留风险）；docs/nacos-container-guide.md 新增 §11（配置项、双 dataId、发布与生效判据、地址优先级、回滚）。
+- 回滚：`git revert <P7 提交>` + `docker compose up -d --force-recreate rag-milvus`；不开启 `milvus.docker-mode` 即回落原本地地址；卷保留，向量不丢。
+- 教训：① Milvus SDK 方法名是 `ConnectConfig.dbName()` 与 `CreateCollectionReq.numShards()`（不是 databaseName/shardsNum），首个编译即报"找不到符号"；② `@RefreshScope` 懒重建，刷新后必须触发一次真实调用才会打印 `(re)build`，否则误判热刷新失败；③ 后置处理器若像 P6 一样 `addFirst`，模式默认值会压住 Nacos，动态下发永远不生效，必须 `addLast` 兜底；④ BM25 索引是进程内内存结构，新进程 BM25 命中为 0，排查召回先看 `[HybridRetriever] ... BM250片`；⑤ mvn 构建前必须停掉占用 jar 的 java 进程，否则 repackage 重命名 jar 失败。

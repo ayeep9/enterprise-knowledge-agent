@@ -157,6 +157,17 @@ services:
   # 端口映射（关键避坑！）：
   #   宿主机 19531 -> 容器 19530（宿主机 19530 已被既有 kb-milvus 占用）
   #   宿主机 19092 -> 容器 9091  （宿主机 9091  已被既有 kb-milvus 占用）
+  #
+  # ★ P7 容器标准化（2026-10-22）：
+  #   - 持久化：命名卷 rag-milvus-data -> /var/lib/milvus（数据+嵌入式 etcd 元数据同卷），
+  #     脱离宿主裸目录；零匿名卷。删容器重建不丢向量（门禁①⑤实测）。
+  #   - 网络：仅挂 rag-agent-net（172.20.0.0/16），与姊妹项目 rag-dev-net 物理隔离。
+  #   - 健康检查：HTTP /healthz（9091），30s 间隔；重启策略 restart: unless-stopped。
+  #   - 资源限额：deploy.resources.limits 2GiB / 4 CPU（宿主 7.6GiB / 24C；
+  #     Milvus 为本项目内存大户，限额防其挤占 MySQL/Redis 与姊妹项目）。
+  #   - 双模式（milvus.docker-mode）：true=本容器（宿主进程 127.0.0.1:19531、
+  #     容器内进程 rag-milvus:19530）；false=原本地 Milvus 实例。切换不迁移、不重灌向量，
+  #     数据始终在 rag-milvus-data 卷内。详见 docs/docker-isolation.md §13。
   # ---------------------------------------------------------------------------
   rag-milvus:
     image: milvusdb/milvus:v2.5.4
@@ -191,6 +202,14 @@ services:
       timeout: 20s
       retries: 5
       start_period: 120s
+    # P7：资源限额（docker compose v2 生效；limits 为硬上限，reservations 为软保障）
+    deploy:
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 2g
+        reservations:
+          memory: 512m
     depends_on:
       rag-minio:
         condition: service_healthy

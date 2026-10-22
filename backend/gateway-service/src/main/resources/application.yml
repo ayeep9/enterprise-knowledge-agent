@@ -31,6 +31,8 @@ spring:
       config:
         file-extension: yaml
         group: DEFAULT_GROUP
+        # P7：允许运行时刷新（rag.milvus.uri 等下发即生效，无需重启；默认 true，这里显式声明）
+        refresh-enabled: true
         # 允许在 Nacos 缺失 dataId 或不可达时继续（配合 optional:）
         import-check:
           enabled: false
@@ -98,9 +100,14 @@ spring:
 # ============================================================================
 rag:
   # ---------- Milvus 向量库（契约：宿主机 gRPC localhost:19531，无认证） ----------
+  # P7 双模式：最终 uri 由 MilvusModeEnvironmentPostProcessor 按 milvus.docker-mode 注入并置于属性源首位，
+  #   下方 uri 仅在处理器未生效时兜底；业务代码不感知模式差异。详见文件末尾 milvus.* 声明段。
   milvus:
-    uri: http://localhost:19531
+    # P7：uri 不再写死——由 MILVUS_URI（强制）> Nacos 下发 > milvus.docker-mode 默认值（19531|19530）决定
     collection: rag_chunks
+    # 逻辑库名与新建 collection 的分片数（P7：Nacos 可动态下发）
+    database: ${MILVUS_DATABASE:default}
+    shards-num: ${MILVUS_SHARDS_NUM:1}
     # 连接超时（毫秒）
     connect-timeout-ms: 5000
   # ---------- MinIO 对象存储（契约：localhost:19000，minioadmin/minioadmin，桶 rag-docs） ----------
@@ -327,4 +334,21 @@ nacos:
     addr: ${NACOS_DOCKER_ADDR:127.0.0.1:18848}
   external:
     addr: ${NACOS_EXTERNAL_ADDR:127.0.0.1:8848}
+
+# ---------------------------------------------------------------------------
+# P7：Milvus 双模式开关（项目容器 rag-milvus / 原本地 Milvus 实例）
+# 实现：com.rag.common.config.MilvusModeEnvironmentPostProcessor（在 config-data 导入前解析，
+#   把最终地址写入 rag.milvus.uri，业务代码零改动）
+# 切换（环境变量优先，也可用 JVM 参数 -Dmilvus.docker-mode=false）：
+#   $env:MILVUS_DOCKER_MODE='true'   # 项目容器（默认）：宿主进程 127.0.0.1:19531；容器内进程设 MILVUS_DOCKER_URI=http://rag-milvus:19530
+#   $env:MILVUS_DOCKER_MODE='false'  # 原本地 Milvus 实例：默认 127.0.0.1:19530
+# 地址覆盖：MILVUS_DOCKER_URI / MILVUS_EXTERNAL_URI；MILVUS_URI 可强制指定任意地址（最高优先级）。
+# 下列字段为声明与 actuator/env 回显；数据在命名卷 rag-milvus-data，切换模式不删数据。
+# ---------------------------------------------------------------------------
+milvus:
+  docker-mode: ${MILVUS_DOCKER_MODE:true}
+  docker:
+    uri: ${MILVUS_DOCKER_URI:http://127.0.0.1:19531}
+  external:
+    uri: ${MILVUS_EXTERNAL_URI:http://127.0.0.1:19530}
 
