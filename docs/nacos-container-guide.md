@@ -369,3 +369,77 @@ MILVUS_URI（环境变量/系统属性，强制覆盖，addFirst）
 
 1. Nacos 侧删除 `rag.milvus` 段（或改回原地址）→ 服务自动回到模式默认地址，无需重启。
 2. 需要彻底回退到 P7 前行为：`git revert <P7 提交>` + `docker compose up -d --force-recreate rag-milvus`（卷保留，向量不丢）。
+
+
+---
+
+## 12. 检索参数热刷新（P8，2026-10-26）
+
+> P8 让 RAG 检索链路的 15 个参数全部可由 Nacos 下发，**改参数不重启**；本节说明「发到哪个 dataId、怎么发、怎么确认生效、怎么撤销」。
+
+### 12.1 两个 dataId 的分工
+
+| dataId | 谁在用 | 影响范围 |
+|---|---|---|
+| `rag-gateway.yaml` | gateway 单进程（`scanBasePackages` 复用 rag-service 检索 Bean） | 本机 18180 单进程 / 前端联调 |
+| `rag-rag.yaml` | rag-service 独立进程（18082/P8 基线 18182） | 分布式部署的检索服务 |
+| `rag-agent.yaml` | agent-service 独立进程 | 子代理侧（读取同一批 `rag.retrieval.*` 默认值） |
+
+要点：**gateway 单进程只订阅 `rag-gateway.yaml`**（实测 `[Nacos Config] Listening config: dataId=rag-gateway.yaml`），因此 local 模式做热刷新实验必须发 `rag-gateway.yaml`；分布式三进程需分别下发。
+
+### 12.2 发布方式（两种，等价）
+
+```powershell
+# 方式一：运维脚本（推荐，带受管块与参数校验）
+.\scripts\rag-retrieval-mode.ps1 -Mode publish -Set 'rag.retrieval.vector.top-k=30'
+
+# 方式二：直接调 Nacos v1 OpenAPI（3.0.2 仍可用；v1 的 config list 已 410）
+# 下面 $yaml 为完整 yaml 文本（含 rag.retrieval.* 层级），需 --data-urlencode 编码
+curl.exe -s -X POST "http://127.0.0.1:18848/nacos/v1/cs/configs" --data-urlencode "dataId=rag-gateway.yaml" --data-urlencode "group=DEFAULT_GROUP" --data-urlencode "tenant=" --data-urlencode "type=yaml" --data-urlencode "content=$yaml"
+```
+
+脚本会在内容中插入受管块：
+
+```yaml
+# >>> P8 retrieval-mode.ps1 managed block (auto-replaced) >>>
+rag:
+  retrieval:
+    hybrid:
+      enabled: true
+# <<< P8 retrieval-mode.ps1 managed block <<<
+```
+
+`-Mode reset` 会整块移除受管块，把 dataId 恢复为原始内容（实测 443 字节 → 252 字节）。
+
+### 12.3 生效判据（怎么确认「真的热生效」）
+
+```
+[Nacos Config] Receive Nacos config change ...
+Refresh keys changed: [rag.retrieval.vector.top-k, ...]
+[RetrievalConfig] 配置热刷新生效（免重启）: hybrid=true, vectorTopK=30, ...
+[RetrievalConfig] 参数变更明细: vector.top-k 20->30;
+```
+
+注意：`RetrievalSettings` 是 `RefreshScope`，**下一次真实检索请求**才会打印生效日志（懒刷新），发完配置后需要发一次问答或 `/api/health` 触发；不能只发配置就断定失败。
+
+### 12.4 参数清单与默认值
+
+15 个键见 `docs/docker-isolation.md` §14.2。常用四类：
+
+- 召回量：`rag.retrieval.vector.top-k` / `rag.retrieval.bm25.top-k`（默认各 20）
+- 融合：`fusion.strategy`（`rrf`/`weighted`）、`alpha` / `beta`、`rrf-k`
+- 重排：`rerank.enabled`、`rerank.model`（`bge-m3`）、`rerank.top-n`（默认 5）、`rerank.max-candidates`
+- 韧性：`rerank.breaker-threshold` / `breaker-cooldown-seconds`（默认 3 / 30s）、`fallback.vector-only`
+
+### 12.5 Nacos 宕机兜底
+
+`refresh-enabled: true` 已写入三份 `application.yml` 的 `spring.cloud.nacos.config` 段；但 Nacos 不可达时，`RetrievalSettings` 使用 `RetrievalProperties` 重绑定值（= yml 默认），检索链路照常工作，只是无法热更新。回退到「纯向量」只需 `rag.retrieval.hybrid.enabled=false`，与 Milvus 双模式互不影响。
+
+### 12.6 回滚
+
+```powershell
+.\scripts\rag-retrieval-mode.ps1 -Mode reset    # 移除受管块，恢复 dataId 原始内容
+.\scripts\rag-retrieval-mode.ps1 -Mode status   # 复核 15 参数生效值与来源
+```
+
+如需彻底回退代码：`git revert <P8 hash>` 后重新打包重启，Nacos 中残留的 `rag.retrieval.*` 键在无绑定类时被忽略，不影响启动。

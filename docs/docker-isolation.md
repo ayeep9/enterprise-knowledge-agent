@@ -616,3 +616,169 @@ docker compose up -d --force-recreate rag-milvus
 3. **BM25 索引为进程内内存结构**：新进程启动后 BM25 命中为 0，仅向量召回生效，需本进程内有文档入库后 BM25 才预热；这是既有设计（P7 未改），排查"召回声量低"时先看 `[HybridRetriever] ... BM250片`。
 4. **Milvus 限额为硬上限 2GiB**：大批量入库/大数据集时可能触发 OOM 重启；扩容需同步评估宿主 7.6GiB 与姊妹项目余量。
 5. **数据卷未做跨机备份**：当前仅同机命名卷；异地容灾需补 `volumes/ rag-milvus-data` 导出流程。
+
+---
+
+## 14. RAG 混合检索 + 重排链路 + 全参数 Nacos 热刷新（P8，2026-10-26）
+
+> 本节记录 P8 交付：**编排零变更**（不新增/不重建容器），全部改动在 Java 侧检索编排 + Nacos 配置 + 运维脚本 + 文档；网络/卷/端口与 P7 完全一致。
+
+### 14.1 目标与范围
+
+| 项 | 内容 |
+|---|---|
+| 检索链路 | 向量（Milvus 19531/19530）+ BM25（进程内索引）双路召回 → RRF/加权融合 → 内容去重 → BGE-M3 语义重排 → 截取 topN |
+| 参数化 | 15 个 `rag.retrieval.*` 参数全部可由 Nacos 下发，**改参数不重启** |
+| 可回退 | `rag.retrieval.hybrid.enabled=false` 回到 P7 纯向量基线；`rerank.enabled=false` 关重排 |
+| 稳定性 | 三级降级 + 重排熔断：任何一路异常都不阻断问答 |
+| 未改动 | Milvus 检索/分块/入库业务语义、审批流、Schema、compose 段 |
+
+### 14.2 参数清单（15 项，默认值与行为）
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `rag.retrieval.hybrid.enabled` | `true` | false = 纯向量（P7 基线） |
+| `rag.retrieval.vector.top-k` | `20` | 向量召回条数 |
+| `rag.retrieval.bm25.top-k` | `20` | BM25 召回条数 |
+| `rag.retrieval.fusion.strategy` | `rrf` | `rrf` 或 `weighted` |
+| `rag.retrieval.fusion.alpha` | `0.5` | weighted 时向量权重 |
+| `rag.retrieval.fusion.beta` | `0.5` | weighted 时 BM25 权重 |
+| `rag.retrieval.rrf-k` | `60` | RRF 平滑常数 |
+| `rag.retrieval.rerank.enabled` | `true` | 关闭则融合排序直接截取 |
+| `rag.retrieval.rerank.model` | `bge-m3` | 重排实现名（缺失回落 `rag.retrieval.reranker`） |
+| `rag.retrieval.reranker` | `demo` | 旧字段兼容（词重叠兜底实现名） |
+| `rag.retrieval.rerank.top-n` | `5` | 最终返回片段数 |
+| `rag.retrieval.rerank.max-candidates` | `20` | 送重排的候选上限 |
+| `rag.retrieval.rerank.breaker-threshold` | `3` | 连续失败多少次打开熔断 |
+| `rag.retrieval.rerank.breaker-cooldown-seconds` | `30` | 熔断冷却秒数 |
+| `rag.retrieval.fallback.vector-only` | `true` | 融合/混合异常时是否回落纯向量（false 则返回空） |
+
+### 14.3 热刷新链路（为什么不重建 Bean）
+
+```
+Nacos（rag-gateway.yaml / rag-rag.yaml）
+   └─ Environment（NacosPropertySource，变更即时可见）
+        ├─ EnvironmentChangeEvent
+        └─ RefreshScopeRefreshedEvent
+                     ▼
+        RetrievalSettings（`RefreshScope，唯一被重建的 Bean）
+        volatile RetrievalParams 快照：整体替换，读端无锁
+                     ▼
+        HybridRetriever / 融合策略 / 重排器（不重建，每次请求取 current()）
+```
+
+- 只有 `RetrievalSettings` + `RetrievalConfigRefreshListener` 参与刷新；`MilvusClient`、BM25 索引、线程池都不重建。
+- 取值优先级：`Environment`（Nacos 即时值）> `RetrievalProperties`（重绑定兜底）> 代码默认值。
+
+### 14.4 日志锚点（取证用）
+
+```
+[RetrievalConfig] 初始化检索参数: hybrid=true, vectorTopK=20, bm25TopK=20, fusion=rrf(k=60,alpha=0.5,beta=0.5), rerank=true(bge-m3,topN=5,maxCand=20), breaker=3/30s, fallbackVectorOnly=true
+[RetrievalConfig] 配置热刷新生效（免重启）: ...
+[RetrievalConfig] 参数变更明细: rerank.model bge-m3->no-such-model;
+[RetrievalPipeline] query=请假的流程是什么？ hybrid=true 策略=rrf 向量20片 BM2512片 融合32片 耗时196ms top3=[...]
+[RetrievalPipeline] 融合内容去重 30 片（多副本同内容），剩余2片
+[RetrievalPipeline] 重排完成 rerank=bge-m3 候选2片 前后对比 top3: [...] -> [...] 耗时462ms
+[RetrievalPipeline] query=... 最终返回2片 总耗时462ms
+```
+
+### 14.5 三级降级 + 重排熔断（实现位置与实测）
+
+| 级别 | 触发 | 行为 | 代码 |
+|---|---|---|---|
+| L1 单路降级 | 向量通道异常 | 用 BM25 单路结果继续 | `HybridRetriever.recallVector` catch |
+| L1 单路降级 | BM25 通道异常 | 用向量单路结果继续 | `HybridRetriever.recallBm25` catch |
+| L2 融合降级 | 融合策略异常 | `fallback.vector-only=true` → 纯向量；否则按向量分排序 | `retrieve` catch |
+| L2 重排不可用 | `rerank.model` / `reranker` 无匹配实现 | 打 WARN 后返回融合排序（问答不受影响） | `pickRerankProcessor` 返回 null |
+| L3 重排熔断 | 重排抛异常连续达 `breaker-threshold` | 熔断 `cooldown` 秒，期间跳过重排零延迟；失败时先用 demo 词重叠兜底 | `Breaker` + `fallbackRerank` |
+
+实测（2026-10-26，gateway 单进程 18180，热发布后未重启）：
+
+```
+# 发布 rag.retrieval.rerank.model=no-such-model / rag.retrieval.reranker=no-such-reranker
+[RetrievalConfig] 配置热刷新生效（免重启）: ... rerank=true(no-such-model,...)
+[RetrievalPipeline] 未找到重排实现 model=no-such-model / reranker=no-such-reranker，降级为融合排序   <-- WARN
+# 同一请求仍正常作答：code=0，回复含「OA 提交申请 / 主管审批 / HR 备案」三步
+# reset 后自动回到 rerank=bge-m3，无需重启
+```
+
+熔断打开路径由单测覆盖：`HybridRetrieverDegradeTest.rerankFails_breakerOpensAfterThreshold_thenSkipsRerank`（连续失败 3 次 → 打开 30s → 期间跳过重排）；同文件另覆盖 `hybridDisabled_fallsBackToVectorOnly`、`vectorChannelFails_bm25SinglePathSurvives`、`hybridDisabledAndVectorFails_fallsBackToBm25WhenAllowed`。
+
+### 14.6 内容去重与摘要窗口（本轮真实故障的根因修复）
+
+**故障现象**：E2E「知识库问答(请假流程)」间歇失败（`kwHit=False`，回答「暂未找到相关资料」），但检索 top1 命中正确片段。
+
+**两层根因（均为「只截前缀」）**：
+
+1. `KnowledgeBaseTool` 片段摘要只取前 120 字；员工手册 chunk0 的「第三章 请假流程」在第 272 字 → 证据完全不可见。
+2. `RagSubAgent.buildContext` 的 `CHUNK_MAX_CHARS=300` 同样取前缀 → 摘要模型只看到「完整流程共三步：」，看不到第一步/第二步/第三步 → 时而出「暂未找到」，时而出「分为三步（具体步骤未详细说明）」。
+
+**修复**：
+
+- 新增 `backend/common-core/src/main/java/com/rag/common/util/TextSnippet.java`：`window(content, query, maxLen)` 以 query 关键词（2~6 字由长到短）首次命中位置为锚点开窗（前留 30 字），未命中回退前缀，两端补省略号。
+- `KnowledgeBaseTool.snippet` → `TextSnippet.window(content, query, 240)`；`RagSubAgent.buildContext(chunks, query)` → `TextSnippet.window(content, query, 300)`。
+- `HybridRetriever` 在融合后、重排前新增 `dedupeByContent`：同内容多副本按 `LinkedHashMap` 保序折叠，保留最高排名那条（日志「融合内容去重 N 片，剩余M片」），把 topN 名额让给真正不同的片段。
+
+**实测效果**：同一问题连续 8 次问答全部返回完整三步（OA 提交 → 主管 1 工作日审批/3 天以上加签 → HR 备案），不再出现「暂未找到」；修复前 helper 复现率为 2/3 失败。
+
+**失败实验（已回滚）**：给召回加 3 倍扩容（`OVER_FETCH_FACTOR=3`）试图提升去重后的多样性，实测把重复副本放大成 60 片、去重后只剩 2 片且 top1 漂移到别的副本，回答反而连续两次「暂未找到」→ 全量回滚，源码无残留。
+
+### 14.7 门禁实测（P8 ①–⑧）
+
+| 门禁 | 结论 | 证据 |
+|---|---|---|
+| ① 链路生效 | 通过 | `hybrid=true 策略=rrf 向量20片 BM2512片 融合32片` → 去重30→2 → `重排完成 rerank=bge-m3 候选2片` → `最终返回2片` |
+| ② Nacos 改参免重启 | 通过 | `hybrid.enabled false->true`、`rerank.model bge-m3->no-such-model` 均打印「配置热刷新生效（免重启）」，全程未重启进程 |
+| ③ 降级 + 熔断 | 通过 | 实测「未找到重排实现 → 降级为融合排序」且答问正常；熔断阈值路径由 `HybridRetrieverDegradeTest` 覆盖 |
+| ④ E2E 10/10 | 通过 | `scripts/e2e-demo.ps1` 连跑 3 次均 `PASS=10 FAIL=0`（docId=145/147/149），`kwHit=True` |
+| ⑤ 单测 | 通过 | `mvn -B -q test` → **216 tests, 0 fail, 0 error**（P7 基线 182 + P8 新增 34） |
+| ⑥ 网络/卷自检 | 通过 | 7 个项目容器均仅挂 `rag-agent-net`；命名卷 8 个（含 `rag-milvus-data`）；本项目匿名卷 0 |
+| ⑦ 文档 | 通过 | 本节 + `docs/nacos-container-guide.md` §12 + `SESSION_STATE.md` |
+| ⑧ 运维脚本 | 通过 | `scripts/rag-retrieval-mode.ps1`（status / hybrid-on / hybrid-off / rerank-on / rerank-off / publish / reset） |
+
+**精度对照（如实记录）**：以 6 条知识库问句在检索层对比「混合+重排」与「纯向量」，两者 `hit`5=6/6`、`MRR=1.0`，即**在当前语料上打平（不劣于纯向量），无法量化出「优于」**。原因是语料被历史 E2E 上传成 86 份同内容「员工手册」副本，任何策略都能命中；混合检索的收益体现在去重后上下文更紧凑（2–3 片 vs 5 片）与 BM25 精确词召回，而非命中率。该语料问题已登记为遗留风险。
+
+### 14.8 运维命令
+
+```powershell
+# 查看 15 个参数生效值 + 来源 + 链路判断 + 服务健康
+.\scripts\rag-retrieval-mode.ps1 -Mode status
+
+# 关/开混合检索（等价于回退到 P7 纯向量基线 / 恢复）
+.\scripts\rag-retrieval-mode.ps1 -Mode hybrid-off
+.\scripts\rag-retrieval-mode.ps1 -Mode hybrid-on
+
+# 关/开重排
+.\scripts\rag-retrieval-mode.ps1 -Mode rerank-off
+.\scripts\rag-retrieval-mode.ps1 -Mode rerank-on
+
+# 任意参数下发（多组用逗号）
+.\scripts\rag-retrieval-mode.ps1 -Mode publish -Set 'rag.retrieval.vector.top-k=30','rag.retrieval.fusion.strategy=weighted'
+
+# 移除受管块，恢复 Nacos 原始内容（252 字节）
+.\scripts\rag-retrieval-mode.ps1 -Mode reset
+```
+
+脚本特性：受管块标记（`# >>> P8 retrieval-mode.ps1 managed block` … `# <<< P8 retrieval-mode.ps1 managed block <<<`）便于增量覆盖与整体撤销；只接受 15 个已知键（拼错即报错）；`status` 会一并打印 `/api/health` 与 Nacos 中检索相关行。
+
+### 14.9 回滚
+
+```powershell
+# 方式一（配置级，最快）：关掉新链路即回到 P7 纯向量
+.\scripts\rag-retrieval-mode.ps1 -Mode hybrid-off      # 或 reset 全部回落 yml 默认
+
+# 方式二（代码级）：
+git revert <P8 提交 hash>
+cd backend; mvn -B -q package -DskipTests
+# 重启 gateway / 三服务即可；无容器、无卷、无 Schema 变更，向量数据零影响
+```
+
+回滚边界：P8 不涉及 compose、容器、数据卷、数据库 Schema；revert 后 `rag.retrieval.*` 键无绑定类则被忽略，走代码默认值。Milvus 集合 `rag_chunks` 与向量数据不受影响。
+
+### 14.10 遗留与风险
+
+1. **语料重复副本**：库内 86 份同内容「员工手册」（历史 E2E 每次上传累积），去重后有效片段仅 2 片，导致检索指标饱和、精度对照无法区分策略。建议后续在 ingest 层加**内容哈希去重**（同一 owner 同 hash 直接复用 docId），本次未做（超出 P8 范围）。
+2. **BM25 索引为进程内内存结构**：新进程启动后 BM25 命中为 0，需本进程内先有文档入库/预热；排查「混合检索像纯向量」时先看日志 `BM250片`。
+3. **重排依赖 Ollama bge-m3**：Ollama 不可用时走熔断+降级，问答仍可用但排序质量下降；生产建议把重排服务独立部署并加超时。
+4. **参数热刷新只覆盖单进程**：gateway 单进程只订阅 `rag-gateway.yaml`；分布式三进程部署时需对 `rag-rag.yaml`、`rag-agent.yaml` 同步下发。
+5. **评测集与语料脱节**：`eval/demo.json` 的 `expectedDocIds` 仍指向历史种子 docId（1/2/3），当前库内已不存在，`POST /api/eval/run` 的 KB 指标恒为 0；P8 的精度证据改用检索层 A/B 脚本，评测集需后续按真实语料重建。

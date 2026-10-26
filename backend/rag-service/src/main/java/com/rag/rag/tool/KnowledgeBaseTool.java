@@ -2,6 +2,7 @@ package com.rag.rag.tool;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rag.common.util.TextSnippet;
 import com.rag.rag.retrieve.HybridRetriever;
 import com.rag.rag.retrieve.ScoredChunk;
 import lombok.extern.slf4j.Slf4j;
@@ -94,8 +95,8 @@ public class KnowledgeBaseTool implements Tool {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("docId", h.docId());
             item.put("title", h.title());
-            // 摘要：只取前 120 字，控制回灌 token
-            String snippet = h.content().length() > 120 ? h.content().substring(0, 120) + "…" : h.content();
+            // 摘要：保留 query 命中窗口（P8：固定前缀截断会丢失片段中部证据，如「第三章 请假流程」）
+            String snippet = snippet(h.content(), query);
             item.put("snippet", snippet);
             items.add(item);
         }
@@ -105,6 +106,20 @@ public class KnowledgeBaseTool implements Tool {
         }
         log.info("[KnowledgeBaseTool] query={} 命中{}片", query, hits.size());
         return mapper.writeValueAsString(result);
+    }
+
+    /** 摘要窗口长度（字符）；token 与证据完整性的折中 */
+    static final int SNIPPET_LEN = 240;
+
+    /**
+     * 生成片段摘要：优先截取命中 query 关键词的窗口（窗口逻辑见 TextSnippet）。
+     *
+     * @param content 片段全文
+     * @param query   检索语句
+     * @return 摘要（≤ SNIPPET_LEN + 2 个省略号）
+     */
+    static String snippet(String content, String query) {
+        return TextSnippet.window(content, query, SNIPPET_LEN);
     }
 
     /**

@@ -1,0 +1,5 @@
+# P8：检索配置热刷新（监听 Nacos 配置变更 → 重建 RetrievalSettings 参数快照，免重启）
+# 说明：以自动装配方式注册监听器，保证 ApplicationContextAware / Bean 生命周期生效；
+#       故不使用 org.springframework.context.ApplicationListener 键（该键不执行 Aware 回调）。
+org.springframework.boot.autoconfigure.EnableAutoConfiguration=\
+com.rag.rag.retrieve.RetrievalRefreshAutoConfiguration

@@ -1,6 +1,7 @@
 package com.rag.agent.service.agent;
 
 import com.rag.common.llm.ModelGateway;
+import com.rag.common.util.TextSnippet;
 import com.rag.common.llm.Usage;
 import com.rag.common.obs.TokenUsageRecorder;
 import com.rag.rag.retrieve.HybridChunk;
@@ -115,7 +116,7 @@ public class RagSubAgent {
         }
 
         // 3) 子代理独立消息缓冲：system 人设 + user(问题+片段)
-        String context = buildContext(chunks);
+        String context = buildContext(chunks, query);
         List<ModelGateway.ChatMessage> msgs = List.of(
                 new ModelGateway.ChatMessage("system", SUB_SYSTEM),
                 new ModelGateway.ChatMessage("user",
@@ -144,19 +145,19 @@ public class RagSubAgent {
     }
 
     /**
-     * 把片段拼为子代理 prompt 文本（含 docId/标题，截断长文）。
+     * 把片段拼为子代理 prompt 文本（含 docId/标题）。
+     * <p>P8：长片段按 query 关键词开窗（{@link TextSnippet}），避免只取前缀而丢失
+     * 片段中部证据（如「第三章 请假流程」），导致召回命中却摘要为「资料未提及」。</p>
      *
      * @param chunks 精排后片段
+     * @param query  用户问题
      * @return 拼接文本
      */
-    private String buildContext(List<HybridChunk> chunks) {
+    private String buildContext(List<HybridChunk> chunks, String query) {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < chunks.size(); i++) {
             HybridChunk c = chunks.get(i);
-            String body = c.content() == null ? "" : c.content();
-            if (body.length() > CHUNK_MAX_CHARS) {
-                body = body.substring(0, CHUNK_MAX_CHARS) + "…";
-            }
+            String body = TextSnippet.window(c.content() == null ? "" : c.content(), query, CHUNK_MAX_CHARS);
             sb.append("[").append(i + 1).append("] docId=").append(c.docId())
                     .append(" 《").append(c.title() == null ? "" : c.title()).append("》: ")
                     .append(body).append('\n');

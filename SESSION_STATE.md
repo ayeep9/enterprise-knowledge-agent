@@ -6,6 +6,7 @@
 > 2026-10-20 再追加：**Nacos 容器化完成**（rag-nacos v3.0.2 + 命名卷 rag-nacos-data，接入 rag-agent-net，替代本地 D:\Nacos 兜底；控制台/配置/规则/注册全链路实测），详见 docs/docker-isolation.md §12 与文末章节。
 > 2026-10-21 追加：**P6 Nacos 容器端口规范化 + 双模式开关完成**（容器内 8848/8080 官方默认，宿主仍 18848/18849；`nacos.docker-mode` 或 `NACOS_DOCKER_MODE` 一键切换容器/外部，168 测试全绿，docker 模式 E2E 10/10），详见 docs/nacos-container-guide.md。
 > 2026-10-22 追加：**P7 Milvus 容器标准化 + 向量库双模式完成**（命名卷 rag-milvus-data、健康检查/重启策略/限额 2GiB·4CPU、`milvus.docker-mode` 双模式、Nacos 动态下发 rag.milvus.uri 热刷新、182 测试全绿、docker/local 两模式 E2E 各 10/10），详见 docs/docker-isolation.md §13 与 SESSION_STATE 文末章节。
+> 2026-10-26 追加：**P8 RAG 混合检索 + 重排链路 + 全参数 Nacos 热刷新完成**（向量+BM25 双路召回 → RRF/加权融合 → 内容去重 → BGE-M3 重排；15 个 `rag.retrieval.*` 参数全部 Nacos 热刷新免重启；三级降级 + 重排熔断；216 测试全绿、E2E 连跑 3 次 10/10；修复「片段只截前缀」导致的间歇性「暂未找到」），详见 docs/docker-isolation.md §14 与 docs/nacos-container-guide.md §12。
 
 ---
 
@@ -52,6 +53,7 @@
 1. 读本文件恢复上下文（头部为最新总览，正文含 P1→P4-2 各阶段详细记录）。
 2. 现场核对（**2026-10-20 Nacos 容器化后新基线；更早基线：隔离期 6 容器 + 本地 Nacos；2026-10-17 为 18080/18081/18082 + 5 容器**）：`git -C D:\C_Userfiles\desktop\DSH\agent status -sb` 应干净；分支 feature/distributed-agent；三服务端口 **18180(gateway)/18181(agent)/18182(rag)**（宿主 jar 进程）；**7 容器** healthy（mysql/redis/minio/milvus/rabbitmq/seata/**nacos**，全部入 rag-agent-net，零匿名卷，8 个命名卷）；Nacos = 容器 **rag-nacos**（宿主 18848 主 / 18849 控制台 / 19848 gRPC，容器内 8848/8080/9848，IP 动态分配（当前 172.20.0.2），admin nacos/nacos；`nacos.docker-mode` 开关默认 true）；未起 Nacos 时用 gateway local 单进程模式仍可跑 e2e。详见 docs/docker-isolation.md §12。
    - **P7 基线（2026-10-22）**：Milvus 持久化为命名卷 **rag-milvus-data**（非裸目录，删容器重建不丢向量），健康检查/重启策略/限额 2GiB·4CPU；`milvus.docker-mode`（默认 true=项目容器 127.0.0.1:19531，false=原本地 19530，可用 `MILVUS_EXTERNAL_URI` 覆盖）；地址优先级 MILVUS_URI > Nacos > yml > 模式默认；Nacos 改 `rag.milvus.uri` 热生效（`@RefreshScope` 重建客户端，日志 `[MilvusConfig] (re)build`）。详见 §13 与 docs/nacos-container-guide.md §11。
+   - **P8 基线（2026-10-26）**：检索链路默认 `hybrid=true`（向量 20 + BM25 20 → `rrf` 融合 → 内容去重 → `bge-m3` 重排 topN=5），15 个 `rag.retrieval.*` 键由 Nacos 热刷新（`retrieval-settings` 为 `@RefreshScope`，日志锚点 `[RetrievalConfig] 配置热刷新生效（免重启）` 与 `[RetrievalPipeline] 融合内容去重 …`）；开关 `rag.retrieval.hybrid.enabled=false` 即回退 P7 纯向量；运维脚本 `scripts/rag-retrieval-mode.ps1`（status/hybrid-on/hybrid-off/rerank-on/rerank-off/publish/reset）；测试基线 **216**；gateway 单进程只订阅 `rag-gateway.yaml`。详见 §14 与 docs/nacos-container-guide.md §12。
 3. 执行 Agent `o_000EMjKVCtT` 可唤醒复用（idle-resumable，P1–P4-2 均已闭环；如任务规模需要直接 send_message 唤醒，或 peek_task_progress 查进度）。
 4. 待命口令：P5 收尾项（Seata db 存储+集群 + mTLS、Sentinel 容器化）；Nacos 容器化已于 2026-10-20 闭环；main 分支新任务仅限 bug 修复/文档微调。
 5. 用户新指令正常处理；遇需用户决策的分叉先报告。
@@ -222,3 +224,64 @@
 - 文档：docs/docker-isolation.md 新增 §13（目标结论表/编排/双模式/热刷新/门禁实测/运维命令/回滚/遗留风险）；docs/nacos-container-guide.md 新增 §11（配置项、双 dataId、发布与生效判据、地址优先级、回滚）。
 - 回滚：`git revert <P7 提交>` + `docker compose up -d --force-recreate rag-milvus`；不开启 `milvus.docker-mode` 即回落原本地地址；卷保留，向量不丢。
 - 教训：① Milvus SDK 方法名是 `ConnectConfig.dbName()` 与 `CreateCollectionReq.numShards()`（不是 databaseName/shardsNum），首个编译即报"找不到符号"；② `@RefreshScope` 懒重建，刷新后必须触发一次真实调用才会打印 `(re)build`，否则误判热刷新失败；③ 后置处理器若像 P6 一样 `addFirst`，模式默认值会压住 Nacos，动态下发永远不生效，必须 `addLast` 兜底；④ BM25 索引是进程内内存结构，新进程 BM25 命中为 0，排查召回先看 `[HybridRetriever] ... BM250片`；⑤ mvn 构建前必须停掉占用 jar 的 java 进程，否则 repackage 重命名 jar 失败。
+
+## P8 RAG 混合检索 + 重排链路 + 全参数 Nacos 热刷新（2026-10-26，feature/distributed-agent）
+
+### 交付范围
+
+| 能力 | 实现 | 开关/回退 |
+|---|---|---|
+| 双路召回 | 向量（Milvus）+ BM25（进程内），top-k 各 20 | `rag.retrieval.hybrid.enabled=false` → 纯向量 |
+| 融合 | `rrf`（k=60，α=β=0.5）与 `weighted` 两种策略 | `fusion.strategy` |
+| 内容去重 | 融合后按正文归一化去重，同内容多副本保留最高排名 | 常开（无开关，纯收益） |
+| 重排 | `bge-m3` 语义重排，候选上限 20、返回 topN=5 | `rerank.enabled=false` |
+| 降级 | 单路异常→单路结果；融合异常→纯向量；重排实现缺失→融合排序 | `fallback.vector-only` |
+| 熔断 | 重排连续失败 3 次打开 30s，期间跳过重排 | `breaker-threshold` / `breaker-cooldown-seconds` |
+| 热刷新 | 15 参数全部 Nacos 下发，`RetrievalSettings` 为 `RefreshScope`，改参数不重启 | `-Mode reset` 复原 |
+
+### 关键文件
+
+- `backend/rag-service/src/main/java/com/rag/rag/retrieve/HybridRetriever.java` —— 双路召回、融合、去重、重排编排（新增 `dedupeByContent` / `contentKey`）
+- `backend/rag-service/src/main/java/com/rag/rag/retrieve/RetrievalSettings.java`、`RetrievalProperties.java`、`RetrievalConfigRefreshListener.java` —— 参数快照 + 热刷新
+- `backend/rag-service/src/main/java/com/rag/rag/retrieve/rerank/` —— `RerankProcessor` 抽象、`BgeM3RerankProcessor`、`DemoOverlapRerankProcessor`
+- `backend/common-core/src/main/java/com/rag/common/util/TextSnippet.java` —— 关键词窗口摘要（修复前缀截断）
+- `backend/rag-service/src/main/java/com/rag/rag/tool/KnowledgeBaseTool.java` —— `snippet()` 改用窗口（240 字）
+- `backend/agent-service/src/main/java/com/rag/agent/service/agent/RagSubAgent.java` —— `buildContext(chunks, query)` 改为窗口（300 字）
+- `scripts/rag-retrieval-mode.ps1` —— 状态查看 / 模式切换 / 参数发布 / 复原
+
+### 门禁结果
+
+| 门禁 | 结果 | 证据 |
+|---|---|---|
+| ① 链路生效 | ✅ | `[RetrievalPipeline] … 向量20片 BM2512片 融合32片` → `融合内容去重 30 片…剩余2片` → `重排完成 rerank=bge-m3 候选2片` |
+| ② Nacos 免重启 | ✅ | `[RetrievalConfig] 配置热刷新生效（免重启）` + `参数变更明细`，进程 PID 未变 |
+| ③ 降级/熔断 | ✅ | 发布不存在的 `rerank.model` → WARN「降级为融合排序」且问答正常；熔断路径由 `HybridRetrieverDegradeTest` 覆盖 |
+| ④ E2E | ✅ | `scripts/e2e-demo.ps1` 连跑 3 次 `PASS=10 FAIL=0`（docId 145/147/149，approvalId 69/70/…） |
+| ⑤ 单测 | ✅ | **216 / 0 fail / 0 error**（P7 基线 182 + P8 新增 34） |
+| ⑥ 网络/卷 | ✅ | 7 容器仅挂 `rag-agent-net`；8 命名卷；本项目匿名卷 0 |
+| ⑦ 文档 | ✅ | docker-isolation §14、nacos-container-guide §12、本节 |
+| ⑧ 脚本 | ✅ | `scripts/rag-retrieval-mode.ps1` 七种模式，`status` 已实测 |
+
+### 本轮踩坑（下次避免）
+
+1. **前缀截断会让召回白干**：`KnowledgeBaseTool` 取 120 字、`RagSubAgent` 取 300 字前缀，员工手册「第三章 请假流程」在第 272 字 → 召回命中但模型看不到证据，表现为间歇「暂未找到」。已用 `TextSnippet.window` 按关键词开窗修复；实测连续 8 次问答稳定。
+2. **加扩容反而更差**：给召回加 3 倍 `OVER_FETCH_FACTOR` 后，重复副本被放大，去重后仅剩 2 片且 top1 漂移，连续两次答「暂未找到」→ 已回滚。
+3. **`RefreshScope` 是懒重建**：发完 Nacos 配置必须触发一次真实请求（`/api/health` 或问答）才打印生效日志；否则误判热刷新失败。
+4. **gateway 单进程只订阅 `rag-gateway.yaml`**：热刷新实验发错 dataId（如 `rag-rag.yaml`）不会生效。
+5. **BM25 索引是进程内内存结构**：新进程启动后 BM25 命中 0（日志 `BM250片`），同进程内上传后才预热。
+6. **跑 `mvn test` 前必须杀掉 java**：gateway jar 在跑时会出现 `os::commit_memory … error='页面文件太小' (DOS error/errno=1455)` 的 JVM OOM。
+7. **PowerShell 传 JVM 参数要加引号**：`java "-Drag.x=true" -jar …`，否则被解析成主类参数报 `ClassNotFoundException`。
+8. **E2E 必须用 pwsh 7**：`powershell -File`（5.1）读取 UTF-8 中文脚本会 ParserError。
+
+### 遗留风险
+
+1. 库内 86 份同内容「员工手册」副本（历史 E2E 累积）→ 检索指标饱和、精度对照无法区分策略；建议 ingest 层内容哈希去重（未做）。
+2. BM25 索引不持久化、启动冷。
+3. 重排依赖 Ollama `bge-m3`，不可用时降级为融合排序。
+4. 参数热刷新按 dataId 分进程，分布式部署需三份 dataId 同步。
+5. `eval/demo.json` 的 `expectedDocIds` 指向已不存在的历史 docId（1/2/3），`/api/eval/run` 的 KB 指标恒 0，评测集待重建。
+
+### Git
+
+- 提交：`P8: RAG混合检索+重排链路+全参数Nacos热刷新（15参数/rrf融合/内容去重/三级降级/熔断）`
+- 分支：`feature/distributed-agent`；`main` 保持 `b65c475` 未动。

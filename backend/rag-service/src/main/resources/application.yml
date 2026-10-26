@@ -104,6 +104,38 @@ rag:
     rerank-top-n: 5
     reranker: demo
     tokenizer: jieba
+    # ===== P8：混合检索全参数（Nacos 动态下发即热刷新，无需重启；双通道取值见 RetrievalParams） =====
+    hybrid:
+      # 总开关：false = 纯向量检索（自动回落 P7 基线，无需回滚代码）
+      enabled: ${RAG_RETRIEVAL_HYBRID_ENABLED:true}
+    vector:
+      # 向量路召回条数（Milvus ANN topK）；旧字段 vector-top-k 仅作兜底
+      top-k: ${RAG_RETRIEVAL_VECTOR_TOP_K:20}
+    bm25:
+      # BM25 关键词路召回条数；旧字段 bm25-top-k 仅作兜底
+      top-k: ${RAG_RETRIEVAL_BM25_TOP_K:20}
+    fusion:
+      # rrf=排名倒数融合（默认，对分数量纲不敏感）；weighted=min-max 归一后加权
+      strategy: ${RAG_RETRIEVAL_FUSION_STRATEGY:rrf}
+      # 仅 weighted 生效：向量分权重
+      alpha: ${RAG_RETRIEVAL_FUSION_ALPHA:0.5}
+      # 仅 weighted 生效：BM25 分权重
+      beta: ${RAG_RETRIEVAL_FUSION_BETA:0.5}
+    rerank:
+      # 重排开关：false = 融合结果直接截断（第二级降级）
+      enabled: ${RAG_RETRIEVAL_RERANK_ENABLED:true}
+      # 重排实现：bge-m3=BGE-M3 语义余弦重排（默认，复用 Ollama，不新增服务）| demo | llm
+      model: ${RAG_RETRIEVAL_RERANK_MODEL:bge-m3}
+      # 重排后进入 prompt 的片段数
+      top-n: ${RAG_RETRIEVAL_RERANK_TOP_N:5}
+      # 送入重排的候选上限（控制 embedding 调用量与延迟）
+      max-candidates: ${RAG_RETRIEVAL_RERANK_MAX_CANDIDATES:20}
+      # 熔断：连续失败 N 次后冷却，期间跳过重排（不影响问答）
+      breaker-threshold: ${RAG_RETRIEVAL_BREAKER_THRESHOLD:3}
+      breaker-cooldown-seconds: ${RAG_RETRIEVAL_BREAKER_COOLDOWN:30}
+    fallback:
+      # 混合链路异常时是否自动回落纯向量（默认 true：检索优化绝不阻断问答）
+      vector-only: ${RAG_RETRIEVAL_FALLBACK_VECTOR_ONLY:true}
   tool:
     timeout-seconds: 15
     retry-max-attempts: 2
