@@ -14,6 +14,7 @@ import com.rag.common.repository.DocPermissionRepository;
 import com.rag.common.repository.DocumentRepository;
 import com.rag.common.repository.OutboxRepository;
 import com.rag.rag.embedding.EmbeddingClient;
+import com.rag.rag.ingest.IngestDedupService;
 import com.rag.common.obs.BadCaseService;
 import com.rag.rag.parser.DocParser;
 import com.rag.rag.parser.TextChunker;
@@ -27,6 +28,7 @@ import io.minio.RemoveObjectArgs;
 import io.minio.GetObjectArgs;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -52,6 +54,13 @@ import java.util.List;
  *       MinIO 原文件保留（供 restore 重新索引）。
  *   - restore：deleted_at=NULL + 从 MinIO 回读原文件重新 embedding/重插 Milvus/重建 BM25；
  *   - purge：删 MinIO 对象 + MySQL 行（含权限行），不可恢复。
+ *
+ * P9 摄入层哈希去重（{@link IngestDedupService}，开关 rag.ingest.dedup.enabled）：
+ *   - 文档级：上传前对「解析全文规范化 hash」判重，命中同 owner 存活文档则整篇跳过入库
+ *     （不写 MinIO、不建 doc 行、不写 Milvus/BM25），直接返回既有文档 DTO + duplicate 标识；
+ *   - chunk 级：同文档内高度一致切片折叠后再入库（foldedChunks 回执）；
+ *   - 软删/彻底删/补偿链路同步取消哈希登记，保证「删除后重新上传」正常入库；
+ *   - 开关关闭时本类行为与 P8 完全一致（零回归）。
  *
  * 演示代码（Demo）：
  *   - 软删失败时 outbox FAILED 仅留痕 + bad case，不自动重试；
@@ -102,6 +111,9 @@ public class DocService {
     /** P3 项9：坏例登记（软删/恢复/彻底删除失败时留痕） */
     private final BadCaseService badCase;
 
+    /** P9：摄入层哈希去重服务（setter 注入，保持 P8 既有构造器签名不变，单测零改动） */
+    private IngestDedupService dedup;
+
     /** P3 项9：编程式事务模板（主流程，REQUIRED） */
     private final TransactionTemplate tx;
 
@@ -145,6 +157,16 @@ public class DocService {
     }
 
     /**
+     * P9：setter 注入去重服务（required=false：离线单测/无该 Bean 场景不阻断装配）。
+     *
+     * @param dedup 去重服务
+     */
+    @Autowired(required = false)
+    public void setIngestDedupService(IngestDedupService dedup) {
+        this.dedup = dedup;
+    }
+
+    /**
      * 启动时幂等创建 MinIO 桶 rag-docs（失败不阻断启动）。
      */
     @PostConstruct
@@ -175,6 +197,28 @@ public class DocService {
         // 校验不通过直接抛业务码，不落库、不写 MinIO
         byte[] bytes = uploadValidator.validate(file);
         String filename = file.getOriginalFilename();
+        // ===== P9：文档级哈希去重（在「落库 + 写 MinIO」之前拦截，避免产生同内容副本与冗余切片）=====
+        String preParsedText = null;
+        String docHash = null;
+        if (dedupEnabled()) {
+            preParsedText = parseText(bytes, filename);
+            docHash = dedup.documentHash(preParsedText);
+            DocEntity existing = dedup.findLiveDuplicate(docHash, ownerId);
+            if (existing != null && !dedup.force()) {
+                log.warn("[IngestDedup] 重复文档拦截 owner={} file={} hash={} 命中既有 docId={} (chunks={})"
+                                + " —— 跳过入库：不写 MinIO / 不建文档行 / Milvus 与 BM25 不新增切片",
+                        ownerId, filename, docHash, existing.getDocId(), chunkOf(existing));
+                DocDTO dup = DocDTO.from(existing);
+                dup.setDuplicate(true);
+                dup.setDuplicateOfDocId(existing.getDocId());
+                dup.setFoldedChunks(0);
+                return dup;
+            }
+            if (existing != null) {
+                log.warn("[IngestDedup] 命中重复但强制覆盖开启（{}={}），继续入库 file={} hash={} 既有 docId={}",
+                        IngestDedupService.FORCE_KEY, true, filename, docHash, existing.getDocId());
+            }
+        }
         // 1) 落库 PROCESSING
         DocEntity doc = new DocEntity();
         doc.setTitle((title == null || title.isBlank()) ? filename : title);
@@ -199,8 +243,8 @@ public class DocService {
             }
             doc.setFilePath(objectName);
 
-            // 3~5) 解析→分片→Embedding→Milvus+BM25（与 restore 共用同一重建逻辑）
-            reindexFromMinio(doc);
+            // 3~5) 解析→分片→(P9 chunk 级去重折叠)→Embedding→Milvus+BM25（与 restore 共用同一重建逻辑）
+            int folded = reindexFromMinio(doc, preParsedText, docHash);
 
             // 6) owner 隐式授权
             grantPermission(docId, ownerId);
@@ -208,14 +252,18 @@ public class DocService {
             doc.setStatus("PROCESSED");
             doc.setChunkCount(chunkOf(doc));
             docRepo.save(doc);
-            log.info("[DocService] 文档处理完成 docId={}, title={}, chunks={}", docId, doc.getTitle(), chunkOf(doc));
+            log.info("[DocService] 文档处理完成 docId={}, title={}, chunks={}, 去重折叠={}",
+                    docId, doc.getTitle(), chunkOf(doc), folded);
+            DocDTO ok = DocDTO.from(doc);
+            ok.setDuplicate(false);
+            ok.setFoldedChunks(folded);
+            return ok;
         } catch (Exception e) {
             log.error("[DocService] 文档处理失败 docId={}", docId, e);
             doc.setStatus("FAILED");
             docRepo.save(doc);
             throw new BizException(ErrorCode.DOC_UPLOAD_FAILED, e.getMessage());
         }
-        return DocDTO.from(doc);
     }
 
     /**
@@ -284,6 +332,8 @@ public class DocService {
             throw new BizException(ErrorCode.DOC_SOFT_DELETE_FAILED, "软删除外部资源清理失败: " + e.getMessage());
         }
         markSucceeded(outbox);
+        // P9：取消哈希登记——同内容重新上传应视为新文档正常入库（回收站文档不参与判重）
+        unregisterDedup(docId);
         log.info("[DocService] 文档已移入回收站 docId={}, by={}, 保留{}天", docId, userId, recycleProps.getRetentionDays());
     }
 
@@ -414,6 +464,7 @@ public class DocService {
             log.error("[ALERT][DocService] 彻底删除失败 docId={}，outbox 已置 FAILED: {}", docId, e.getMessage(), e);
             throw new BizException(ErrorCode.DOC_PURGE_FAILED, "彻底删除失败: " + e.getMessage());
         }
+        unregisterDedup(docId);
         log.info("[DocService] 文档已彻底删除 docId={}, by={}", docId, userId == null ? "system-auto-purge" : userId);
     }
 
@@ -479,6 +530,7 @@ public class DocService {
         // 重复删除安全：Milvus 按 doc_id 过滤删除、BM25 removeIf 均幂等
         vectorStore.deleteByDocId(docId);
         bm25Index.removeByDocId(docId);
+        unregisterDedup(docId);
         // 兜底：若上次事务已写 outbox 但 documents.deleted_at 未落库（极端并发/崩溃），补置
         docRepo.findById(docId).ifPresent(d -> {
             if (d.getDeletedAt() == null) {
@@ -547,6 +599,7 @@ public class DocService {
         if (doc != null) {
             docRepo.delete(doc);
         }
+        unregisterDedup(docId);
     }
 
     // ==========================================================================
@@ -576,14 +629,29 @@ public class DocService {
      * @param doc 文档实体（file_path 必须已指向 MinIO object）
      */
     private void reindexFromMinio(DocEntity doc) throws Exception {
+        reindexFromMinio(doc, null, null);
+    }
+
+    /**
+     * 重建某文档的切片索引（upload / restore / 补偿恢复共用）。
+     *
+     * @param doc           文档实体（须已有 docId 与 filePath）
+     * @param preParsedText 上传链路已解析好的全文（null=从 MinIO 回读后解析，restore 走这条）
+     * @param preDocHash    上传链路已算好的全文 hash（null=此处按解析结果计算）
+     * @return chunk 级去重折叠掉的切片数（0=无折叠/开关关闭）
+     * @throws Exception 解析/分片/embedding/Milvus 写入失败
+     */
+    private int reindexFromMinio(DocEntity doc, String preParsedText, String preDocHash) throws Exception {
         Long docId = doc.getDocId();
-        // Tika 解析（用 MinIO 回读流，保证解析的就是入库文件）
-        String text;
-        try (InputStream in = minioClient.getObject(GetObjectArgs.builder()
-                .bucket(minioProps.getBucket()).object(doc.getFilePath()).build())) {
-            text = parser.parseToString(in, doc.getFilename());
+        String text = preParsedText;
+        if (text == null) {
+            // Tika 解析（用 MinIO 回读流，保证解析的就是入库文件）
+            try (InputStream in = minioClient.getObject(GetObjectArgs.builder()
+                    .bucket(minioProps.getBucket()).object(doc.getFilePath()).build())) {
+                text = parser.parseToString(in, doc.getFilename());
+            }
         }
-        if (text.isBlank()) {
+        if (text == null || text.isBlank()) {
             throw new BizException(ErrorCode.DOC_PARSE_FAILED, "提取文本为空");
         }
         // 分片
@@ -591,17 +659,101 @@ public class DocService {
         if (chunks.isEmpty()) {
             throw new BizException(ErrorCode.DOC_PARSE_FAILED, "分片为空");
         }
+        // P9：chunk 级去重折叠（同文档内重复/高度一致切片只保留第一份并重新编号）
+        int folded = 0;
+        List<IngestDedupService.FoldedChunk> kept;
+        if (dedupEnabled()) {
+            IngestDedupService.FoldResult fr = dedup.foldChunks(chunks);
+            kept = fr.chunks();
+            folded = fr.foldedCount();
+        } else {
+            kept = new ArrayList<>(chunks.size());
+            for (int i = 0; i < chunks.size(); i++) {
+                kept.add(new IngestDedupService.FoldedChunk(i, chunks.get(i)));
+            }
+        }
+        if (kept.isEmpty()) {
+            throw new BizException(ErrorCode.DOC_PARSE_FAILED, "分片为空（去重折叠后无剩余切片）");
+        }
+        List<String> texts = new ArrayList<>(kept.size());
+        for (IngestDedupService.FoldedChunk c : kept) {
+            texts.add(c.content());
+        }
         // Embedding + Milvus 写入
-        List<List<Float>> vectors = embeddingClient.embed(chunks);
-        List<MilvusVectorStore.ChunkRow> rows = new ArrayList<>(chunks.size());
-        for (int i = 0; i < chunks.size(); i++) {
+        List<List<Float>> vectors = embeddingClient.embed(texts);
+        List<MilvusVectorStore.ChunkRow> rows = new ArrayList<>(kept.size());
+        for (int i = 0; i < kept.size(); i++) {
             rows.add(new MilvusVectorStore.ChunkRow(
-                    docId, i, chunks.get(i), doc.getTitle(), vectors.get(i)));
+                    docId, kept.get(i).chunkIndex(), texts.get(i), doc.getTitle(), vectors.get(i)));
         }
         vectorStore.insertChunks(rows);
-        // BM25 内存索引（与 Milvus 同批）
+        // BM25 索引（与 Milvus 同批；P9 起增量索引后自动落盘快照）
         bm25Index.indexRows(rows);
-        doc.setChunkCount(chunks.size());
+        doc.setChunkCount(kept.size());
+        // P9：登记「文档级 hash + 实际入库切片 hash」，供后续重复上传拦截（restore 重新索引同样登记）
+        if (dedupEnabled()) {
+            List<String> chunkHashes = new ArrayList<>(texts.size());
+            for (String t : texts) {
+                chunkHashes.add(dedup.chunkHash(t));
+            }
+            String docHash = (preDocHash == null || preDocHash.isBlank())
+                    ? dedup.documentHash(text) : preDocHash;
+            dedup.register(docId, doc.getOwnerId(), docHash, chunkHashes);
+        }
+        if (folded > 0) {
+            log.info("[IngestDedup] 文档 docId={} 切片折叠后入库 {} 片（折叠 {} 片，原始 {} 片）",
+                    docId, kept.size(), folded, chunks.size());
+        }
+        return folded;
+    }
+
+    /**
+     * P9：解析上传字节为全文（仅去重开启时前置解析，用于计算文档级 hash）。
+     *
+     * @param bytes    文件字节
+     * @param filename 原始文件名（决定 Tika 解析器）
+     * @return 全文（非空）
+     */
+    private String parseText(byte[] bytes, String filename) {
+        try (InputStream in = new ByteArrayInputStream(bytes)) {
+            String text = parser.parseToString(in, filename);
+            if (text == null || text.isBlank()) {
+                throw new BizException(ErrorCode.DOC_PARSE_FAILED, "提取文本为空");
+            }
+            return text;
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BizException(ErrorCode.DOC_PARSE_FAILED, "解析失败: " + e.getMessage());
+        }
+    }
+
+    /**
+     * P9：去重是否启用（无 Bean 或开关关闭都视为关闭 → 摄入链路回退 P8 行为）。
+     */
+    private boolean dedupEnabled() {
+        return dedup != null && dedup.enabled();
+    }
+
+    /**
+     * P9：取消哈希登记（软删/彻底删/补偿链路，幂等）。
+     *
+     * @param docId 文档 ID
+     */
+    private void unregisterDedup(long docId) {
+        if (dedupEnabled()) {
+            dedup.unregister(docId);
+        }
+    }
+
+    /**
+     * P9：从 Milvus 反查全部切片并全量重建 BM25 索引（运维脚本 /internal/bm25/rebuild 调用）。
+     *
+     * @return 重建后的切片数
+     */
+    public int rebuildBm25Index() {
+        List<MilvusVectorStore.ChunkRow> rows = vectorStore.queryAllChunks();
+        return bm25Index.rebuild(rows);
     }
 
     /** chunkCount 安全读取（upload 失败路径可能为 null）。 */

@@ -3,6 +3,8 @@ package com.rag.rag.internal;
 import com.rag.common.dto.response.DocDTO;
 import com.rag.common.dto.response.RecycleDTO;
 import com.rag.rag.doc.DocService;
+import com.rag.rag.ingest.IngestDedupService;
+import com.rag.rag.retrieve.Bm25Index;
 import com.rag.rag.retrieve.HybridChunk;
 import com.rag.rag.retrieve.HybridRetriever;
 import lombok.extern.slf4j.Slf4j;
@@ -44,6 +46,8 @@ import org.springframework.web.multipart.MultipartFile;
  *   GET  /internal/doc/recycle?ownerId=&limit=&offset=  回收站分页
  *   POST /internal/doc/{docId}/restore?userId=        恢复
  *   POST /internal/doc/{docId}/purge?userId=         彻底删
+ *   POST /internal/bm25/rebuild             P9 从 Milvus 反查全部切片全量重建 BM25 索引（运维/脚本）
+ *   GET  /internal/bm25/status              P9 BM25 索引与摄入去重运行状态（脚本 status 采集）
  */
 @Slf4j
 @RestController
@@ -53,11 +57,20 @@ public class InternalRagController {
     private final HybridRetriever retriever;
     private final DocService docService;
     private final JdbcTemplate jdbcTemplate;
+    /** P9：BM25 索引（/internal/bm25/* 运维端点） */
+    private final Bm25Index bm25Index;
+    /** P9：摄入去重服务（可为 null，仅影响 status 展示） */
+    private final IngestDedupService dedupService;
 
-    public InternalRagController(HybridRetriever retriever, DocService docService, JdbcTemplate jdbcTemplate) {
+    public InternalRagController(HybridRetriever retriever, DocService docService, JdbcTemplate jdbcTemplate,
+                                 Bm25Index bm25Index,
+                                 @org.springframework.beans.factory.annotation.Autowired(required = false)
+                                 IngestDedupService dedupService) {
         this.retriever = retriever;
         this.docService = docService;
         this.jdbcTemplate = jdbcTemplate;
+        this.bm25Index = bm25Index;
+        this.dedupService = dedupService;
     }
 
     /**
@@ -161,6 +174,56 @@ public class InternalRagController {
         docService.purge(docId, userId);
         log.info("[InternalRag] /internal/doc/{}/purge by={}", docId, userId);
         return Map.of("docId", docId, "purged", true);
+    }
+
+    /**
+     * P9：从 Milvus 反查全部切片并全量重建 BM25 索引。
+     * ----------------------------------------------------------------------------
+     * 用途：bm25 持久化文件丢失/损坏、或存量数据未走持久化链路时的一次性重建。
+     * 幂等：重建会先清空内存索引再按 Milvus 现状灌入，最后原子落盘（开关关闭时只重建内存）。
+     */
+    @PostMapping("/bm25/rebuild")
+    public Map<String, Object> rebuildBm25() {
+        long begin = System.currentTimeMillis();
+        int chunks = docService.rebuildBm25Index();
+        long cost = System.currentTimeMillis() - begin;
+        int indexed = bm25Index.size();
+        log.info("[InternalRag] /internal/bm25/rebuild 完成 反查切片={} 索引切片={} 版本={} 耗时={}ms",
+                chunks, indexed, bm25Index.indexVersion(), cost);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("rebuilt", true);
+        body.put("chunks", indexed);
+        body.put("version", bm25Index.indexVersion());
+        body.put("elapsedMs", cost);
+        return body;
+    }
+
+    /**
+     * P9：BM25 持久化 + 摄入去重状态（供 scripts/rag-retrieval-mode.ps1 status 采集）。
+     */
+    @GetMapping("/bm25/status")
+    public Map<String, Object> bm25Status() {
+        Map<String, Object> body = new LinkedHashMap<>();
+        Map<String, Object> bm25 = new LinkedHashMap<>();
+        bm25.put("indexedChunks", bm25Index.size());
+        bm25.put("indexVersion", bm25Index.indexVersion());
+        bm25.put("persistEnabled", bm25Index.persistEnabled());
+        bm25.put("persistFile", bm25Index.persistFile());
+        body.put("bm25", bm25);
+        Map<String, Object> dedup = new LinkedHashMap<>();
+        if (dedupService != null) {
+            dedup.put("enabled", dedupService.enabled());
+            dedup.put("force", dedupService.force());
+            dedup.put("chunkSimilarityThreshold", dedupService.chunkSimilarityThreshold());
+            dedup.put("registeredDocs", dedupService.registeredDocs());
+            dedup.put("storeFile", dedupService.storeFile());
+        } else {
+            dedup.put("enabled", false);
+            dedup.put("registeredDocs", 0);
+            dedup.put("storeFile", null);
+        }
+        body.put("dedup", dedup);
+        return body;
     }
 
     /**

@@ -7,6 +7,7 @@
 > 2026-10-21 追加：**P6 Nacos 容器端口规范化 + 双模式开关完成**（容器内 8848/8080 官方默认，宿主仍 18848/18849；`nacos.docker-mode` 或 `NACOS_DOCKER_MODE` 一键切换容器/外部，168 测试全绿，docker 模式 E2E 10/10），详见 docs/nacos-container-guide.md。
 > 2026-10-22 追加：**P7 Milvus 容器标准化 + 向量库双模式完成**（命名卷 rag-milvus-data、健康检查/重启策略/限额 2GiB·4CPU、`milvus.docker-mode` 双模式、Nacos 动态下发 rag.milvus.uri 热刷新、182 测试全绿、docker/local 两模式 E2E 各 10/10），详见 docs/docker-isolation.md §13 与 SESSION_STATE 文末章节。
 > 2026-10-26 追加：**P8 RAG 混合检索 + 重排链路 + 全参数 Nacos 热刷新完成**（向量+BM25 双路召回 → RRF/加权融合 → 内容去重 → BGE-M3 重排；15 个 `rag.retrieval.*` 参数全部 Nacos 热刷新免重启；三级降级 + 重排熔断；216 测试全绿、E2E 连跑 3 次 10/10；修复「片段只截前缀」导致的间歇性「暂未找到」），详见 docs/docker-isolation.md §14 与 docs/nacos-container-guide.md §12。
+> 2026-10-30 追加：**P9 文档摄入哈希去重 + BM25 持久化完成**（文档级 sha256 + 切片级 Jaccard 双级去重、BM25 快照落 `data/bm25/bm25-index.tsv` 重启 17ms 恢复、4 个开关 Nacos 热生效、252 测试全绿、E2E 连跑 3 次 10/10），详见 docs/docker-isolation.md §15 / docs/nacos-container-guide.md §13 / docs/adr/ADR-02-bm25-persistence.md。
 
 ---
 
@@ -54,6 +55,7 @@
 2. 现场核对（**2026-10-20 Nacos 容器化后新基线；更早基线：隔离期 6 容器 + 本地 Nacos；2026-10-17 为 18080/18081/18082 + 5 容器**）：`git -C D:\C_Userfiles\desktop\DSH\agent status -sb` 应干净；分支 feature/distributed-agent；三服务端口 **18180(gateway)/18181(agent)/18182(rag)**（宿主 jar 进程）；**7 容器** healthy（mysql/redis/minio/milvus/rabbitmq/seata/**nacos**，全部入 rag-agent-net，零匿名卷，8 个命名卷）；Nacos = 容器 **rag-nacos**（宿主 18848 主 / 18849 控制台 / 19848 gRPC，容器内 8848/8080/9848，IP 动态分配（当前 172.20.0.2），admin nacos/nacos；`nacos.docker-mode` 开关默认 true）；未起 Nacos 时用 gateway local 单进程模式仍可跑 e2e。详见 docs/docker-isolation.md §12。
    - **P7 基线（2026-10-22）**：Milvus 持久化为命名卷 **rag-milvus-data**（非裸目录，删容器重建不丢向量），健康检查/重启策略/限额 2GiB·4CPU；`milvus.docker-mode`（默认 true=项目容器 127.0.0.1:19531，false=原本地 19530，可用 `MILVUS_EXTERNAL_URI` 覆盖）；地址优先级 MILVUS_URI > Nacos > yml > 模式默认；Nacos 改 `rag.milvus.uri` 热生效（`@RefreshScope` 重建客户端，日志 `[MilvusConfig] (re)build`）。详见 §13 与 docs/nacos-container-guide.md §11。
    - **P8 基线（2026-10-26）**：检索链路默认 `hybrid=true`（向量 20 + BM25 20 → `rrf` 融合 → 内容去重 → `bge-m3` 重排 topN=5），15 个 `rag.retrieval.*` 键由 Nacos 热刷新（`retrieval-settings` 为 `@RefreshScope`，日志锚点 `[RetrievalConfig] 配置热刷新生效（免重启）` 与 `[RetrievalPipeline] 融合内容去重 …`）；开关 `rag.retrieval.hybrid.enabled=false` 即回退 P7 纯向量；运维脚本 `scripts/rag-retrieval-mode.ps1`（status/hybrid-on/hybrid-off/rerank-on/rerank-off/publish/reset）；测试基线 **216**；gateway 单进程只订阅 `rag-gateway.yaml`。详见 §14 与 docs/nacos-container-guide.md §12。
+   - **P9 基线（2026-10-30）**：摄入层双级去重（文档全文 sha256 命中存活文档直接返回既有 DTO，不写 MinIO/不建行/不新增切片；切片级精确 hash 或 3-gram Jaccard≥0.98 折叠并重编号）；BM25 由进程内存改为**本地文件快照** `data/bm25/bm25-index.tsv`（`#BM25PERSIST`，version=内容 sha256 前 12 位，临时文件+ATOMIC_MOVE），启动 `@PostConstruct` 恢复（实测 143 片 17ms），并可 `POST /internal/bm25/rebuild` 从 Milvus 全量反查兜底；去重登记册 `data/ingest/doc-hashes.tsv`（`#INGESTDEDUP`，按 owner+存活校验，软删后自动摘除）；四个开关 `rag.ingest.dedup.enabled`/`force`/`chunk-similarity-threshold`、`rag.bm25.persist.enabled` 全部 Nacos 热生效（实时读 Environment，无懒刷新）；测试基线 **252**；`data/` 已 gitignore。详见 docs/docker-isolation.md §15、docs/nacos-container-guide.md §13、docs/adr/ADR-02-bm25-persistence.md。
 3. 执行 Agent `o_000EMjKVCtT` 可唤醒复用（idle-resumable，P1–P4-2 均已闭环；如任务规模需要直接 send_message 唤醒，或 peek_task_progress 查进度）。
 4. 待命口令：P5 收尾项（Seata db 存储+集群 + mTLS、Sentinel 容器化）；Nacos 容器化已于 2026-10-20 闭环；main 分支新任务仅限 bug 修复/文档微调。
 5. 用户新指令正常处理；遇需用户决策的分叉先报告。
@@ -285,3 +287,60 @@
 
 - 提交：`P8: RAG混合检索+重排链路+全参数Nacos热刷新（15参数/rrf融合/内容去重/三级降级/熔断）`
 - 分支：`feature/distributed-agent`；`main` 保持 `b65c475` 未动。
+---
+
+## P9 文档摄入哈希去重 + BM25 持久化（2026-10-30）
+
+- 动机：P8 遗留风险 1（86 份同内容「员工手册」副本导致指标饱和）与风险 2（BM25 纯进程内、重启归零）。
+- 交付：文档级 + 切片级双级去重；BM25 快照持久化 + 启动恢复 + 全量重建接口；4 个 Nacos 热生效开关；运维脚本 5 个新模式。
+
+### 设计要点
+
+| 关注点 | 做法 |
+|---|---|
+| 文档级去重 | 解析文本 sha256，命中「存活文档 + 同 owner」且未开 force → 直接返回既有 DocDTO（duplicate=true），零副作用 |
+| 切片级去重 | chunk 文本精确 hash，或 3-gram Jaccard ≥ 0.98 视为重复；折叠后重编号 0..n-1，未折叠的照常向量化 |
+| 登记册 | data/ingest/doc-hashes.tsv（#INGESTDEDUP），查找时校验文档存活，软删/清除自动摘除 → 支持删除后重新上传 |
+| BM25 快照 | data/bm25/bm25-index.tsv（#BM25PERSIST + version），只存切片正文，加载时重建倒排；写入原子替换 |
+| 兜底 | POST /internal/bm25/rebuild 从 Milvus 分页反查全量重建（实测 143 片 115ms） |
+| 开关 | 4 键实时读 Environment，Nacos 下发 1–2 秒内下一次上传即生效，无需重启、无需 @RefreshScope |
+| 兼容 | 不动 P8 检索/融合/重排/热刷新代码，不动 Milvus 集合结构，DocDTO 仅新增字段 |
+
+### 门禁核验
+
+| 门禁 | 结果 | 证据 |
+|---|---|---|
+| ① 重复上传拦截 | ✅ | 二次上传「员工手册.txt」→ duplicate=true、duplicateOfDocId=157、Milvus 计数不变；日志「重复文档拦截 … 跳过入库」 |
+| ② 切片级折叠 | ✅ | 同段 600 字重复 3 次的文档：原始 4 片 → 入库 2 片，foldedChunks=2 |
+| ③ 重启加载一致 | ✅ | 重启前后同问句 top3 与重排结果逐项一致；「索引加载完成…切片数=4 版本=1a05d738d4de 耗时=3ms」；143 片加载 17ms |
+| ④ 双开关回退 P8 | ✅ | dedup=false + persist=false → 新 docId=159、Milvus +2、data 文件 mtime 不再变化；重新开启后又变回 duplicate=true |
+| ⑤ 单测零回归 | ✅ | mvn -B -o test：**252**（216 + 36），FAIL=0 ERR=0 SKIP=0 |
+| ⑥ 网络/匿名卷 | ✅ | 7 容器 healthy 且仅挂 rag-agent-net；rag-milvus 仅挂 rag-milvus-data；本项目匿名卷 0 |
+| ⑦ 存量兼容 | ✅ | 存量 143 片向量与集合结构未变；bm25-index-rebuild 后旧文档问句恢复命中，无需重新向量化 |
+| ⑧ 运维脚本 | ✅ | status 展示 19 键 + 索引/登记册实况；dedup-off/on、bm25-persist-off/on、bm25-index-rebuild 实测 |
+| ⑨ 文档 | ✅ | docker-isolation §15、nacos-container-guide §13、ADR-02、本节 |
+| E2E | ✅ | scripts/e2e-demo.ps1 连跑 3 次均 PASS=10 FAIL=0（第 2、3 次走重复命中分支仍返回 PROCESSED） |
+
+### 本轮踩坑（下次避免）
+
+1. **mvn package 前先杀占用 target/*.jar 的 java**，否则 spring-boot repackage 重命名 jar.original 失败。
+2. **Start-Process 起的 java 会随父 pwsh 退出被回收**：必须用后台 job 直接跑 java，日志用文件重定向。
+3. **PowerShell 7 的 *> 按 UTF-8 解码 native 输出**，而 Java 控制台默认 GBK → 日志中文变 U+FFFD。启动前设 [Console]::OutputEncoding=UTF8 + JAVA_TOOL_OPTIONS=-Dfile.encoding=UTF-8。
+4. **读运行中日志必须 FileStream(FileShare.ReadWrite)**，Get-Content/ReadAllLines 会报「文件被占用」。
+5. **Nacos 单机约 1s 读后写延迟**：连续两次下发后立即回读会拿到上一版（曾丢受管键）；脚本已改为发布后回读长度校验（10×300ms）。
+6. **/internal/ 接口除 X-Internal-Token 外还需用户态 X-Auth-Token**（网关鉴权在前），否则 code=1002「未携带 X-Auth-Token」。
+7. **去重必须放行已软删文档**：登记册查找要做「文档存活」校验，否则 E2E 第 6 步（删除后重新上传同内容一次性文档）会失败。
+8. 写文档时避免在 JS 模板串里混三反引号围栏与 ${}，改用 ~~~ 围栏。
+
+### 遗留风险
+
+1. 登记册与 BM25 快照均为全量重写（143 片 7KB/13ms）；文档上万后需增量/分段方案。
+2. 去重按 owner 隔离，跨用户不复用向量。
+3. 相似度阈值 0.98 保守，仅折叠近乎逐字相同的切片。
+4. 快照存正文而非倒排，加载需重建（143 片 17ms）。
+5. 回收站无「恢复」入口，撤销删除不会恢复去重登记。
+
+### Git
+
+- 提交：P9: 文档摄入哈希去重+BM25持久化
+- 分支：feature/distributed-agent；main 保持 b65c475 未动。

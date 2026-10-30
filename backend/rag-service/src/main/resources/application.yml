@@ -72,6 +72,25 @@ rag:
     database: ${MILVUS_DATABASE:default}
     shards-num: ${MILVUS_SHARDS_NUM:1}
     connect-timeout-ms: 5000
+  # ---------- P9 摄入层哈希去重 ----------
+  # 文档级（全文规范化 hash）+ chunk 级（同文档内切片 hash/Jaccard 折叠）双校验；
+  # 开关关闭时完全回退 P8 行为（不去重、不写登记册）。Nacos 可热刷新 rag.ingest.dedup.enabled。
+  ingest:
+    dedup:
+      enabled: ${RAG_INGEST_DEDUP_ENABLED:true}
+      # 强制覆盖：true=即使命中重复也照常入库（运维补偿用，默认关闭）
+      force: ${RAG_INGEST_DEDUP_FORCE:false}
+      # 登记册目录（相对进程工作目录），文件 doc-hashes.tsv
+      dir: ${RAG_INGEST_DEDUP_DIR:data/ingest}
+      # chunk 级折叠阈值：字符 3-gram Jaccard 相似度 ≥ 该值视为同一片段（0~1）
+      chunk-similarity-threshold: ${RAG_INGEST_DEDUP_CHUNK_SIM:0.98}
+  # ---------- P9 BM25 索引本地文件持久化 ----------
+  # 进程重启后直接加载快照，无需重新上传文档；原子写（临时文件 + ATOMIC_MOVE）。
+  bm25:
+    persist:
+      enabled: ${RAG_BM25_PERSIST_ENABLED:true}
+      # 快照目录（相对进程工作目录），文件 bm25-index.tsv
+      dir: ${RAG_BM25_PERSIST_DIR:data/bm25}
   minio:
     endpoint: http://localhost:19000
     access-key: minioadmin

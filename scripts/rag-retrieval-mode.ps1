@@ -17,8 +17,15 @@
 
   脚本只维护自己的一段「受管配置块」（末尾以注释标记），不会破坏 Nacos 中已有内容。
 
+  P9 扩展（摄入去重 + BM25 持久化，同样是 Nacos 热刷新开关）：
+    dedup-on / dedup-off            -> rag.ingest.dedup.enabled（关闭后回退 P8：不去重）
+    bm25-persist-on / bm25-persist-off -> rag.bm25.persist.enabled（关闭后回退 P8：纯内存索引）
+    bm25-index-rebuild              -> 调用 gateway/rag 的 POST /internal/bm25/rebuild（从 Milvus 反查全部切片重建）
+    status 额外展示：开关生效值 + 进程内索引切片数/版本/文件 + 登记册文档数
+
 .PARAMETER Mode
-  status | hybrid-on | hybrid-off | rerank-on | rerank-off | publish
+  status | hybrid-on | hybrid-off | rerank-on | rerank-off | publish | reset
+  dedup-on | dedup-off | bm25-persist-on | bm25-persist-off | bm25-index-rebuild
 
 .PARAMETER Set
   publish 模式下的键值对数组，格式 'rag.retrieval.xxx=值'。
@@ -43,12 +50,14 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('status', 'hybrid-on', 'hybrid-off', 'rerank-on', 'rerank-off', 'publish', 'reset')]
+    [ValidateSet('status', 'hybrid-on', 'hybrid-off', 'rerank-on', 'rerank-off', 'publish', 'reset',
+        'dedup-on', 'dedup-off', 'bm25-persist-on', 'bm25-persist-off', 'bm25-index-rebuild')]
     [string]$Mode = 'status',
     [string[]]$Set,
     [string]$NacosAddr,
     [string]$DataId = 'rag-gateway.yaml',
-    [string]$BaseUrl = 'http://127.0.0.1:18180'
+    [string]$BaseUrl = 'http://127.0.0.1:18180',
+    [string]$UserToken = $env:RAG_USER_TOKEN
 )
 
 $ErrorActionPreference = 'Stop'
@@ -73,7 +82,12 @@ $script:KnownKeys = @(
     'rag.retrieval.rerank.breaker-threshold',
     'rag.retrieval.rerank.breaker-cooldown-seconds',
     'rag.retrieval.fallback.vector-only',
-    'rag.retrieval.reranker'
+    'rag.retrieval.reranker',
+    # ---- P9：摄入去重 + BM25 持久化（关闭即回退 P8 行为）----
+    'rag.ingest.dedup.enabled',
+    'rag.ingest.dedup.force',
+    'rag.ingest.dedup.chunk-similarity-threshold',
+    'rag.bm25.persist.enabled'
 )
 
 # 默认值（与三份 application.yml 的 P8 段一致；status 用于展示「未下发时的生效值」）
@@ -93,6 +107,30 @@ $script:Defaults = [ordered]@{
     'rag.retrieval.rerank.breaker-cooldown-seconds' = '30'
     'rag.retrieval.fallback.vector-only'            = 'true'
     'rag.retrieval.reranker'                        = 'demo'
+    'rag.ingest.dedup.enabled'                      = 'true'
+    'rag.ingest.dedup.force'                        = 'false'
+    'rag.ingest.dedup.chunk-similarity-threshold'   = '0.98'
+    'rag.bm25.persist.enabled'                      = 'true'
+}
+
+# 内部鉴权令牌（对应 rag.internal.token 默认值；/internal/* 端点必需）
+$script:InternalToken = if ($env:RAG_INTERNAL_TOKEN) { $env:RAG_INTERNAL_TOKEN } else { 'rag-internal-2026' }
+
+# P9 运行态查询：GET /internal/bm25/status（进程内索引 + 去重登记册实况）
+function Get-Bm25Status([string]$baseUrl) {
+    if ([string]::IsNullOrWhiteSpace($UserToken)) { return $null }
+    try {
+        return Invoke-RestMethod -Uri "$baseUrl/internal/bm25/status" -TimeoutSec 5 -ErrorAction Stop -Headers @{ 'X-Internal-Token' = $script:InternalToken; 'X-Auth-Token' = $UserToken }
+    } catch {
+        return $null
+    }
+}
+
+# P9 索引重建：POST /internal/bm25/rebuild（从 Milvus 反查全部切片，重建并落盘）
+function Invoke-Bm25Rebuild([string]$baseUrl) {
+    if ([string]::IsNullOrWhiteSpace($UserToken)) { throw "重建需要 -UserToken（/internal/bm25/rebuild 同时要求 X-Auth-Token 与 X-Internal-Token）" }
+    $resp = Invoke-RestMethod -Uri "$baseUrl/internal/bm25/rebuild" -Method Post -TimeoutSec 120 -ErrorAction Stop -Headers @{ 'X-Internal-Token' = $script:InternalToken; 'X-Auth-Token' = $UserToken }
+    return $resp
 }
 
 $nacosBase = 'http://' + ($(if ($NacosAddr) { $NacosAddr } elseif ($env:NACOS_DOCKER_ADDR) { $env:NACOS_DOCKER_ADDR } else { '127.0.0.1:18848' }))
@@ -175,6 +213,14 @@ function Publish-Overrides([hashtable]$overrides) {
     Write-Host "----- 受管块（本次下发） -----" -ForegroundColor DarkGray
     ($body -join "`n") -split "`n" | ForEach-Object { Write-Host ('  ' + $_) }
     if (-not (Set-NacosConfig $nacosBase $DataId $new)) { throw "Nacos 发布失败：$nacosBase dataId=$DataId" }
+    # Nacos 单机亦存在 ~1s 的读后写延迟：连续下发时若立即回读会拿到上一版（导致受管块丢键），这里做一次带重试的确认
+    $verified = $false
+    for ($i = 0; $i -lt 10; $i++) {
+        Start-Sleep -Milliseconds 300
+        $cur = Get-NacosConfig $nacosBase $DataId
+        if ($null -ne $cur -and $cur.Length -eq $new.Length) { $verified = $true; break }
+    }
+    if (-not $verified) { Write-Host "[RetrievalMode] 警告：回读长度与写入不一致（Nacos 读延迟？），请用 -Mode status 复核" -ForegroundColor DarkYellow }
     Write-Host "[RetrievalMode] 已发布，共 $($body.Count - 2) 项；服务侧应打印 '[RetrievalConfig] 配置热刷新生效（免重启）'" -ForegroundColor Green
     Write-Host "[RetrievalMode] 判据：下一请求日志出现 '[RetrievalPipeline] ... hybrid=... 策略=... 向量N片 BM25M片' 即为新参数生效" -ForegroundColor DarkGray
 }
@@ -184,6 +230,21 @@ switch ($Mode) {
     'hybrid-off' { Publish-Overrides @{ 'rag.retrieval.hybrid.enabled' = 'false' } }
     'rerank-on'  { Publish-Overrides @{ 'rag.retrieval.rerank.enabled' = 'true' } }
     'rerank-off' { Publish-Overrides @{ 'rag.retrieval.rerank.enabled' = 'false' } }
+    'dedup-on'  { Publish-Overrides @{ 'rag.ingest.dedup.enabled' = 'true' } }
+    'dedup-off' { Publish-Overrides @{ 'rag.ingest.dedup.enabled' = 'false' } }
+    'bm25-persist-on'  { Publish-Overrides @{ 'rag.bm25.persist.enabled' = 'true' } }
+    'bm25-persist-off' { Publish-Overrides @{ 'rag.bm25.persist.enabled' = 'false' } }
+    'bm25-index-rebuild' {
+        Write-Host "[RetrievalMode] 触发 BM25 索引重建：POST $BaseUrl/internal/bm25/rebuild" -ForegroundColor Cyan
+        try {
+            $resp = Invoke-Bm25Rebuild $BaseUrl
+            Write-Host ("  重建完成：rebuilt={0} chunks={1} version={2} elapsedMs={3}" -f $resp.rebuilt, $resp.chunks, $resp.version, $resp.elapsedMs) -ForegroundColor Green
+        } catch {
+            Write-Host "  (重建失败：$($_.Exception.Message))" -ForegroundColor Red
+            throw
+        }
+        Write-Host "[RetrievalMode] 判据：日志出现 '[Bm25Persist] 已落盘 ... chunks=N version=...' 且 /internal/bm25/status 的 version 同步变化" -ForegroundColor DarkGray
+    }
     'reset' {
         # 清除本脚本下发的受管块，回到「未下发」状态（服务端回落到 yml 默认值）
         $old = Get-NacosConfig $nacosBase $DataId
@@ -235,10 +296,29 @@ switch ($Mode) {
         Write-Host "----- gateway 健康探测 $BaseUrl/api/health -----" -ForegroundColor DarkGray
         try {
             $health = Invoke-RestMethod -Uri "$BaseUrl/api/health" -TimeoutSec 5 -ErrorAction Stop
-            Write-Host ("  status={0} services={1}" -f $health.status, (($health.services.PSObject.Properties | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ', '))
+            $hv = if ($null -ne $health.data) { $health.data } else { $health }
+            Write-Host ("  status={0} services={1}" -f $hv.status, (($hv.services.PSObject.Properties | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ', '))
         } catch {
             Write-Host "  (gateway 未运行或不可达)" -ForegroundColor DarkYellow
         }
-        Write-Host "[RetrievalMode] 日志判据：'[RetrievalConfig] 初始化检索参数: hybrid=...'（启动）；'[RetrievalConfig] 配置热刷新生效（免重启）'（下发）" -ForegroundColor DarkGray
+        Write-Host "----- P9 摄入去重 / BM25 持久化 -----" -ForegroundColor DarkGray
+        $dedupOn = Resolve-Effective $cfg 'rag.ingest.dedup.enabled'
+        $dedupForce = Resolve-Effective $cfg 'rag.ingest.dedup.force'
+        $sim = Resolve-Effective $cfg 'rag.ingest.dedup.chunk-similarity-threshold'
+        $persistOn = Resolve-Effective $cfg 'rag.bm25.persist.enabled'
+        Write-Host ("  {0,-46} = {1,-8} [文档+chunk 两级哈希去重]" -f 'rag.ingest.dedup.enabled', $dedupOn)
+        Write-Host ("  {0,-46} = {1,-8} [true=重复文档强制重摄入]" -f 'rag.ingest.dedup.force', $dedupForce)
+        Write-Host ("  {0,-46} = {1,-8} [chunk 相似折叠阈值]" -f 'rag.ingest.dedup.chunk-similarity-threshold', $sim)
+        Write-Host ("  {0,-46} = {1,-8} [true=落盘 data/bm25, 重启即加载]" -f 'rag.bm25.persist.enabled', $persistOn)
+        $live = Get-Bm25Status $BaseUrl
+        if ($null -eq $live) {
+            Write-Host "  (运行态不可达：/internal/bm25/status 需要 X-Internal-Token 且服务已启动)" -ForegroundColor DarkYellow
+        } else {
+            Write-Host ("  进程内索引：indexedChunks={0} version={1} persistEnabled={2}" -f $live.bm25.indexedChunks, $live.bm25.indexVersion, $live.bm25.persistEnabled)
+            Write-Host ("  持久化文件：{0}" -f $live.bm25.persistFile)
+            Write-Host ("  去重登记册：enabled={0} force={1} threshold={2} registeredDocs={3}" -f $live.dedup.enabled, $live.dedup.force, $live.dedup.chunkSimilarityThreshold, $live.dedup.registeredDocs)
+            Write-Host ("  登记册文件：{0}" -f $live.dedup.storeFile)
+        }
+        Write-Host "[RetrievalMode] 日志判据：'[RetrievalConfig] 初始化检索参数: hybrid=...'（启动）；'[IngestDedup] ... hash 命中'（去重）；'[Bm25Persist] 已加载 ... chunks=N'（重启加载）" -ForegroundColor DarkGray
     }
 }

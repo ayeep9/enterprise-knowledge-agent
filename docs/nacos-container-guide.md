@@ -443,3 +443,76 @@ Refresh keys changed: [rag.retrieval.vector.top-k, ...]
 ```
 
 如需彻底回退代码：`git revert <P8 hash>` 后重新打包重启，Nacos 中残留的 `rag.retrieval.*` 键在无绑定类时被忽略，不影响启动。
+
+---
+
+## 13. P9 新增配置键：摄入去重与 BM25 持久化（2026-10-30）
+
+### 13.1 四个键
+
+| 键 | 默认 | 类型 | 生效方式 |
+| --- | --- | --- | --- |
+| rag.ingest.dedup.enabled | true | 开关 | 实时读取 Environment，下发后下一次上传即生效 |
+| rag.ingest.dedup.force | false | 开关 | 同上（true = 重复文档强制重新摄入） |
+| rag.ingest.dedup.chunk-similarity-threshold | 0.98 | 浮点（0.5–1.0） | 同上（切片近似折叠阈值） |
+| rag.bm25.persist.enabled | true | 开关 | 同上（关 = 纯内存，P8 行为） |
+
+对应 yml 段（gateway 与 rag 两份 application.yml 均已加入，agent 无需）：
+
+~~~yaml
+rag:
+  ingest:
+    dedup:
+      enabled: ${RAG_INGEST_DEDUP_ENABLED:true}
+      force: ${RAG_INGEST_DEDUP_FORCE:false}
+      chunk-similarity-threshold: ${RAG_INGEST_DEDUP_CHUNK_SIM:0.98}
+      dir: ${RAG_INGEST_DEDUP_DIR:data/ingest}
+  bm25:
+    persist:
+      enabled: ${RAG_BM25_PERSIST_ENABLED:true}
+      dir: ${RAG_BM25_PERSIST_DIR:data/bm25}
+~~~
+
+### 13.2 dataId 与作用范围
+
+与 P8 相同：gateway 单进程只订阅 `rag-gateway.yaml`；分布式三进程部署时 rag-service 需同时下发 `rag-rag.yaml`，agent 侧无这些键。
+
+### 13.3 下发与生效判据
+
+~~~powershell
+# 关闭去重（回退 P8 行为）
+.\scripts\rag-retrieval-mode.ps1 -Mode dedup-off
+
+# 关闭 BM25 持久化（回退纯内存）
+.\scripts\rag-retrieval-mode.ps1 -Mode bm25-persist-off
+
+# 查看生效值与来源
+.\scripts\rag-retrieval-mode.ps1 -Mode status -UserToken $tok
+~~~
+
+判据（三条都要看）：
+
+1. 日志出现 `Refresh keys changed: [rag.ingest.dedup.enabled]`（或对应键）；
+2. `status` 中该键显示 `=false [Nacos(受管块)]`（来源列写明 Nacos）；
+3. 行为证据：去重关闭后上传同一文档会新建 docId 且 Milvus 计数 +N、data/ 目录文件 mtime 不再变化。
+
+> 注意：这两个开关**不是** @RefreshScope Bean，而是每次请求实时读 Environment，所以没有「懒重建」问题；但 Nacos 单机存在约 1s 读后写延迟，脚本已内置回读长度校验。
+
+### 13.4 持久化文件位置
+
+| 文件 | 内容 | 说明 |
+| --- | --- | --- |
+| data/ingest/doc-hashes.tsv | 去重登记册（#INGESTDEDUP） | 全量重写 + 原子替换 |
+| data/bm25/bm25-index.tsv | BM25 快照（#BM25PERSIST，含 version） | 全量重写 + 原子替换 |
+
+两目录已加入 .gitignore（运行期数据不进仓库）；容器化部署时若要跨重启保留，需把项目 data 目录挂成命名卷（当前单进程 gateway 直接落在工作目录，未容器化，故不涉及）。
+
+### 13.5 回滚
+
+~~~powershell
+.\scripts\rag-retrieval-mode.ps1 -Mode dedup-off
+.\scripts\rag-retrieval-mode.ps1 -Mode bm25-persist-off
+.\scripts\rag-retrieval-mode.ps1 -Mode reset     # 复原 rag-gateway.yaml 原始 252 字节
+~~~
+
+或 `git revert <P9 hash>` 后重打包；旧代码不读 data/ 下两个文件，残留文件无副作用。

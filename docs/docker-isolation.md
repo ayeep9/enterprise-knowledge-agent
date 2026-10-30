@@ -782,3 +782,143 @@ cd backend; mvn -B -q package -DskipTests
 3. **重排依赖 Ollama bge-m3**：Ollama 不可用时走熔断+降级，问答仍可用但排序质量下降；生产建议把重排服务独立部署并加超时。
 4. **参数热刷新只覆盖单进程**：gateway 单进程只订阅 `rag-gateway.yaml`；分布式三进程部署时需对 `rag-rag.yaml`、`rag-agent.yaml` 同步下发。
 5. **评测集与语料脱节**：`eval/demo.json` 的 `expectedDocIds` 仍指向历史种子 docId（1/2/3），当前库内已不存在，`POST /api/eval/run` 的 KB 指标恒为 0；P8 的精度证据改用检索层 A/B 脚本，评测集需后续按真实语料重建。
+
+---
+
+## 15. P9：文档摄入哈希去重 + BM25 持久化（2026-10-30）
+
+> 目标：收口 P8 遗留风险 1、2 —— ①重复上传同内容文档导致库内累积内容副本（检索指标饱和）；②BM25 索引纯进程内，重启归零、混合检索退化成纯向量。改造只落在**摄入层与索引层**，不动 P8 检索/融合/重排/热刷新链路，不动 Milvus 集合结构。
+
+### 15.1 链路总览
+
+~~~text
+POST /api/docs/upload
+  └─ 解析文本 → 文档全文 sha256
+       ├─ 命中存活文档且未开 force → 直接返回既有 DocDTO（duplicate=true/foldedChunks=0）
+       │    不写 MinIO、不建 documents 行、Milvus 与 BM25 均不新增切片
+       └─ 未命中 → 分块 → 切片级折叠（精确 hash 或 3-gram Jaccard ≥ 阈值，重编号 0..n-1）
+            → Milvus 向量入库 + BM25 索引
+            → 登记册落盘 data/ingest/doc-hashes.tsv
+            → BM25 快照落盘 data/bm25/bm25-index.tsv
+~~~
+
+两级去重：**文档级**（全文 hash，整篇跳过）+ **切片级**（chunk 文本 hash/近似相似度，篇内折叠）。相似度折叠解决「同段正文换标点后 hash 不同」的漏判。
+
+### 15.2 BM25 持久化选型
+
+| 方案 | 结论 | 理由 |
+| --- | --- | --- |
+| 本地文件快照（**采用**） | ✅ | 零新增依赖/容器、原子替换、与当前单进程 gateway 形态一致；恢复只需一次磁盘读（143 片 17ms） |
+| Redis / MySQL 存索引 | ❌ | 新增 Schema 与读写放大，检索路径引入网络 RTT，违背「不改业务链路」 |
+| 启动时从 Milvus 全量反查重建 | 兜底（POST /internal/bm25/rebuild） | 需重新分词全部切片（143 片 115ms），语料大后成本线性上升，适合快照损坏/迁移 |
+
+快照格式（TSV，首行元数据，正文 base64url 避免制表符/换行污染）：
+
+~~~text
+#BM25PERSIST   v1   rows=143   version=deef5eb4dc6d   at=2026-10-30T20:18:41
+157   0   <base64url(title)>   <base64url(content)>
+~~~
+
+version = 快照内容 sha256 前 12 位；写入用临时文件 + ATOMIC_MOVE，进程被杀不会留半截文件。
+
+登记册 data/ingest/doc-hashes.tsv（表头 #INGESTDEDUP）：docId / owner(base64) / 文档hash / 切片hash列表 / 登记时间，同样原子写。查找时校验「文档仍存活」，已软删/已清除的登记自动摘除 —— 因此**软删除后可重新上传同一文档**（E2E 第 6 步依赖此语义）。
+
+### 15.3 配置项
+
+| 键 | 默认 | 环境变量 | 说明 |
+| --- | --- | --- | --- |
+| rag.ingest.dedup.enabled | true | RAG_INGEST_DEDUP_ENABLED | 关 = 完全回退 P8（不去重/不登记/不落盘） |
+| rag.ingest.dedup.force | false | RAG_INGEST_DEDUP_FORCE | true = 重复文档强制重新摄入 |
+| rag.ingest.dedup.chunk-similarity-threshold | 0.98 | RAG_INGEST_DEDUP_CHUNK_SIM | 切片近似折叠阈值（Jaccard，clamp 0.5–1.0） |
+| rag.ingest.dedup.dir | data/ingest | RAG_INGEST_DEDUP_DIR | 登记册目录 |
+| rag.bm25.persist.enabled | true | RAG_BM25_PERSIST_ENABLED | 关 = 纯内存（P8 行为） |
+| rag.bm25.persist.dir | data/bm25 | RAG_BM25_PERSIST_DIR | 快照目录 |
+
+四个开关键均可经 Nacos 下发（rag-gateway.yaml / rag-rag.yaml）**免重启**生效：服务每次读取时实时取 Environment 值，不依赖 @RefreshScope；实测下发后 1–2 秒内下一次上传即按新开关执行。
+
+### 15.4 代码落点
+
+| 文件 | 作用 |
+| --- | --- |
+| backend/rag-service/src/main/java/com/rag/rag/ingest/IngestDedupService.java | 哈希/相似度折叠/命中查找/登记（documentHash、chunkHash、findLiveDuplicate、foldChunks、register/unregister） |
+| backend/rag-service/src/main/java/com/rag/rag/ingest/DocHashStore.java | 登记册 TSV 读写（原子替换；开关关闭时不登记不落盘） |
+| backend/rag-service/src/main/java/com/rag/rag/retrieve/Bm25PersistStore.java | 快照 save/load + 版本号 |
+| backend/rag-service/src/main/java/com/rag/rag/retrieve/Bm25Index.java | 新增 @PostConstruct restoreFromDisk()、rebuild(rows)、size()、indexVersion()；索引变更即落盘 |
+| backend/rag-service/src/main/java/com/rag/rag/doc/DocService.java | 上传入口文档级拦截；reindexFromMinio(doc, 预解析文本, 预计算hash) 做折叠+登记；软删/清除注销登记 |
+| backend/rag-service/src/main/java/com/rag/rag/internal/InternalRagController.java | 新增 POST /internal/bm25/rebuild、GET /internal/bm25/status（需 X-Internal-Token；经网关还需用户态 X-Auth-Token） |
+| backend/common-core/src/main/java/com/rag/common/dto/response/DocDTO.java | 新增 duplicate / duplicateOfDocId / foldedChunks（向后兼容） |
+| scripts/rag-retrieval-mode.ps1 | 新增 dedup-on/off、bm25-persist-on/off、bm25-index-rebuild；status 增列 4 键与索引/登记册实况 |
+
+日志锚点：[IngestDedup]（登记册加载、重复文档拦截、chunk 级去重折叠、登记文档）；[Bm25Persist]（索引加载完成 …切片数/版本/耗时、索引落盘完成 …）。
+
+### 15.5 门禁实测（2026-10-30）
+
+| 门禁 | 结果 | 证据 |
+| --- | --- | --- |
+| ① 重复上传拦截 | 通过 | 同一 员工手册.txt 二次上传：duplicate=true、duplicateOfDocId=157，Milvus 计数不变；日志「重复文档拦截 … 跳过入库：不写 MinIO / 不建文档行 / Milvus 与 BM25 不新增切片」 |
+| ② 切片级折叠 | 通过 | 同段 600 字正文重复 3 次的文档：原始 4 片 → 入库 2 片，foldedChunks=2；日志「chunk 级去重折叠 2 片（原始 4 → 入库 2，阈值 Jaccard≥0.98）」 |
+| ③ 重启加载且命中一致 | 通过 | 重启前后同一问句 BM25=4 片、top3 与重排结果逐项一致（157:0 / 59:0 / 158:1）；启动日志「索引加载完成…切片数=4 版本=1a05d738d4de 耗时=3ms」；全量重建后 143 片重启加载 17ms |
+| ④ 双开关关闭回退 P8 | 通过 | dedup=false + persist=false 后再次上传：dup=false、新 docId=159、Milvus +2，且日志再无落盘/登记，两个 data 文件 mtime 保持 20:14:36 不变 |
+| ⑤ 单测零回归 | 通过 | mvn -B -o test：**252**（基线 216 + 新增 36），FAIL=0 ERR=0 SKIP=0 |
+| ⑥ 网络/匿名卷 | 通过 | 7 个 rag-* 容器 healthy 且仅挂 rag-agent-net；rag-milvus 仅挂命名卷 rag-milvus-data；本项目匿名卷 0 |
+| ⑦ 存量兼容 | 通过 | 存量 143 片向量与 rag_chunks 结构未变；bm25-index-rebuild 反查全量重建 143 片（115ms），旧文档问句恢复命中，无需重新向量化 |
+| ⑧ 运维脚本 | 通过 | status 打印 19 键生效值+来源、indexedChunks/indexVersion/persistEnabled、registeredDocs；dedup-off/on、bm25-persist-off/on、bm25-index-rebuild 均实测生效 |
+| ⑨ 文档 | 通过 | 本节 + docs/nacos-container-guide.md §12 + docs/adr/ADR-02-bm25-persistence.md + SESSION_STATE.md |
+
+**E2E**：scripts/e2e-demo.ps1（base 18180）连跑 3 次，RUN1/RUN2/RUN3 均 PASS=10 FAIL=0 EXIT=0。第 2、3 次上传员工手册走「重复命中」分支仍返回 status=PROCESSED，证明去重不破坏既有 API 契约。
+
+### 15.6 运维命令
+
+~~~powershell
+# 查看 19 个键 + P9 两开关 + 进程内索引/登记册实况（运行态需用户态 token）
+$tok = (Invoke-RestMethod -Uri 'http://127.0.0.1:18180/api/auth/login' -Method Post `
+  -ContentType 'application/json' -Body '{"userId":"alice","password":"rag123456"}').data.token
+.\scripts\rag-retrieval-mode.ps1 -Mode status -UserToken $tok
+
+# 关/开去重（关闭即 P8 行为：允许重复入库）
+.\scripts\rag-retrieval-mode.ps1 -Mode dedup-off
+.\scripts\rag-retrieval-mode.ps1 -Mode dedup-on
+
+# 关/开 BM25 持久化
+.\scripts\rag-retrieval-mode.ps1 -Mode bm25-persist-off
+.\scripts\rag-retrieval-mode.ps1 -Mode bm25-persist-on
+
+# 从 Milvus 全量重建 BM25 索引并落盘（快照损坏/迁移/首次上线）
+.\scripts\rag-retrieval-mode.ps1 -Mode bm25-index-rebuild -UserToken $tok
+
+# 移除受管块，恢复 Nacos 原始 252 字节
+.\scripts\rag-retrieval-mode.ps1 -Mode reset
+~~~
+
+手工核验：
+
+~~~powershell
+Get-Content .\data\ingest\doc-hashes.tsv -TotalCount 1   # #INGESTDEDUP v1 entries=N
+Get-Content .\data\bm25\bm25-index.tsv -TotalCount 1     # #BM25PERSIST v1 rows=N version=xxx
+~~~
+
+> 脚本注意：Nacos 单机也有约 1s 读后写延迟，连续两次下发后立即回读会拿到上一版（曾导致受管块丢键）。脚本已内置「发布后回读长度一致」重试（最多 10×300ms）。
+
+### 15.7 回滚
+
+~~~powershell
+# 配置级（最快，不重启、不动数据）
+.\scripts\rag-retrieval-mode.ps1 -Mode dedup-off
+.\scripts\rag-retrieval-mode.ps1 -Mode bm25-persist-off
+# 或设 RAG_INGEST_DEDUP_ENABLED=false、RAG_BM25_PERSIST_ENABLED=false
+
+# 代码级
+git revert <P9 提交 hash>
+cd backend; mvn -B -q package -DskipTests
+# 重启 gateway / 三服务
+~~~
+
+回滚边界：P9 不涉及 docker-compose、容器、数据卷、数据库 Schema、Milvus 集合结构；data/ 两个文件即使保留也不会被旧代码读取（可安全删除）。已折叠的切片不会因回滚而恢复，但向量与检索结果不受影响。
+
+### 15.8 遗留与风险
+
+1. **登记册与快照都是全量重写**：每次登记/注销重写整份 doc-hashes.tsv（当前 2 条可忽略），BM25 快照每次索引变更整份重写（143 片约 7KB/13ms）。文档量上万后需改追加 + 压缩/分段。
+2. **去重按 owner 隔离**：不同用户上传同一文件各留一份（符合租户预期），跨用户复用向量尚未实现。
+3. **相似度阈值保守**：0.98 只折叠几乎逐字相同的切片；若需折叠「近似段落」可下调阈值，代价是可能误伤。
+4. **快照不含序列化倒排**：只存正文，加载后重建倒排（17ms/143 片）；语料规模上去后应改存倒排结构。
+5. **回收站撤销不恢复登记**：compensateSoftDelete/compensatePurge 只做注销；当前回收站无「恢复」入口，故未实现恢复登记。

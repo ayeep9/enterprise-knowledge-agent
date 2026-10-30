@@ -6,14 +6,17 @@ import io.milvus.v2.common.IndexParam;
 import io.milvus.v2.service.collection.request.LoadCollectionReq;
 import io.milvus.v2.service.vector.request.DeleteReq;
 import io.milvus.v2.service.vector.request.InsertReq;
+import io.milvus.v2.service.vector.request.QueryReq;
 import io.milvus.v2.service.vector.request.SearchReq;
 import io.milvus.v2.service.vector.request.data.FloatVec;
+import io.milvus.v2.service.vector.response.QueryResp;
 import io.milvus.v2.service.vector.response.SearchResp;
 import com.rag.rag.config.MilvusProperties;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -115,6 +118,53 @@ public class MilvusVectorStore {
                     String.valueOf(entity.getOrDefault("content", "")),
                     sr.getScore() == null ? 0f : sr.getScore()));
         }
+        return out;
+    }
+
+    /**
+     * P9：反查全部切片（BM25 持久化索引重建的数据源）。
+     * ------------------------------------------------------------------------
+     * 为什么从 Milvus 反查而不是从 MinIO 重新解析：Milvus 里就是「已入库切片 + 标题 + 正文」，
+     * 重建 BM25 只需重新分词，无需重新解析原文/重新 embedding，毫秒级且零额外依赖。
+     *
+     * @return 全部切片行（vector 为 null，仅含 docId/chunkIndex/content/title）
+     */
+    public List<ChunkRow> queryAllChunks() {
+        final long pageSize = 16384L;
+        final int maxPages = 32;
+        Map<String, ChunkRow> uniq = new LinkedHashMap<>();
+        for (int page = 0; page < maxPages; page++) {
+            QueryReq req = QueryReq.builder()
+                    .databaseName(props.getDatabase())
+                    .collectionName(props.getCollection())
+                    .filter("doc_id >= 0")
+                    .outputFields(List.of("doc_id", "chunk_index", "content", "title"))
+                    .limit(pageSize)
+                    .offset(page * pageSize)
+                    .build();
+            QueryResp resp = client.query(req);
+            List<QueryResp.QueryResult> results = resp == null ? null : resp.getQueryResults();
+            if (results == null || results.isEmpty()) {
+                break;
+            }
+            for (QueryResp.QueryResult qr : results) {
+                Map<String, Object> e = qr.getEntity();
+                if (e == null) {
+                    continue;
+                }
+                long docId = asLong(e.get("doc_id"));
+                int idx = asInt(e.get("chunk_index"));
+                String title = String.valueOf(e.getOrDefault("title", ""));
+                String content = String.valueOf(e.getOrDefault("content", ""));
+                // 同一 (doc_id, chunk_index) 只保留一行：Milvus 历史多次写入可能残留旧行
+                uniq.put(docId + ":" + idx, new ChunkRow(docId, idx, content, title, null));
+            }
+            if (results.size() < pageSize) {
+                break;
+            }
+        }
+        List<ChunkRow> out = new ArrayList<>(uniq.values());
+        log.info("[MilvusVectorStore] 反查全部切片 {} 片（去重后，用于 BM25 重建）", out.size());
         return out;
     }
 

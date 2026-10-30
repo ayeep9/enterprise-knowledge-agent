@@ -25,6 +25,11 @@ chroma_db/
 *.sqlite
 *.sqlite3
 
+# ---- P9 运行期索引快照（BM25 持久化 / 摄入哈希登记册，进程工作目录下 data/）----
+# 属于可重建的运行态数据（bm25-index.tsv 可由 /internal/bm25/rebuild 从 Milvus 重建；
+# doc-hashes.tsv 随文档增删自动维护），故不入库，避免污染仓库与提交噪音。
+data/
+
 # ---- IDE / 编辑器 ----
 .idea/
 *.iml

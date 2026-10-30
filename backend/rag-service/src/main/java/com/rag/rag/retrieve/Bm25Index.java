@@ -1,7 +1,9 @@
 package com.rag.rag.retrieve;
 
 import com.rag.rag.vector.MilvusVectorStore;
+import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -25,11 +27,17 @@ import java.util.Set;
  *   （com.huaban:jieba-analysis:1.0.2），可配置切换 HanLP（rag.retrieval.tokenizer=hanlp）。
  *   注意：jieba-analysis 官方已多年停止维护；切换分词器后须重建索引（重启+重传文档）。
  *
+ * P9 持久化（依赖风险闭环）：
+ *   - {@link Bm25PersistStore} 在启动时把磁盘快照整体加载回内存索引（进程重启/被 kill 后
+ *     无需重新上传文档，关键词路立即可用），并在每次索引变更后原子重写快照；
+ *   - 开关 rag.bm25.persist.enabled=false 时完全不读写文件，退化为 P8 的纯内存行为。
+ *   - 日志标识 [Bm25Persist]：加载耗时、索引版本、落盘行数。
+ *
  * 演示代码（Demo）：
- *   - 纯内存 List 存储，进程重启即失（重启后需重新上传文档重建，或走 ES 持久化）；
+ *   - 内存 List 存储 + 本地文件快照（进程内计算，重启由快照恢复）；
  *   - 每次查询现算 df/avgdl，适合演示规模（百级片段）；
  * 生产推荐写法（Prod）：
- *   - 持久化倒排索引（ES/OpenSearch），权限过滤下推为 ES query filter；
+ *   - 倒排索引交给 Lucene/ES（权限过滤下推为 query filter），或「内存索引 + 增量 WAL」；
  *   - df/avgdl 增量维护而非全量现算。
  */
 @Slf4j
@@ -48,14 +56,124 @@ public class Bm25Index {
     /** 内存文档表（演示规模：百级片段，同步锁保护） */
     private final List<Doc> docs = Collections.synchronizedList(new ArrayList<>());
 
+    /** P9 持久化存储（可为 null：纯内存单测场景） */
+    private final Bm25PersistStore persist;
+
+    /** 当前索引版本（落盘 sha256 前 12 位 / empty / loaded-xxx），供状态查询与日志定位 */
+    private volatile String indexVersion = "empty";
+
     /**
-     * Spring 构造注入（P3 项8：注入 @Primary 的 Tokenizer；单测可直接 new JiebaTokenizer()）。
+     * Spring 构造注入（P9：同时注入持久化存储）。
+     *
+     * @param tokenizer 生效分词器
+     * @param persist   BM25 持久化存储
+     */
+    @Autowired
+    public Bm25Index(Tokenizer tokenizer, Bm25PersistStore persist) {
+        this.tokenizer = tokenizer;
+        this.persist = persist;
+        log.info("[Bm25Index] 分词器 = {}，BM25 索引就绪（持久化={}）",
+                tokenizer.name(), persist != null && persist.enabled() ? "on" : "off");
+    }
+
+    /**
+     * 纯内存构造器（单测/无持久化场景；P8 基线单测 new Bm25Index(new JiebaTokenizer()) 保持可用）。
      *
      * @param tokenizer 生效分词器
      */
     public Bm25Index(Tokenizer tokenizer) {
-        this.tokenizer = tokenizer;
-        log.info("[Bm25Index] 分词器 = {}，BM25 内存索引就绪", tokenizer.name());
+        this(tokenizer, null);
+    }
+
+    /**
+     * 启动时从磁盘快照恢复索引（P9 门禁③：进程重启后无需重新上传文档）。
+     */
+    @PostConstruct
+    public void restoreFromDisk() {
+        loadFromPersistence();
+    }
+
+    /**
+     * 从磁盘快照加载索引（幂等：重复调用会先用快照重建内存索引）。
+     *
+     * @return 加载的切片数（0=无快照/持久化关闭）
+     */
+    public synchronized int loadFromPersistence() {
+        if (persist == null) {
+            return 0;
+        }
+        if (!persist.enabled()) {
+            log.info("[Bm25Persist] 持久化开关关闭（{}），跳过索引加载", Bm25PersistStore.ENABLED_KEY);
+            return 0;
+        }
+        try {
+            Bm25PersistStore.LoadResult lr = persist.load();
+            if (!lr.found() || lr.rows().isEmpty()) {
+                indexVersion = "empty";
+                log.info("[Bm25Persist] 无可用快照，索引从空开始（文件={} 耗时={}ms）",
+                        lr.file().toAbsolutePath(), lr.elapsedMs());
+                return 0;
+            }
+            docs.clear();
+            for (Bm25PersistStore.Row row : lr.rows()) {
+                docs.add(new Doc(row.docId(), row.chunkIndex(), row.title(), row.content(),
+                        segment(row.title(), row.content())));
+            }
+            indexVersion = lr.version();
+            log.info("[Bm25Persist] 索引加载完成 文件={} 切片数={} 版本={} 耗时={}ms",
+                    lr.file().toAbsolutePath(), docs.size(), indexVersion, lr.elapsedMs());
+            return docs.size();
+        } catch (Exception e) {
+            log.warn("[Bm25Persist] 索引加载失败（按空索引运行，不影响启动）: {}", e.getMessage());
+            return 0;
+        }
+    }
+
+    /** 当前索引切片数（/internal 状态查询用）。 */
+    public synchronized int size() {
+        return docs.size();
+    }
+
+    /** 当前索引版本标识（empty / 落盘 sha256 前 12 位）。 */
+    public String indexVersion() {
+        return indexVersion;
+    }
+
+    /** 持久化开关当前是否生效（/internal/bm25/status 用）。 */
+    public boolean persistEnabled() {
+        return persist != null && persist.enabled();
+    }
+
+    /** 持久化快照文件绝对路径（未启用/无持久化组件时返回 null）。 */
+    public String persistFile() {
+        if (persist == null) {
+            return null;
+        }
+        try {
+            return persist.file().toAbsolutePath().toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * 全量重建索引（运维脚本 /internal/bm25/rebuild 用：从 Milvus 反查全部切片后调用）。
+     *
+     * @param rows 全部切片行
+     * @return 重建后的切片数
+     */
+    public synchronized int rebuild(List<MilvusVectorStore.ChunkRow> rows) {
+        docs.clear();
+        if (rows != null) {
+            for (MilvusVectorStore.ChunkRow r : rows) {
+                docs.add(new Doc(r.docId(), r.chunkIndex(), r.title(), r.content(),
+                        segment(r.title(), r.content())));
+            }
+        }
+        indexVersion = "rebuilt-" + System.currentTimeMillis();
+        log.info("[Bm25Index] 全量重建完成 切片数={}", docs.size());
+        persistNow();
+        return docs.size();
     }
 
     /**
@@ -68,12 +186,12 @@ public class Bm25Index {
             return;
         }
         for (MilvusVectorStore.ChunkRow r : rows) {
-            // 演示代码：标题 + 正文一起参与分词（标题词权重天然经 BM25 idf 放大）
-            String text = (r.title() == null ? "" : r.title()) + "。" + r.content();
             docs.add(new Doc(r.docId(), r.chunkIndex(), r.title(), r.content(),
-                    tokenizer.segment(text)));
+                    segment(r.title(), r.content())));
         }
         log.info("[Bm25Index] 增量索引 {} 片, 当前总量={}", rows.size(), docs.size());
+        // P9：增量索引后原子重写磁盘快照（重启即可加载，无需重新上传文档）
+        persistNow();
     }
 
     /**
@@ -84,6 +202,7 @@ public class Bm25Index {
     public synchronized void removeByDocId(long docId) {
         docs.removeIf(d -> d.docId == docId);
         log.info("[Bm25Index] 移除 docId={} 索引, 当前总量={}", docId, docs.size());
+        persistNow();
     }
 
     /**
@@ -142,6 +261,39 @@ public class Bm25Index {
         // 3) 排序截取
         scored.sort(Comparator.comparingDouble(ScoredChunk::score).reversed());
         return scored.size() > topK ? new ArrayList<>(scored.subList(0, topK)) : scored;
+    }
+
+    /**
+     * 标题 + 正文一起参与分词（标题词权重天然经 BM25 idf 放大）。
+     *
+     * @param title   标题
+     * @param content 正文
+     * @return 分词结果
+     */
+    private List<String> segment(String title, String content) {
+        String text = (title == null ? "" : title) + "。" + (content == null ? "" : content);
+        return tokenizer.segment(text);
+    }
+
+    /**
+     * 把当前内存索引整体原子落盘（持久化关闭/无存储时静默跳过，失败只告警）。
+     */
+    private void persistNow() {
+        if (persist == null || !persist.enabled()) {
+            return;
+        }
+        try {
+            List<Bm25PersistStore.Row> rows = new ArrayList<>(docs.size());
+            for (Doc d : docs) {
+                rows.add(new Bm25PersistStore.Row(d.docId, d.chunkIndex, d.title, d.content));
+            }
+            Bm25PersistStore.SaveResult sr = persist.save(rows);
+            indexVersion = sr.version();
+            log.info("[Bm25Persist] 索引落盘完成 行数={} 版本={} 耗时={}ms 文件={}",
+                    sr.rows(), sr.version(), sr.elapsedMs(), sr.file().toAbsolutePath());
+        } catch (Exception e) {
+            log.warn("[Bm25Persist] 索引落盘失败（内存索引仍可用）: {}", e.getMessage());
+        }
     }
 
     /**

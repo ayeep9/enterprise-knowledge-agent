@@ -32,6 +32,17 @@ public class DocDTO {
     /** 创建时间 */
     private LocalDateTime createdAt;
 
+    // ===== P9 摄入去重回执字段（对 P8 响应向后兼容：仅新增字段，旧调用方忽略即可）=====
+
+    /** P9：是否命中重复文档（true=未入库，返回既有文档；文档级 hash 拦截） */
+    private Boolean duplicate;
+
+    /** P9：命中的既有文档 ID（duplicate=true 时有效，供上游提示「已存在同内容文档」） */
+    private Long duplicateOfDocId;
+
+    /** P9：chunk 级去重折叠掉的切片数（0=无折叠；文档实际入库切片数见 chunkCount） */
+    private Integer foldedChunks;
+
     /**
      * 从实体构建 DTO。
      *
