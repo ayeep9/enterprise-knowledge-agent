@@ -1,6 +1,8 @@
 package com.rag.bridge.langchain4j.bridge;
 
 import com.rag.bridge.langchain4j.config.BridgeProperties;
+import com.rag.common.error.AiErrorCodeEnum;
+import com.rag.common.error.AiErrorCodeMapper;
 import dev.langchain4j.exception.InvalidRequestException;
 import dev.langchain4j.exception.LangChain4jException;
 import dev.langchain4j.exception.RetriableException;
@@ -43,20 +45,35 @@ public class BridgeExceptionTranslator {
         String message = message(source);
         boolean passthrough = properties.getException().isPassthrough();
         Throwable cause = passthrough ? source : null;
+        // P14：统一异常码（模型/工具/会话），日志与返回体按 code 聚合告警
+        AiErrorCodeEnum code = AiErrorCodeMapper.classify(source);
+        String tag = codeTag(code);
 
         RuntimeException translated;
-        if (isTimeout(source)) {
-            translated = new TimeoutException("[SpringAI→LangChain4j] 模型调用超时: " + message, cause);
+        if (code == AiErrorCodeEnum.MODEL_TIMEOUT || isTimeout(source)) {
+            translated = new TimeoutException(tag + "[SpringAI→LangChain4j] 模型调用超时: " + message, cause);
         } else if (isNonTransient(source)) {
-            translated = new InvalidRequestException("[SpringAI→LangChain4j] 模型请求被拒绝（不可重试）: " + message, cause);
+            translated = new InvalidRequestException(tag + "[SpringAI→LangChain4j] 模型请求被拒绝（不可重试）: " + message, cause);
         } else if (isTransient(source)) {
-            translated = new RetriableException("[SpringAI→LangChain4j] 模型调用暂时失败（可重试）: " + message, cause);
+            translated = new RetriableException(tag + "[SpringAI→LangChain4j] 模型调用暂时失败（可重试）: " + message, cause);
         } else {
-            translated = new LangChain4jException("[SpringAI→LangChain4j] 模型调用失败: " + message, cause);
+            translated = new LangChain4jException(tag + "[SpringAI→LangChain4j] 模型调用失败: " + message, cause);
         }
-        log.warn("[Bridge] 异常翻译 type={} -> {} cause={}", source.getClass().getName(),
+        log.warn("[Bridge] 异常翻译 code={} type={} source={} -> {} cause={}",
+                code.getCode(), code.getType(), source.getClass().getName(),
                 translated.getClass().getName(), source.toString());
         return translated;
+    }
+
+    /**
+     * 统一异常码标签（形如 {@code [code=6101 type=MODEL_TIMEOUT category=MODEL] }）。
+     *
+     * @param code 统一异常码
+     * @return 前缀标签
+     */
+    public static String codeTag(AiErrorCodeEnum code) {
+        return "[code=" + code.getCode() + " type=" + code.getType()
+                + " category=" + code.getCategory() + "] ";
     }
 
     private String message(Throwable error) {

@@ -76,6 +76,32 @@ class BridgeExceptionTranslatorTest {
     }
 
     @Test
+    void translatedMessageCarriesUnifiedErrorCode() {
+        RuntimeException timeout = new BridgeExceptionTranslator(properties())
+                .translate(new RuntimeException(new java.util.concurrent.TimeoutException("read timed out")));
+        assertTrue(timeout.getMessage().startsWith("[code=6101 type=MODEL_TIMEOUT category=MODEL] "));
+
+        RuntimeException badRequest = new BridgeExceptionTranslator(properties())
+                .translate(new NonTransientAiException("400 invalid api key"));
+        assertTrue(badRequest.getMessage().contains("[code=6106 type=MODEL_INVALID_REQUEST category=MODEL]"));
+
+        RuntimeException upstreamDown = new BridgeExceptionTranslator(properties())
+                .translate(new TransientAiException("503 overloaded"));
+        assertTrue(upstreamDown.getMessage().contains("[code=6105 type=MODEL_UNAVAILABLE category=MODEL]"));
+    }
+
+    @Test
+    void passthroughFalseStillExposesCode() {
+        BridgeProperties properties = properties();
+        properties.getException().setPassthrough(false);
+        RuntimeException translated = new BridgeExceptionTranslator(properties)
+                .translate(new IllegalStateException("secret upstream body"));
+
+        assertTrue(translated.getMessage().startsWith("[code=6199 type=MODEL_UNKNOWN category=MODEL] "));
+        assertTrue(translated.getMessage().contains("屏蔽"));
+    }
+
+    @Test
     void alreadyTranslatedExceptionReturnedAsIs() {
         LangChain4jException original = new LangChain4jException("app error");
         assertSame(original, new BridgeExceptionTranslator(properties()).translate(original));

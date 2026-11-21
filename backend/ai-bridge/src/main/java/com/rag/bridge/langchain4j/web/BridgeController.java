@@ -3,6 +3,11 @@ package com.rag.bridge.langchain4j.web;
 import com.rag.bridge.langchain4j.bridge.BridgeCircuitBreaker;
 import com.rag.bridge.langchain4j.config.BridgeProperties;
 import com.rag.bridge.langchain4j.demo.BridgeAgentDemo;
+import com.rag.bridge.langchain4j.health.BridgeModelHealthProbe;
+import com.rag.bridge.langchain4j.health.ModelProbeResult;
+import com.rag.bridge.langchain4j.springai.OpenAiCompatibleUrlResolver;
+import com.rag.common.error.AiErrorCodeEnum;
+import com.rag.common.error.AiErrorCodeMapper;
 import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.StreamingChatModel;
 import org.slf4j.Logger;
@@ -14,6 +19,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.LinkedHashMap;
@@ -41,17 +47,23 @@ public class BridgeController {
     private final ObjectProvider<StreamingChatModel> streamingChatModelProvider;
     private final ObjectProvider<BridgeCircuitBreaker> breakerProvider;
     private final ObjectProvider<BridgeAgentDemo> demoProvider;
+    private final ObjectProvider<BridgeModelHealthProbe> probeProvider;
+
+    /** P14：URL 归一组件（status 展示最终请求地址，门禁①取证）。 */
+    private final OpenAiCompatibleUrlResolver urlResolver = new OpenAiCompatibleUrlResolver();
 
     public BridgeController(BridgeProperties properties,
                             ObjectProvider<ChatModel> chatModelProvider,
                             ObjectProvider<StreamingChatModel> streamingChatModelProvider,
                             ObjectProvider<BridgeCircuitBreaker> breakerProvider,
-                            ObjectProvider<BridgeAgentDemo> demoProvider) {
+                            ObjectProvider<BridgeAgentDemo> demoProvider,
+                            ObjectProvider<BridgeModelHealthProbe> probeProvider) {
         this.properties = properties;
         this.chatModelProvider = chatModelProvider;
         this.streamingChatModelProvider = streamingChatModelProvider;
         this.breakerProvider = breakerProvider;
         this.demoProvider = demoProvider;
+        this.probeProvider = probeProvider;
     }
 
     @GetMapping("/status")
@@ -88,7 +100,80 @@ public class BridgeController {
         body.put("runtime", runtime);
 
         body.put("exceptionPassthrough", properties.getException().isPassthrough());
+
+        // P14：URL 归一结果（门禁①：一眼看出是否重复 /v1）
+        Map<String, Object> urlView = new LinkedHashMap<>();
+        urlView.put("urlCompatEnabled", properties.getUrlCompat().isEnabled());
+        try {
+            OpenAiCompatibleUrlResolver.ResolvedUrl resolved = urlResolver.resolve(
+                    model.getBaseUrl(), properties.getUrlCompat().isEnabled());
+            urlView.put("originalBaseUrl", resolved.originalBaseUrl());
+            urlView.put("resolvedBaseUrl", resolved.baseUrl());
+            urlView.put("completionsPath", resolved.completionsPath());
+            urlView.put("embeddingsPath", resolved.embeddingsPath());
+            urlView.put("finalUrl", resolved.completionsUrl());
+            urlView.put("v1Stripped", resolved.v1Stripped());
+            urlView.put("note", resolved.note());
+        } catch (RuntimeException error) {
+            urlView.put("error", error.getMessage());
+        }
+        body.put("url", urlView);
+
+        Map<String, Object> probeView = new LinkedHashMap<>();
+        probeView.put("enabled", properties.getProbe().isEnabled());
+        probeView.put("timeoutMs", properties.getProbe().getTimeoutMs());
+        probeView.put("endpoint", "/internal/bridge/health/model");
+        body.put("probe", probeView);
+
+        body.put("errorCodeCatalogSize", AiErrorCodeEnum.values().length);
         body.put("description", properties.describe());
+        return body;
+    }
+
+    /**
+     * P14 门禁②：模型健康探针（独立于业务链路）。
+     * <p>HTTP 语义：up→200；down→503（便于容器就绪探针/监控直接判活）；disabled→200（非故障）。</p>
+     *
+     * @param timeoutMs 可选覆盖超时（毫秒，clamp 100–60000）
+     * @return 探测结果（含统一 code/type/category）
+     */
+    @GetMapping("/health/model")
+    public ResponseEntity<Map<String, Object>> modelHealth(
+            @RequestParam(name = "timeoutMs", required = false) Long timeoutMs) {
+        BridgeModelHealthProbe probe = probeProvider.getIfAvailable();
+        if (probe == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(Map.of("code", AiErrorCodeEnum.MODEL_UNAVAILABLE.getCode(),
+                            "type", AiErrorCodeEnum.MODEL_UNAVAILABLE.getType(),
+                            "message", "探针 Bean 未装配"));
+        }
+        ModelProbeResult result = timeoutMs == null ? probe.probe() : probe.probe(timeoutMs);
+        if (!result.enabled()) {
+            return ResponseEntity.ok(result.toView());
+        }
+        return result.up()
+                ? ResponseEntity.ok(result.toView())
+                : ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(result.toView());
+    }
+
+    /**
+     * P14 门禁③：统一异常码表（全量 + 按既有 error_type 反查）。
+     * <p>P12 审计表 error_type 里的 INVALID_ARGUMENT / FORBIDDEN / RATE_LIMITED / TOOL_DISABLED /
+     * BUSINESS_ERROR / DOWNSTREAM_TIMEOUT 可直接映射到 63xx，无 Schema 变更。</p>
+     *
+     * @param type 可选：既有 error_type 字符串（如 FORBIDDEN）
+     * @return 码表与映射结果
+     */
+    @GetMapping("/error-codes")
+    public Map<String, Object> errorCodes(@RequestParam(name = "type", required = false) String type) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("total", AiErrorCodeEnum.values().length);
+        body.put("catalog", AiErrorCodeEnum.catalog());
+        if (type != null && !type.isBlank()) {
+            AiErrorCodeEnum mapped = AiErrorCodeMapper.fromLegacyType(type);
+            body.put("queryType", type);
+            body.put("mapped", mapped == null ? null : mapped.toView());
+        }
         return body;
     }
 

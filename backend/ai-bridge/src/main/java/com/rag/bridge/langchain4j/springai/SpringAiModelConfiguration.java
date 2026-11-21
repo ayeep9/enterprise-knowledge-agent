@@ -30,6 +30,9 @@ public class SpringAiModelConfiguration {
 
     private static final Logger log = LoggerFactory.getLogger(SpringAiModelConfiguration.class);
 
+    /** P14：URL 归一组件（无状态，可复用）。 */
+    private final OpenAiCompatibleUrlResolver urlResolver = new OpenAiCompatibleUrlResolver();
+
     /**
      * Spring AI 原生 ChatModel（同时实现 StreamingChatModel：call 同步 / stream 流式）。
      *
@@ -41,9 +44,14 @@ public class SpringAiModelConfiguration {
     public org.springframework.ai.chat.model.ChatModel springAiChatModel(BridgeProperties properties) {
         BridgeProperties.Model model = properties.getModel();
         String apiKey = model.getApiKey() == null || model.getApiKey().isBlank() ? "ollama" : model.getApiKey();
+        // P14：先归一 baseUrl（识别是否已带 /v1），再用显式 completionsPath 拼接，避免 /v1/v1 双段
+        OpenAiCompatibleUrlResolver.ResolvedUrl resolved = urlResolver.resolve(
+                model.getBaseUrl(), properties.getUrlCompat().isEnabled());
         OpenAiApi api = OpenAiApi.builder()
-                .baseUrl(model.getBaseUrl())
+                .baseUrl(resolved.baseUrl())
                 .apiKey(apiKey)
+                .completionsPath(resolved.completionsPath())
+                .embeddingsPath(resolved.embeddingsPath())
                 .build();
         OpenAiChatOptions options = OpenAiChatOptions.builder()
                 .model(model.getName())
@@ -51,9 +59,11 @@ public class SpringAiModelConfiguration {
                 .topP(model.getTopP())
                 .maxTokens(model.getMaxTokens())
                 .build();
-        log.info("[SpringAiModel] (re)build OpenAiChatModel baseUrl={} model={} temperature={} topP={} maxTokens={} contextWindow={} (Nacos 变更即触发重建)",
-                model.getBaseUrl(), model.getName(), model.getTemperature(), model.getTopP(),
-                model.getMaxTokens(), model.getContextWindow());
+        log.info("[SpringAiModel] (re)build OpenAiChatModel baseUrl={} -> {} completionsPath={} finalUrl={} model={} temperature={} topP={} maxTokens={} contextWindow={} (Nacos 变更即触发重建)",
+                resolved.originalBaseUrl(), resolved.baseUrl(), resolved.completionsPath(), resolved.completionsUrl(),
+                model.getName(), model.getTemperature(), model.getTopP(), model.getMaxTokens(), model.getContextWindow());
+        log.info("[SpringAiModel] URL 归一说明={} urlCompat={} v1Stripped={}",
+                resolved.note(), properties.getUrlCompat().isEnabled(), resolved.v1Stripped());
         return OpenAiChatModel.builder()
                 .openAiApi(api)
                 .defaultOptions(options)

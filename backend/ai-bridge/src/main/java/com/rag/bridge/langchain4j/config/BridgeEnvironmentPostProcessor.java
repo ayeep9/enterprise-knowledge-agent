@@ -37,6 +37,9 @@ public class BridgeEnvironmentPostProcessor implements EnvironmentPostProcessor,
     public static final String FALLBACK_COOLDOWN_PROPERTY = "ai.bridge.fallback.cooldown-seconds";
     public static final String EXCEPTION_PASSTHROUGH_PROPERTY = "ai.bridge.exception.passthrough";
     public static final String DEMO_ENABLED_PROPERTY = "ai.bridge.demo.enabled";
+    public static final String URL_COMPAT_ENABLED_PROPERTY = "ai.bridge.url-compat.enabled";
+    public static final String PROBE_ENABLED_PROPERTY = "ai.bridge.probe.enabled";
+    public static final String PROBE_TIMEOUT_MS_PROPERTY = "ai.bridge.probe.timeout-ms";
 
     static final String EXPLICIT_SOURCE = "bridgeModeExplicitProperties";
     static final String DEFAULT_SOURCE = "bridgeModeDefaultProperties";
@@ -58,6 +61,9 @@ public class BridgeEnvironmentPostProcessor implements EnvironmentPostProcessor,
         ENV_MAPPING.put("AI_BRIDGE_CONTEXT_WINDOW", MODEL_CONTEXT_WINDOW_PROPERTY);
         ENV_MAPPING.put("AI_BRIDGE_FALLBACK_ENABLED", FALLBACK_ENABLED_PROPERTY);
         ENV_MAPPING.put("AI_BRIDGE_PASSTHROUGH", EXCEPTION_PASSTHROUGH_PROPERTY);
+        ENV_MAPPING.put("AI_BRIDGE_URL_COMPAT_ENABLED", URL_COMPAT_ENABLED_PROPERTY);
+        ENV_MAPPING.put("AI_BRIDGE_PROBE_ENABLED", PROBE_ENABLED_PROPERTY);
+        ENV_MAPPING.put("AI_BRIDGE_PROBE_TIMEOUT_MS", PROBE_TIMEOUT_MS_PROPERTY);
 
         DEFAULTS.put(ENABLED_PROPERTY, "true");
         DEFAULTS.put(MODEL_NAME_PROPERTY, "qwen3-4b:latest");
@@ -72,6 +78,9 @@ public class BridgeEnvironmentPostProcessor implements EnvironmentPostProcessor,
         DEFAULTS.put(FALLBACK_COOLDOWN_PROPERTY, "30");
         DEFAULTS.put(EXCEPTION_PASSTHROUGH_PROPERTY, "true");
         DEFAULTS.put(DEMO_ENABLED_PROPERTY, "true");
+        DEFAULTS.put(URL_COMPAT_ENABLED_PROPERTY, "true");
+        DEFAULTS.put(PROBE_ENABLED_PROPERTY, "true");
+        DEFAULTS.put(PROBE_TIMEOUT_MS_PROPERTY, "3000");
     }
 
     @Override
@@ -112,6 +121,9 @@ public class BridgeEnvironmentPostProcessor implements EnvironmentPostProcessor,
                 + " contextWindow=" + environment.getProperty(MODEL_CONTEXT_WINDOW_PROPERTY)
                 + " fallback=" + environment.getProperty(FALLBACK_ENABLED_PROPERTY)
                 + " passthrough=" + environment.getProperty(EXCEPTION_PASSTHROUGH_PROPERTY)
+                + " urlCompat=" + environment.getProperty(URL_COMPAT_ENABLED_PROPERTY)
+                + " probe=" + environment.getProperty(PROBE_ENABLED_PROPERTY)
+                + "(" + environment.getProperty(PROBE_TIMEOUT_MS_PROPERTY) + "ms)"
                 + (explicit.isEmpty() ? "" : " (显式环境变量覆盖 " + explicit.keySet() + ")");
     }
 

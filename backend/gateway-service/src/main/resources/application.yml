@@ -432,6 +432,15 @@ ai:
       cooldown-seconds: ${AI_BRIDGE_FALLBACK_COOLDOWN:30}
     exception:
       passthrough: ${AI_BRIDGE_PASSTHROUGH:true}
+    # P14：baseUrl 路径拼接兼容（识别 /v1 避免重复拼接；false=回退旧逻辑复现 404）
+    url-compat:
+      enabled: ${AI_BRIDGE_URL_COMPAT_ENABLED:true}
+    # P14：模型健康探针（独立于业务链路；关闭后接口返回 disabled，不发起模型调用）
+    probe:
+      enabled: ${AI_BRIDGE_PROBE_ENABLED:true}
+      timeout-ms: ${AI_BRIDGE_PROBE_TIMEOUT_MS:3000}
+      prompt: ${AI_BRIDGE_PROBE_PROMPT:ping}
+      max-echo-chars: 120
     demo:
       enabled: ${AI_BRIDGE_DEMO_ENABLED:true}
       max-context-chars: 2000

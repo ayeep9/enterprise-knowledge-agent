@@ -13,6 +13,8 @@
 > 2026-11-21 三追加（P12）：**工具调用 Redis 分布式限流 + MySQL 持久化审计闭环**（`RateLimitRouter` 门面 + Redis ZSET/Lua 60s 滑动窗口，多 gateway 实例共享计数、Redis 故障自动降级单机不中断；`agent_tool_audit` 表异步入库 + `GET /internal/tool-audit/list` 查询（SELF/ALL 权限、分页过滤、入库即脱敏）；新增 5 键 Nacos 热生效；**377 测试全绿**（334 + 43 新增）），详见 docs/adr/ADR-05-agent-tool-audit-ratelimit.md 与 docs/nacos-container-guide.md §16。
 > 2026-11-21 四追加（P13）：**Agent 会话持久化 + 多轮记忆隔离 + 记忆压缩闭环**（`agent_session`/`agent_session_message` 双表 + Flyway V7；会话绑定 `sessionId+userId`、用户隔离（越权 403）、归档/软删/TTL 滑动过期 + 定时淘汰；消息以 LangChain4j `ChatMessage` JSON 无损落库；逼近阈值自动摘要压缩（复用 P10 桥接模型，8s 超时熔断 + 失败降级截断）；`SessionChatMemory` 适配 LangChain4j `ChatMemory`，关闭开关退回内存会话；审计 `session_id` 关联（`/internal/tool-audit/list?sessionId=`）；13 键 Nacos 热生效；**427 测试全绿**（377 + 50 新增）），详见 docs/adr/ADR-06-agent-session-persistence.md 与 docs/nacos-container-guide.md §17。
 
+> 2026-11-21 五追加（P14）：**桥接层 baseUrl 路径拼接修复 + 模型健康探针 + 统一 AI 异常码闭环**（`OpenAiCompatibleUrlResolver` 兼容 `http://host:11434/v1` 与 `http://host:11434` 两种写法、末尾斜杠与完整 completions 路径；`GET /internal/bridge/health/model` 独立 daemon 线程探测，up→200 / down→503 / 关闭→200 code=6202，返回统一 code+type+category；`AiErrorCodeEnum` 21 码（模型 61xx / 桥接 62xx / 工具 63xx / 会话 64xx / 参数 65xx）+ `AiErrorCodeMapper` 统一翻译；`url-compat.enabled`、`probe.enabled`、`probe.timeout-ms` 等 5 键 Nacos 热刷新；**454 测试全绿**（427 + 27 新增）），详见 docs/adr/ADR-07-bridge-url-fix-and-error-code.md 与 docs/nacos-container-guide.md §18。
+
 ---
 
 ## 最终结论
@@ -64,6 +66,7 @@
    - **P11 基线（2026-11-21）**：新增独立模块 **backend/agent-toolkit**（包根 `com.rag.agent.toolkit`，langchain4j 1.3.0 + spring-boot-starter-aop）；工具用原生 `@Tool`/`@P` 声明 + `@RagTool` 扩展（enabled/permission/rateLimitKey/rateLimitPerMinute/allowedUsers/redactFields），`ToolRegistry` 在 `SmartInitializingSingleton` 期扫描（scan-packages 默认 com.rag）、byName/bySignature 双索引、同名保留先注册，`toolMap()` 每次现算可见工具（总开关/单工具开关 Nacos 热生效）；调用链 `RegistryToolExecutor → DefaultToolExecutor → CGLIB 代理 → ToolInvocationAspect`（校验→权限→限流→埋点→`[ToolCall]` 结构化日志）；权限复用 doc_permission + documents.owner_id（`doc:read`），未知权限失败关闭；限流单机 60s 滑动窗口（Nacos 覆盖 > 注解 > 默认 60，per-user 默认 true）；异常统一 `ToolExecutionException`（INVALID_ARGUMENT/FORBIDDEN/RATE_LIMITED/TOOL_DISABLED/BUSINESS_ERROR/DOWNSTREAM_TIMEOUT）；Demo `ToolAgentDemo` + `/internal/tool-agent/{status,demo,invoke}`（`X-Internal-Token: rag-internal-2026` + 登录 `X-Auth-Token`）；**测试基线 334**；本模块 `@Bean` 必须命名为 `agentToolRegistry`（避免覆盖 rag-service 的 `toolRegistry`）。详见 docs/adr/ADR-04-agent-tool-registry.md 与 docs/nacos-container-guide.md §15。
    - **P12 基线（2026-11-21）**：工具限流由单机内存滑动窗口升级为 **Redis ZSET + Lua 滑动窗口**（key 结构 `agent:tool:ratelimit:{tool}:{user}`，60s 窗口，Lua 原子执行防超卖），`RateLimitRouter` 门面按「Nacos 开关 / Bean 缺失 / Redis 异常」三态自动降级单机（mode: redis|memory(disabled)|memory(no-redis)|memory(fallback)，降级 WARN `[RateLimit] Redis 分布式限流不可用…`，调用不中断）；工具调用审计落 MySQL 表 **agent_tool_audit**（Flyway V6，索引 user_id/tool_name/create_time），切面异步提交到已有 `approvalExecutor`（拒绝即丢并 WARN，落库失败仅 failed++，绝不阻断工具返回），入库前即脱敏（手机号 139****1111、token→***）并对 VO 二次脱敏；查询接口 `GET /internal/tool-audit/list`（普通用户强制本人 scope=SELF、ADMIN 全量 scope=ALL、分页 size 上限 100、非法时间 400）与 `GET /internal/tool-audit/status`（audit+rateLimit 聚合）；新增 5 键 `ai.agent.toolkit.rate-limit.distributed.enabled/key-prefix`、`ai.agent.toolkit.audit.enabled/query-enabled/max-page-size` 全部 Nacos 热生效；**测试基线 377**（334 + 43）。详见 docs/adr/ADR-05-agent-tool-audit-ratelimit.md 与 docs/nacos-container-guide.md §16。
    - **P13 基线（2026-11-21）**：会话持久化在 `backend/agent-toolkit` 的 `com.rag.agent.toolkit.session` 包（不新增模块）；表 `agent_session`（id BIGINT 自增，对齐 P12 审计 `session_id`；status ACTIVE/ARCHIVED/EXPIRED/DELETED；expire_at 滑动过期）与 `agent_session_message`（role/seq/content MEDIUMTEXT/compressed，`@Lob` 兼容 H2 与 MySQL）；消息体是 LangChain4j `ChatMessageSerializer` JSON（System/User/Ai/Tool 无损）；压缩触发=有效消息 > keep-recent+1 且字符和 > compress-threshold，折叠=标记 `compressed=1` + 插入 `role=SUMMARY` 且 `seq=min(seq)-1` 的系统消息，超时/异常降级为「不压缩 + 按 max-message-count 截断」，超时键 `compress-timeout-ms`（默认 8000）；开关 `ai.agent.toolkit.session.enabled` 关闭时接口 503、`SessionChatMemoryProvider` 退回 `MessageWindowChatMemory`；异步写入复用 `approvalExecutor`，失败只计 `writeFailures`；审计新增 `sessionId` 过滤，`ToolAgentDemo` 与 `RegistryToolExecutor` 把会话 ID 写入 MDC `toolSessionId`；**测试基线 427**（377 + 50）。详见 docs/adr/ADR-06-agent-session-persistence.md、docs/nacos-container-guide.md §17。
+    - **P14 基线（2026-11-21）**：桥接 URL 兼容层 `OpenAiCompatibleUrlResolver.resolve(rawBaseUrl, compatEnabled)` → `ResolvedUrl(originalBaseUrl, baseUrl, completionsPath, embeddingsPath, compatApplied, v1Stripped, note)`，规则=去尾斜杠/补 scheme/末段版本段剥离/完整 completions 路径剥离，风格 A `.../v1` 与风格 B 根地址最终都得到单 `/v1/chat/completions`；开关 `ai.bridge.url-compat.enabled`（false 回旧拼接复现双 `/v1` 404）。模型健康探针 `GET /internal/bridge/health/model?timeoutMs=`（`X-Internal-Token` + `X-Auth-Token`），单线程 daemon executor + `Future.get(timeout)` clamp 100–60000ms，超时 cancel，返回 `ModelProbeResult{code,type,category,retryable,alertLevel,latencyMs,finalUrl,counters}`；开关 `ai.bridge.probe.enabled/timeout-ms/prompt/max-echo-chars`。统一异常码在 `backend/common-core` 的 `com.rag.common.error`（`AiErrorCodeEnum` 21 码、`AiErrorCodeException`、`AiErrorCodeMapper.classify`），工具审计 `error_type` 与枚举 `type` 同名可零改表聚合。**注意 Nacos 覆盖不了命令行参数**：以 `--ai.bridge.model.base-url=` 启动时改 baseUrl 需重启，热刷新验证用 `probe.timeout-ms`/`url-compat.enabled`。测试基线 **454**（427 + 27）。详见 docs/adr/ADR-07-bridge-url-fix-and-error-code.md 与 docs/nacos-container-guide.md §18。
 3. 执行 Agent `o_000EMjKVCtT` 可唤醒复用（idle-resumable，P1–P4-2 均已闭环；如任务规模需要直接 send_message 唤醒，或 peek_task_progress 查进度）。
 4. 待命口令：P5 收尾项（Seata db 存储+集群 + mTLS、Sentinel 容器化）；Nacos 容器化已于 2026-10-20 闭环；main 分支新任务仅限 bug 修复/文档微调。
 5. 用户新指令正常处理；遇需用户决策的分叉先报告。
@@ -600,4 +603,52 @@ E2E 说明：Ollama 按用户要求保持停止，本次门禁**不依赖 Ollama
 ### Git
 
 - 提交：P13: Agent会话持久化+多轮记忆隔离+记忆压缩(TTL淘汰/异步落库/开关降级)
+- 分支：feature/distributed-agent；main 保持 `b65c475` 未动。
+
+---
+
+## P14 桥接层 URL 拼接修复 + 模型健康探针 + 统一 AI 异常码（2026-11-21）
+
+### 背景与根因
+
+P10 桥接层把 `baseUrl` 原样交给 Spring AI 1.1.2 的 `OpenAiApi.Builder`，其默认 `completionsPath=/v1/chat/completions` 且不裁剪 baseUrl。当配置成 `http://host:11434/v1`（OpenAI 兼容网关常见写法）时实际请求 `/v1/v1/chat/completions`，真实 Ollama 404；P13 已登记为遗留风险。
+
+### 交付物
+
+| # | 交付物 | 落点 |
+|---|---|---|
+| 1 | OpenAiCompatibleUrlResolver | `backend/ai-bridge/src/main/java/com/rag/bridge/langchain4j/springai/OpenAiCompatibleUrlResolver.java` |
+| 2 | ChatModel Builder 改造 | `.../springai/SpringAiModelConfiguration.java`（注入 resolver，显式 set baseUrl/completionsPath/embeddingsPath） |
+| 3 | 探针 + 端点 | `.../health/BridgeModelHealthProbe.java`、`ModelProbeResult.java`、`.../web/BridgeController.java`（`GET /internal/bridge/health/model`、`GET /internal/bridge/error-codes`） |
+| 4 | 统一异常枚举 | `backend/common-core/src/main/java/com/rag/common/error/{AiErrorCodeEnum,AiErrorCodeException,AiErrorCodeMapper}.java` |
+| 5 | 异常翻译升级 | `.../bridge/BridgeExceptionTranslator.java`（统一码前缀 `[code=.. type=.. category=..]`） |
+| 6 | Properties/PostProcessor | `.../config/BridgeProperties.java`、`BridgeEnvironmentPostProcessor.java`（url-compat、probe.*） |
+| 7 | 单测 | resolver 9 / probe 7 / mapper 9 / translator +2 = **27 新增** |
+| 8 | ADR-07 | `docs/adr/ADR-07-bridge-url-fix-and-error-code.md` |
+
+### 门禁核验（2026-11-21，gateway 18180 + 本地 OpenAI 兼容桩 19434，Ollama 停止）
+
+| 门禁 | 结果 | 证据 |
+|---|---|---|
+| ① 两种 baseUrl | 通过 | A `base-url=.../v1` → `finalUrl=http://127.0.0.1:19434/v1/chat/completions`（单 `/v1`）、探针 `up code=0 latency=234ms`；B `base-url=http://127.0.0.1:19434` → `v1Stripped=false note=不含版本段补默认 /v1`、探针 `up latency=216ms` |
+| ② 健康探针 | 通过 | 正常 up；慢模型 5s + 超时 1500ms → `down code=6101 latency=1514ms HTTP 503`；401 → `code=6102`；兼容关闭下 404 → `code=6103`；探测进行中 `/api/health` 55ms 返回 |
+| ③ 统一异常码 | 通过 | `/internal/bridge/error-codes` → `total=21`；`?type=FORBIDDEN` → `mapped={code:6302,category:TOOL}`；工具非法入参审计 `errorType=INVALID_ARGUMENT, sessionId=777` |
+| ④ 兼容开关降级 | 通过 | `url-compat.enabled=false` → `finalUrl=/v1/v1/chat/completions`、探针 6103、桩日志 404；恢复 true 后 19ms 变 up |
+| ⑤ 存量无回归 | 通过 | 改动仅 `backend/ai-bridge`、`common-core/.../error`、`gateway-service/application.yml`；P11/P12/P13 零改动 |
+| ⑥ 单测全绿 | 通过 | `mvn -B -o test`：FILES 84 / TESTS **454** / FAIL 0 / ERR 0（427 + 27） |
+| ⑦ 热刷新 | 通过 | `probe.timeout-ms` 1500→60000 后同一慢模型由 6101 变 `up latency=5029ms`；`url-compat`、`probe.enabled` 同样免重启（`Refresh keys changed`） |
+
+### 踩坑
+
+1. Nacos 覆盖不了命令行参数：`--ai.bridge.model.base-url=` 启动时 Nacos 同名键无效，改地址必须重启；热刷新取证选 `probe.*`/`url-compat.*`。
+2. `@RefreshScope` 懒重建：日志 `[SpringAiModel] (re)build` 出现在真实调用线程（本例探针线程）。
+3. Mockito 不能直接抛受检异常 → 包 `RuntimeException(ConnectException)`。
+4. `mvn -pl ai-bridge` 必须带 `-am`，否则本地旧 common-core 缺 `AiErrorCodeMapper`。
+5. Windows curl 与 MSYS bash 的 `/tmp` 解析不同，Nacos `content@file` 可能读不到文件而静默失败 → 配置文件放项目内相对路径。
+6. Nacos 单机读后写延迟约 1s，复原后需重试/等待再校验。
+7. 工具审计分页从 0 开始：`page=0` 才是第一页（P12 既有行为）。
+
+### Git
+
+- 提交：P14: 桥接层URL路径拼接修复+模型健康探针+统一AI异常码(两种baseUrl兼容/探针独立线程/21码映射/5键Nacos热刷新)
 - 分支：feature/distributed-agent；main 保持 `b65c475` 未动。

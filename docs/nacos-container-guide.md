@@ -814,3 +814,73 @@ Invoke-RestMethod "http://127.0.0.1:18180/internal/session/1/messages?page=0&siz
 - 配置：`\scripts\rag-retrieval-mode.ps1 -Mode reset`（复原 `rag-gateway.yaml`）；
 - 代码：`git revert <P13 commit>` → 回 P12 `4b5dca7`；两张会话表可保留；
 - 详见 `docs/adr/ADR-06-agent-session-persistence.md` §12。
+
+---
+
+## 18. P14 桥接 URL 兼容、模型健康探针与统一 AI 异常码（2026-11-21）
+
+P14 修复 P13 登记的遗留缺陷：`baseUrl` 自带 `/v1` 时 Spring AI 重复拼接导致 404。新增 5 个键全部 Nacos 热刷新（`probe.timeout-ms`、`probe.enabled`、`url-compat.enabled` 已实测免重启）。
+
+### 18.1 键表
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `ai.bridge.url-compat.enabled` | true | URL 拼接兼容；false = 旧逻辑（baseUrl 原样 + 默认 `/v1/chat/completions`） |
+| `ai.bridge.probe.enabled` | true | 模型健康探针 `GET /internal/bridge/health/model` 开关 |
+| `ai.bridge.probe.timeout-ms` | 3000 | 探测超时（clamp 100–60000），每次探测读当前值 |
+| `ai.bridge.probe.prompt` | ping | 探测 prompt |
+| `ai.bridge.probe.max-echo-chars` | 120 | 探测回显最大字符 |
+
+环境变量兜底：`AI_BRIDGE_URL_COMPAT_ENABLED`、`AI_BRIDGE_PROBE_ENABLED`、`AI_BRIDGE_PROBE_TIMEOUT_MS`。
+
+> 注意：**Nacos 不能覆盖命令行参数**。若用 `--ai.bridge.model.base-url=...` 启动，改 baseUrl 必须重启；`probe.*` 与 `url-compat.enabled` 不受影响。
+
+### 18.2 Nacos 样例（发布到 `rag-gateway.yaml`）
+
+```yaml
+ai:
+  bridge:
+    url-compat:
+      enabled: true
+    probe:
+      enabled: true
+      timeout-ms: 5000
+```
+
+### 18.3 生效判据
+
+- 日志：`[Nacos Config] Receive Nacos config change: dataId=rag-gateway.yaml` → `Refresh keys changed: [ai.bridge.probe.timeout-ms]`；
+- 模型重建日志（懒触发，需一次真实调用）：`[SpringAiModel] (re)build OpenAiChatModel baseUrl=... -> ... finalUrl=...`；
+- 接口：`GET /internal/bridge/status` 的 `url{urlCompatEnabled, originalBaseUrl, resolvedBaseUrl, completionsPath, finalUrl, v1Stripped, note}` 与 `probe{enabled, timeoutMs, endpoint}`；
+- 实测（2026-11-21）：`timeout-ms` 1500→60000 后，同一 5s 慢模型探针由 `down code=6101` 变 `up latency=5029ms`；`url-compat.enabled=false` 后 `finalUrl` 变 `/v1/v1/chat/completions`、探针 `down code=6103`，改回 true 后 19ms 恢复。
+
+### 18.4 运维命令（PowerShell）
+
+```powershell
+$h = @{ "X-Internal-Token" = "rag-internal-2026"; "X-Auth-Token" = $tok; "X-Device-Fingerprint" = "ops-fp-001" }
+
+# 桥接状态（URL 归一 + 探针配置 + 异常码数量）
+Invoke-RestMethod http://127.0.0.1:18180/internal/bridge/status -Headers $h | ConvertTo-Json -Depth 6
+
+# 模型健康探针（up→200 / down→503 / 关闭→200 code=6202）
+Invoke-RestMethod "http://127.0.0.1:18180/internal/bridge/health/model?timeoutMs=5000" -Headers $h
+
+# 统一异常码表（21 个）与按 type 反查
+Invoke-RestMethod "http://127.0.0.1:18180/internal/bridge/error-codes" -Headers $h
+Invoke-RestMethod "http://127.0.0.1:18180/internal/bridge/error-codes?type=FORBIDDEN" -Headers $h
+
+# 下发（示例：探测超时 5s）
+$body = @{
+  dataId  = "rag-gateway.yaml"; group = "DEFAULT_GROUP"; type = "yaml"
+  content = "ai:`n  bridge:`n    probe:`n      timeout-ms: 5000`n"
+}
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:18848/nacos/v1/cs/configs -Body $body
+```
+
+### 18.5 回滚
+
+- 运行期：`url-compat.enabled=false`（回旧拼接，复现 404 用于对照）、`probe.enabled=false`（停止探测与告警）；
+- 配置：`\scripts\rag-retrieval-mode.ps1 -Mode reset` 复原 `rag-gateway.yaml`；
+- 代码：`git revert <P14 commit>` → 回 P13 `46d5af7`；
+- 详见 `docs/adr/ADR-07-bridge-url-fix-and-error-code.md` §8。
+

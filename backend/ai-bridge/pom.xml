@@ -27,6 +27,11 @@
     <name>ai-bridge</name>
 
     <dependencies>
+        <!-- P14：统一异常码（AiErrorCodeEnum/AiErrorCodeMapper）放公共层，桥接/工具/会话共用 -->
+        <dependency>
+            <groupId>com.rag</groupId>
+            <artifactId>common-core</artifactId>
+        </dependency>
         <!-- 底层：Spring AI（OpenAI 兼容协议，指向本地 Ollama /v1 或任意云端 OpenAI 兼容端点） -->
         <dependency>
             <groupId>org.springframework.ai</groupId>

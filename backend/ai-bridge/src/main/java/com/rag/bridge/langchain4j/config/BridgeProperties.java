@@ -35,6 +35,12 @@ public class BridgeProperties {
     /** 异常透传策略。 */
     private ExceptionOptions exception = new ExceptionOptions();
 
+    /** P14：baseUrl 路径拼接兼容开关（false=回退旧拼接逻辑，可复现 404 用于验证兜底）。 */
+    private UrlCompat urlCompat = new UrlCompat();
+
+    /** P14：模型健康探针配置（独立于业务问答链路）。 */
+    private Probe probe = new Probe();
+
     /** Agent 示例链配置。 */
     private Demo demo = new Demo();
 
@@ -86,6 +92,31 @@ public class BridgeProperties {
         private boolean passthrough = true;
     }
 
+    /** P14 路径兼容：识别 baseUrl 是否已带 /v1，避免重复拼接（默认开启）。 */
+    @Data
+    public static class UrlCompat {
+
+        /** true=自动归一 URL（推荐）；false=完全沿用 P13 旧拼接逻辑（用于回滚验证）。 */
+        private boolean enabled = true;
+    }
+
+    /** P14 健康探针：探测底层 ChatModel 连通性/超时/鉴权异常。 */
+    @Data
+    public static class Probe {
+
+        /** 是否启用探针（关闭后 /internal/bridge/health/model 返回 disabled，不发起任何模型调用）。 */
+        private boolean enabled = true;
+
+        /** 探测超时（毫秒，clamp 100–60000）；超时只终止本次探测，不影响业务线程。 */
+        private long timeoutMs = 3000L;
+
+        /** 探测提示词（越小越省 token）。 */
+        private String prompt = "ping";
+
+        /** 回显答案最大字符数（防止把整段生成写进状态接口）。 */
+        private int maxEchoChars = 120;
+    }
+
     /** Agent 示例链：用桥接模型 + 现有检索结果拼上下文，演示 LangChain4j 上层编排。 */
     @Data
     public static class Demo {
@@ -111,6 +142,8 @@ public class BridgeProperties {
                 + " contextWindow=" + model.getContextWindow()
                 + " fallback=" + fallback.isEnabled()
                 + "(threshold=" + fallback.getFailureThreshold() + ",cooldown=" + fallback.getCooldownSeconds() + "s)"
-                + " passthrough=" + exception.isPassthrough();
+                + " passthrough=" + exception.isPassthrough()
+                + " urlCompat=" + urlCompat.isEnabled()
+                + " probe=" + probe.isEnabled() + "(timeout=" + probe.getTimeoutMs() + "ms)";
     }
 }
