@@ -9,6 +9,7 @@
 > 2026-10-26 追加：**P8 RAG 混合检索 + 重排链路 + 全参数 Nacos 热刷新完成**（向量+BM25 双路召回 → RRF/加权融合 → 内容去重 → BGE-M3 重排；15 个 `rag.retrieval.*` 参数全部 Nacos 热刷新免重启；三级降级 + 重排熔断；216 测试全绿、E2E 连跑 3 次 10/10；修复「片段只截前缀」导致的间歇性「暂未找到」），详见 docs/docker-isolation.md §14 与 docs/nacos-container-guide.md §12。
 > 2026-10-30 追加：**P9 文档摄入哈希去重 + BM25 持久化完成**（文档级 sha256 + 切片级 Jaccard 双级去重、BM25 快照落 `data/bm25/bm25-index.tsv` 重启 17ms 恢复、4 个开关 Nacos 热生效、252 测试全绿、E2E 连跑 3 次 10/10），详见 docs/docker-isolation.md §15 / docs/nacos-container-guide.md §13 / docs/adr/ADR-02-bm25-persistence.md。
 > 2026-11-21 追加：**P10 Spring AI 底层接入 + LangChain4j Agent 编排分层桥接完成**（新模块 `backend/ai-bridge`，包根 `com.rag.bridge.langchain4j`；Spring AI 1.1.2 负责模型接入/参数托管/流式，LangChain4j 1.3.0 负责 Agent 编排，中间薄适配器双向桥接；`ai.bridge.enabled` 等 13 键 Nacos 热刷新免重启，熔断 3 次/30s 自动降级回原生 Spring AI；**292 测试全绿**（252 + 40 新增）），详见 docs/adr/ADR-03-ai-bridge-layering.md 与 docs/nacos-container-guide.md §14。
+> 2026-11-21 再追加（P11）：**LangChain4j Agent 工具调用标准化 + 工具注册中心完成**（新模块 `backend/agent-toolkit`，包根 `com.rag.agent.toolkit`；`@RagTool` 声明 + `ToolRegistry` 自动扫描注册 + 调用切面（参数校验/脱敏/权限/限流/埋点）+ 总开关与单工具开关 Nacos 热生效 + `ToolAgentDemo` 对接 P10 桥接模型；**334 测试全绿**（292 + 42 新增）），详见 docs/adr/ADR-04-agent-tool-registry.md 与 docs/nacos-container-guide.md §15。
 
 ---
 
@@ -57,7 +58,7 @@
    - **P7 基线（2026-10-22）**：Milvus 持久化为命名卷 **rag-milvus-data**（非裸目录，删容器重建不丢向量），健康检查/重启策略/限额 2GiB·4CPU；`milvus.docker-mode`（默认 true=项目容器 127.0.0.1:19531，false=原本地 19530，可用 `MILVUS_EXTERNAL_URI` 覆盖）；地址优先级 MILVUS_URI > Nacos > yml > 模式默认；Nacos 改 `rag.milvus.uri` 热生效（`@RefreshScope` 重建客户端，日志 `[MilvusConfig] (re)build`）。详见 §13 与 docs/nacos-container-guide.md §11。
    - **P8 基线（2026-10-26）**：检索链路默认 `hybrid=true`（向量 20 + BM25 20 → `rrf` 融合 → 内容去重 → `bge-m3` 重排 topN=5），15 个 `rag.retrieval.*` 键由 Nacos 热刷新（`retrieval-settings` 为 `@RefreshScope`，日志锚点 `[RetrievalConfig] 配置热刷新生效（免重启）` 与 `[RetrievalPipeline] 融合内容去重 …`）；开关 `rag.retrieval.hybrid.enabled=false` 即回退 P7 纯向量；运维脚本 `scripts/rag-retrieval-mode.ps1`（status/hybrid-on/hybrid-off/rerank-on/rerank-off/publish/reset）；测试基线 **216**；gateway 单进程只订阅 `rag-gateway.yaml`。详见 §14 与 docs/nacos-container-guide.md §12。
    - **P9 基线（2026-10-30）**：摄入层双级去重（文档全文 sha256 命中存活文档直接返回既有 DTO，不写 MinIO/不建行/不新增切片；切片级精确 hash 或 3-gram Jaccard≥0.98 折叠并重编号）；BM25 由进程内存改为**本地文件快照** `data/bm25/bm25-index.tsv`（`#BM25PERSIST`，version=内容 sha256 前 12 位，临时文件+ATOMIC_MOVE），启动 `@PostConstruct` 恢复（实测 143 片 17ms），并可 `POST /internal/bm25/rebuild` 从 Milvus 全量反查兜底；去重登记册 `data/ingest/doc-hashes.tsv`（`#INGESTDEDUP`，按 owner+存活校验，软删后自动摘除）；四个开关 `rag.ingest.dedup.enabled`/`force`/`chunk-similarity-threshold`、`rag.bm25.persist.enabled` 全部 Nacos 热生效（实时读 Environment，无懒刷新）；测试基线 **252**；`data/` 已 gitignore。详见 docs/docker-isolation.md §15、docs/nacos-container-guide.md §13、docs/adr/ADR-02-bm25-persistence.md。
-   - **P10 基线（2026-11-21）**：新增独立模块 **backend/ai-bridge**（Maven 模块，包根 `com.rag.bridge.langchain4j`，Spring AI **1.1.2** + LangChain4j **1.3.0**），分层：上层 LangChain4j（Agent/记忆/Prompt/RAG 链，只认 `dev.langchain4j.model.chat.ChatModel`/`StreamingChatModel`）← 桥接适配器 ← 底层 Spring AI（`OpenAiChatModel` + `OpenAiApi`，OpenAI 兼容端点）。开关 `ai.bridge.enabled`（默认 true，false 时桥接 Bean 全不加载），参数 13 键 `ai.bridge.*` 由 Nacos 热刷新（`@RefreshScope` 重建 `OpenAiChatModel`，日志锚点 `[SpringAiModel] (re)build` 与 `[Bridge] 检测到配置变更 keys=[...]`）；熔断 `ai.bridge.fallback.failure-threshold=3` + `cooldown-seconds=30`，开启时桥接异常自动降级回原生 Spring AI 生成（流式已产生分片则不重放）；运维端点 `GET /internal/bridge/status`、`POST /internal/bridge/demo`（需 `X-Internal-Token` + `X-Auth-Token`）；**测试基线 292**；Ollama 当前停止（用户决定），门禁不依赖真实模型。详见 docs/adr/ADR-03-ai-bridge-layering.md 与 docs/nacos-container-guide.md §14。
+   - **P10 基线（2026-11-21）**：新增独立模块 **backend/ai-bridge**（Maven 模块，包根 `com.rag.bridge.langchain4j`，Spring AI **1.1.2** + LangChain4j **1.3.0**），分层：上层 LangChain4j（Agent/记忆/Prompt/RAG 链，只认 `dev.langchain4j.model.chat.ChatModel`/`StreamingChatModel`）← 桥接适配器 ← 底层 Spring AI（`OpenAiChatModel` + `OpenAiApi`，OpenAI 兼容端点）。开关 `ai.bridge.enabled`（默认 true，false 时桥接 Bean 全不加载），参数 13 键 `ai.bridge.*` 由 Nacos 热刷新（`@RefreshScope` 重建 `OpenAiChatModel`，日志锚点 `[SpringAiModel] (re)build` 与 `[Bridge] 检测到配置变更 keys=[...]`）；熔断 `ai.bridge.fallback.failure-threshold=3` + `cooldown-seconds=30`，开启时桥接异常自动降级回原生 Spring AI 生成（流式已产生分片则不重放）；运维端点 `GET /internal/bridge/status`、`POST /internal/bridge/demo`（需 `X-Internal-Token` + `X-Auth-Token`）；**测试基线 292**；Ollama 当前停止（用户决定），门禁不依赖真实模型。详见     - **P11 基线（2026-11-21）**：新增独立模块 **backend/agent-toolkit**（包根 `com.rag.agent.toolkit`，langchain4j 1.3.0 + spring-boot-starter-aop）；工具用原生 `@Tool`/`@P` 声明 + `@RagTool` 扩展（enabled/permission/rateLimitKey/rateLimitPerMinute/allowedUsers/redactFields），`ToolRegistry` 在 `SmartInitializingSingleton` 期扫描（scan-packages 默认 com.rag）、byName/bySignature 双索引、同名保留先注册，`toolMap()` 每次现算可见工具（总开关/单工具开关 Nacos 热生效）；调用链 `RegistryToolExecutor → DefaultToolExecutor → CGLIB 代理 → ToolInvocationAspect`（校验→权限→限流→埋点→`[ToolCall]` 结构化日志）；权限复用 doc_permission + documents.owner_id（`doc:read`），未知权限失败关闭；限流单机 60s 滑动窗口（Nacos 覆盖 > 注解 > 默认 60，per-user 默认 true）；异常统一 `ToolExecutionException`（INVALID_ARGUMENT/FORBIDDEN/RATE_LIMITED/TOOL_DISABLED/BUSINESS_ERROR/DOWNSTREAM_TIMEOUT）；Demo `ToolAgentDemo` + `/internal/tool-agent/{status,demo,invoke}`（`X-Internal-Token: rag-internal-2026` + 登录 `X-Auth-Token`）；**测试基线 334**；本模块 `@Bean` 必须命名为 `agentToolRegistry`（避免覆盖 rag-service 的 `toolRegistry`）。详见 docs/adr/ADR-04-agent-tool-registry.md 与 docs/nacos-container-guide.md §15。
 3. 执行 Agent `o_000EMjKVCtT` 可唤醒复用（idle-resumable，P1–P4-2 均已闭环；如任务规模需要直接 send_message 唤醒，或 peek_task_progress 查进度）。
 4. 待命口令：P5 收尾项（Seata db 存储+集群 + mTLS、Sentinel 容器化）；Nacos 容器化已于 2026-10-20 闭环；main 分支新任务仅限 bug 修复/文档微调。
 5. 用户新指令正常处理；遇需用户决策的分叉先报告。
@@ -414,4 +415,60 @@ E2E 说明：Ollama 按用户要求保持停止，本次门禁**不依赖 Ollama
 ### Git
 
 - 提交：P10: SpringAI底层接入+LangChain4j桥接适配（分层/可插拔/熔断降级/全参数Nacos热刷新）
+- 分支：feature/distributed-agent；main 保持 b65c475 未动。
+
+---
+
+## P11 LangChain4j Agent 工具调用标准化 + 工具注册中心（2026-11-21）
+
+基线：HEAD `1038ff3`（P10 已闭环）→ 本任务单 commit；分支 feature/distributed-agent，main 保持 b65c475 未动；Ollama 按用户要求保持停止（门禁全部用 Mock 模型 + 配置链路活体验证）。
+
+### 模块与落点
+
+| 交付物 | 落点 |
+| --- | --- |
+| ToolRegistry 注册中心 | `backend/agent-toolkit/src/main/java/com/rag/agent/toolkit/registry/ToolRegistry.java`（扫描 `ToolScanner`、描述符 `ToolDescriptor`、执行器 `RegistryToolExecutor`、异常映射 `ToolExceptionMapper`） |
+| @RagTool 扩展注解 | `.../annotation/RagTool.java`、`RagToolParam.java` |
+| ToolInvocationAspect 切面 | `.../invoke/ToolInvocationAspect.java`（校验 `ToolArgumentValidator`、权限 `ToolPermissionEvaluator`、限流 `ToolRateLimiter`、脱敏 `ToolRedactor`） |
+| ToolProperties + PostProcessor | `.../config/ToolProperties.java`、`ToolkitEnvironmentPostProcessor.java`（order=HIGHEST_PRECEDENCE+22）、`ToolkitConfiguration.java` |
+| 示例工具集 | `.../tools/DocumentMetaTool.java`（queryDocument，`doc:read`，30/min）、`DateCalcTool.java`（daysBetween，60/min，yyyy-MM-dd 校验） |
+| ToolAgentDemo + Controller | `.../demo/ToolAgent.java`、`ToolAgentDemo.java`、`.../web/ToolAgentController.java`（`/internal/tool-agent/status`、`/demo`、`/invoke`） |
+| 单元测试集 | `backend/agent-toolkit/src/test/java/com/rag/agent/toolkit/**`（8 类 42 用例） |
+| ADR 文档 | `docs/adr/ADR-04-agent-tool-registry.md`；`docs/nacos-container-guide.md` §15 |
+
+### 门禁核验（①–⑦ 全过）
+
+| 门禁 | 结果 | 证据 |
+| --- | --- | --- |
+| ① 自动注册 + 单工具开关 | ✅ | 启动日志 `[ToolRegistry] 工具注册完成 count=2 names=[daysBetween, queryDocument]`；Nacos `tools.queryDocument.enabled=false` → `visible 2→1`、`visibleTools=[daysBetween]`、invoke 返回「工具 queryDocument 已被配置关闭」 |
+| ② 总开关降级 | ✅ | `ai.agent.toolkit.enabled=false` → `enabled=false visible=0`，invoke TOOL_DISABLED；单测 `masterSwitchOffDegradesToPlainText` 断言 mode=plain/degraded/toolCalls=0/toolSpecifications 空 |
+| ③ 校验 + 脱敏 | ✅ | `startDate=2026/03/01` → 「日期格式必须为 yyyy-MM-dd」type=INVALID_ARGUMENT；`13900001111` → 日志 `138****1234`，工具收到原值 |
+| ④ 权限 + 限流 | ✅ | alice 查 doc 157 成功；bob → 「无权访问文档 157（doc_permission 未授权且非 owner）」FORBIDDEN；rpm=2 后第 3 次 RATE_LIMITED |
+| ⑤ 对接桥接模型 | ✅ | `ToolAgentDemoTest` 用 `ScriptedChatModel` 两轮 function call：第 2 轮收到 `ToolExecutionResultMessage`（含 `"days":30`），mode=tool-agent |
+| ⑥ 存量链路无回归 | ✅ | 仅 3 个存量文件各加依赖/配置（backend/pom.xml、gateway-service/pom.xml、gateway application.yml），ai-bridge 与 P8/P9 检索/去重/BM25 代码零改动 |
+| ⑦ 单测全绿 | ✅ | `mvn -B -o test`（backend）：**TESTS=334 FAIL=0 ERR=0**（292 基线 + 42 新增，67 测试类） |
+
+### 本轮踩坑（下次避免）
+
+1. **Bean 名冲突**：rag-service 的 `com.rag.rag.tool.ToolRegistry` bean 名是 `toolRegistry`，本模块同名 `@Bean` 会覆盖它 → `HumanApprovalService` 启动找不到 Bean。`@Bean` 方法必须叫 `agentToolRegistry`。
+2. **配置类不在扫描范围**：gateway `@ConfigurationPropertiesScan` 不含 `com.rag.agent.toolkit.config` → 必须 `@EnableConfigurationProperties(ToolProperties.class)`。
+3. **lc4j 吞异常**：`DefaultToolExecutor` 捕获 `InvocationTargetException` 后返回 `cause.getMessage()`，工具异常不会到执行器；`/invoke` 成功判定必须靠埋点（`lastCallSucceeded`）。
+4. **切面双代理**：`ToolInvocationAspect` 只由配置类 `@Bean` 装配，不要再加 `@Component`。
+5. **fat jar 内嵌旧模块**：必须先 `cd backend; mvn -B -o -q -DskipTests install` 再 `-pl gateway-service package`，否则 BOOT-INF/lib 里是本地仓库旧 jar（症状：运行期缺新方法）。
+6. **Nacos 监听停摆**：长跑进程偶发不再收到变更通知（本次约 13:32 起），热刷新看似失效；重启 gateway 恢复。排查前先确认日志有 `Receive Nacos config change`。
+7. **status 的 rateLimitPerMinute 是注解值**，Nacos 覆盖值必须实际调用触发限流才可见。
+8. **bob 演示密码**同为 `rag123456`（与 alice 相同）。
+
+### 遗留风险
+
+1. 限流为单机滑动窗口，多实例各自计数；跨实例需接 Redis。
+2. 工具审计仅内存 200 条 + `tool_records` 表，未做合规级归档。
+3. 工具元信息（名称/参数 schema）变更需重启（注解在启动期扫描）。
+4. `ai.agent.toolkit.scan-packages`、`demo.enabled` 为启动期求值，热改不生效。
+5. 真实模型 function call E2E 待 Ollama 恢复后补验（当前 Mock 已覆盖编排逻辑）。
+6. `ToolAgentDemo` 仅为示例链，生产 Agent 仍走既有 `RagSubAgent` 与审批链路。
+
+### Git
+
+- 提交：P11: LangChain4j Agent 工具调用标准化+工具注册中心（@RagTool/自动扫描/校验权限限流脱敏切面/双开关Nacos热生效）
 - 分支：feature/distributed-agent；main 保持 b65c475 未动。

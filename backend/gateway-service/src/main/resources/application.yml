@@ -436,4 +436,36 @@ ai:
       enabled: ${AI_BRIDGE_DEMO_ENABLED:true}
       max-context-chars: 2000
       max-memory-messages: 10
+  # ---------------------------------------------------------------------------
+  # P11 Agent 工具中心（ai.agent.toolkit）——Nacos 可热刷新，全部键支持环境变量兜底
+  #   enabled=false                 → 注册中心不加载任何工具，Agent 退化为纯文本问答
+  #   tools.<name>.enabled=false    → 单个工具对模型不可见（Agent 发现不到、不会调用）
+  #   tools.<name>.allowed-users    → 运行期白名单（与 @RagTool.allowedUsers 合并）
+  #   tools.<name>.rate-limit-per-minute → 覆盖注解/默认限流阈值
+  #   tools.<name>.redact-fields    → 额外日志脱敏字段（返回给模型的值不受影响）
+  # 元信息（名称/描述/Schema）来自类注解，变更需重启；启停/限流/白名单热生效。
+  # 自检入口：GET /internal/tool-agent/status、POST /internal/tool-agent/demo、
+  #           POST /internal/tool-agent/invoke（X-Internal-Token + X-Auth-Token）。
+  # ---------------------------------------------------------------------------
+  agent:
+    toolkit:
+      enabled: ${AI_AGENT_TOOLKIT_ENABLED:true}
+      scan-packages: ${AI_AGENT_TOOLKIT_SCAN_PACKAGES:com.rag}
+      rate-limit:
+        default-per-minute: ${AI_AGENT_TOOLKIT_RPM:60}
+        per-user: ${AI_AGENT_TOOLKIT_PER_USER:true}
+      log:
+        max-chars: ${AI_AGENT_TOOLKIT_LOG_MAX_CHARS:120}
+      demo:
+        enabled: ${AI_AGENT_TOOLKIT_DEMO_ENABLED:true}
+        max-tool-invocations: ${AI_AGENT_TOOLKIT_DEMO_MAX_INVOCATIONS:4}
+        max-memory-messages: ${AI_AGENT_TOOLKIT_DEMO_MAX_MEMORY:10}
+      tools:
+        queryDocument:
+          enabled: ${AI_AGENT_TOOLKIT_TOOL_QUERY_DOC_ENABLED:true}
+          rate-limit-per-minute: ${AI_AGENT_TOOLKIT_TOOL_QUERY_DOC_RPM:30}
+          allowed-users: []
+        daysBetween:
+          enabled: ${AI_AGENT_TOOLKIT_TOOL_DATE_ENABLED:true}
+          allowed-users: []
 

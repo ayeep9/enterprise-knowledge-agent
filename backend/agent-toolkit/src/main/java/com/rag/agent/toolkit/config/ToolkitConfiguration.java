@@ -1,0 +1,167 @@
+package com.rag.agent.toolkit.config;
+
+import com.rag.agent.toolkit.demo.ToolAgentDemo;
+import com.rag.agent.toolkit.invoke.ToolArgumentValidator;
+import com.rag.agent.toolkit.invoke.ToolInvocationAspect;
+import com.rag.agent.toolkit.invoke.ToolPermissionEvaluator;
+import com.rag.agent.toolkit.invoke.ToolRateLimiter;
+import com.rag.agent.toolkit.invoke.ToolRedactor;
+import com.rag.agent.toolkit.obs.ToolCallRecorder;
+import com.rag.agent.toolkit.registry.ToolRegistry;
+import com.rag.agent.toolkit.registry.ToolScanner;
+import com.rag.common.obs.TokenUsageRecorder;
+import com.rag.common.repository.DocPermissionRepository;
+import com.rag.common.repository.DocumentRepository;
+import dev.langchain4j.model.chat.ChatModel;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.ApplicationContext;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+/**
+ * ============================================================================
+ * 工具中心装配 ToolkitConfiguration（P11）
+ * ----------------------------------------------------------------------------
+ * 通过 @EnableConfigurationProperties 注册 ToolProperties——gateway 的
+ * @ConfigurationPropertiesScan 只覆盖 com.rag.{common,rag,agent,gateway}.config，
+ * 不含 com.rag.agent.toolkit.config，因此必须显式注册。
+ *
+ * 所有 Bean 均 @ConditionalOnMissingBean，便于单测直接 new 或替换；
+ * 切面 ToolInvocationAspect 带 @Component，由 gateway 的 com.rag.agent 包扫描装配。
+ * ============================================================================
+ */
+@Configuration
+@EnableConfigurationProperties(ToolProperties.class)
+public class ToolkitConfiguration {
+
+    /**
+     * 注解扫描器。
+     *
+     * @return 扫描器
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    public ToolScanner toolScanner() {
+        return new ToolScanner();
+    }
+
+    /**
+     * 工具注册中心（单例）。
+     *
+     * @param context    Spring 容器
+     * @param properties 配置
+     * @param scanner    扫描器
+     * @return 注册中心
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    public ToolRegistry agentToolRegistry(ApplicationContext context, ToolProperties properties,
+                                          ToolScanner scanner) {
+        return new ToolRegistry(context, properties, scanner);
+    }
+
+    /**
+     * 入参校验器。
+     *
+     * @return 校验器
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    public ToolArgumentValidator toolArgumentValidator() {
+        return new ToolArgumentValidator();
+    }
+
+    /**
+     * 权限判定器（复用 doc_permission + documents.owner_id）。
+     *
+     * @param documents   文档仓库（可空）
+     * @param permissions 文档权限仓库（可空）
+     * @return 判定器
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    public ToolPermissionEvaluator toolPermissionEvaluator(ObjectProvider<DocumentRepository> documents,
+                                                           ObjectProvider<DocPermissionRepository> permissions) {
+        return new ToolPermissionEvaluator(documents.getIfAvailable(), permissions.getIfAvailable());
+    }
+
+    /**
+     * 限流器。
+     *
+     * @return 限流器
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    public ToolRateLimiter toolRateLimiter() {
+        return new ToolRateLimiter();
+    }
+
+    /**
+     * 脱敏器。
+     *
+     * @param properties 配置
+     * @return 脱敏器
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    public ToolRedactor toolRedactor(ToolProperties properties) {
+        return new ToolRedactor(properties);
+    }
+
+    /**
+     * 埋点收集器（复用 P10 TokenUsageRecorder 落 tool_records）。
+     *
+     * @param usageRecorder 留痕器（可空）
+     * @return 收集器
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    public ToolCallRecorder toolCallRecorder(ObjectProvider<TokenUsageRecorder> usageRecorder) {
+        return new ToolCallRecorder(usageRecorder);
+    }
+
+    /**
+     * 示例 Agent（受 ai.agent.toolkit.demo.enabled 控制）。
+     *
+     * @param registry    注册中心
+     * @param properties  配置
+     * @param chatModel   P10 桥接模型（可空）
+     * @param recorder    埋点收集器
+     * @return Demo
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnProperty(prefix = "ai.agent.toolkit.demo", name = "enabled",
+            havingValue = "true", matchIfMissing = true)
+    public ToolAgentDemo toolAgentDemo(ToolRegistry registry, ToolProperties properties,
+                                       ObjectProvider<ChatModel> chatModel, ToolCallRecorder recorder) {
+        return new ToolAgentDemo(registry, properties, chatModel, recorder);
+    }
+
+    /**
+     * 切面（显式声明，避免依赖 @Component 扫描顺序）。
+     *
+     * @param registry        注册中心
+     * @param properties      配置
+     * @param validator       校验器
+     * @param permission      权限判定
+     * @param rateLimiter     限流器
+     * @param redactor        脱敏器
+     * @param recorder        埋点收集器
+     * @return 切面
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    public ToolInvocationAspect toolInvocationAspect(ToolRegistry registry, ToolProperties properties,
+                                                     ToolArgumentValidator validator,
+                                                     ToolPermissionEvaluator permission,
+                                                     ToolRateLimiter rateLimiter,
+                                                     ToolRedactor redactor,
+                                                     ToolCallRecorder recorder) {
+        return new ToolInvocationAspect(registry, properties, validator, permission, rateLimiter,
+                redactor, recorder);
+    }
+}

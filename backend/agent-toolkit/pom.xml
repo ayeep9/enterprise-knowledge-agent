@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  agent-toolkit（P11）：LangChain4j Agent 工具调用标准化 + 统一工具注册中心
+  ============================================================================
+  包名纪律：本模块唯一包根 com.rag.agent.toolkit，禁止与 ai-bridge（com.rag.bridge.langchain4j）、
+            RAG 检索（com.rag.rag.*）混放。
+  依赖方向：agent-toolkit → common-core（UserContext / DocPermission / 留痕）+ LangChain4j SDK；
+            gateway-service → agent-toolkit。不反向依赖 ai-bridge：桥接模型按
+            dev.langchain4j.model.chat.ChatModel 类型注入，由 ai-bridge 在运行时提供。
+  ============================================================================
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.rag</groupId>
+        <artifactId>rag-agent-parent</artifactId>
+        <version>1.0.0</version>
+    </parent>
+    <artifactId>agent-toolkit</artifactId>
+    <name>agent-toolkit</name>
+
+    <dependencies>
+        <!-- 复用现有权限体系（UserContext）、文档权限表、tool_records 留痕 -->
+        <dependency>
+            <groupId>com.rag</groupId>
+            <artifactId>common-core</artifactId>
+        </dependency>
+        <!-- LangChain4j 原生 @Tool / ToolSpecification / ToolExecutor / AiServices -->
+        <dependency>
+            <groupId>dev.langchain4j</groupId>
+            <artifactId>langchain4j-core</artifactId>
+            <version>${langchain4j.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>dev.langchain4j</groupId>
+            <artifactId>langchain4j</artifactId>
+            <version>${langchain4j.version}</version>
+        </dependency>
+        <!-- ToolInvocationAspect（参数校验/权限/限流/埋点切面） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-aop</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+        <!-- Nacos 配置热刷新（ConfigurationPropertiesRebinder） -->
+        <dependency>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-context</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <scope>provided</scope>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

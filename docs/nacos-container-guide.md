@@ -589,3 +589,79 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:18848/nacos/v1/cs/configs -
 - 运行时：把 `ai.bridge.enabled` 置 false 并**重启**（桥接 Bean 条件装配），或直接删除 `ai:` 段恢复默认；
 - 配置回滚：`\scripts\rag-retrieval-mode.ps1 -Mode reset` 复原 `rag-gateway.yaml` 原始内容（会一并移除 ai.bridge 段）；
 - 代码回滚：`git revert <P10 commit>` 后重打包，回到 P9 基线 53aa7f9。
+
+## 15. P11 Agent 工具配置（ai.agent.toolkit.*，2026-11-21）
+
+工具注册中心（`backend/agent-toolkit`）的配置全部走 Nacos，gateway 单进程订阅 `rag-gateway.yaml`。
+
+### 15.1 键清单
+
+| 键 | 默认 | 热刷新行为 |
+| --- | --- | --- |
+| ai.agent.toolkit.enabled | true | 热生效（`toolMap()` 每次现算；启动即 false 则跳过扫描，运行期改回 true 会补扫一次） |
+| ai.agent.toolkit.scan-packages | com.rag | 需重启（启动期扫描） |
+| ai.agent.toolkit.rate-limit.default-per-minute | 60 | 热生效（每次限流判定现读） |
+| ai.agent.toolkit.rate-limit.per-user | true | 热生效 |
+| ai.agent.toolkit.log.max-chars | 120 | 热生效 |
+| ai.agent.toolkit.demo.enabled | true | 需重启（`@ConditionalOnProperty`） |
+| ai.agent.toolkit.demo.max-tool-invocations | 4 | 热生效（下一轮 chat） |
+| ai.agent.toolkit.demo.max-memory-messages | 10 | 热生效（新建会话记忆） |
+| ai.agent.toolkit.tools.<name>.enabled | true | 热生效（下一轮 chat 即不可见） |
+| ai.agent.toolkit.tools.<name>.rate-limit-per-minute | 未设置 | 热生效（覆盖注解值） |
+| ai.agent.toolkit.tools.<name>.allowed-users | [] | 热生效（与注解白名单取并集） |
+| ai.agent.toolkit.tools.<name>.redact-fields | [] | 热生效（日志整值掩码） |
+
+`<name>` 即工具名（`@RagTool.name` 或 `@Tool` 值或方法名），当前内置示例：`queryDocument`、`daysBetween`。
+
+### 15.2 下发内容样例
+
+```yaml
+ai:
+  agent:
+    toolkit:
+      enabled: true
+      rate-limit:
+        per-minute: 60
+        per-user: true
+      tools:
+        queryDocument:
+          enabled: true
+          rate-limit-per-minute: 30
+          allowed-users: ["alice", "bob"]
+          redact-fields: ["ownerId"]
+        daysBetween:
+          enabled: true
+          rate-limit-per-minute: 2
+```
+
+### 15.3 生效判据（缺一不可）
+
+1. 日志 `[Nacos Config] Receive Nacos config change: dataId=rag-gateway.yaml`；
+2. 日志 `Refresh keys changed: [ai.agent.toolkit.tools.queryDocument.enabled]`；
+3. `GET /internal/tool-agent/status`（`X-Internal-Token: rag-internal-2026` + 登录后的 `X-Auth-Token`）中 `toolkit.visible` / `toolkit.visibleTools` 已变化；
+4. 实际 `POST /internal/tool-agent/invoke` 一次，返回/日志符合预期（限流覆盖值必须实际调用才可见，status 里 `rateLimitPerMinute` 是注解值）。
+
+实测（2026-11-21）：单工具关闭 8s 内 `visible 2→1`；总开关关闭后 `enabled=false visible=0`；`daysBetween` 下发 rpm=2 后第 3 次调用返回 RATE_LIMITED；复原后 `visible=2`，`rag-gateway.yaml` 回到 252 字节。
+
+### 15.4 运维命令（PowerShell）
+
+```powershell
+$h = @{ "X-Internal-Token" = "rag-internal-2026"; "X-Auth-Token" = $tok }
+Invoke-RestMethod http://127.0.0.1:18180/internal/tool-agent/status -Headers $h | ConvertTo-Json -Depth 6
+
+# 发布单工具开关
+$body = @{
+  dataId  = "rag-gateway.yaml"
+  group   = "DEFAULT_GROUP"
+  type    = "yaml"
+  content = (Get-Content .\rag-gateway.yaml -Raw) + "`nai:`n  agent:`n    toolkit:`n      tools:`n        queryDocument:`n          enabled: false`n"
+}
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:18848/nacos/v1/cs/configs -Body $body
+```
+
+### 15.5 回滚
+
+- 运行期：`ai.agent.toolkit.enabled: false`（即时，无需重启）→ Agent 退化为纯文本；
+- 单工具：`ai.agent.toolkit.tools.<name>.enabled: false`；
+- 配置回滚：`\scripts\rag-retrieval-mode.ps1 -Mode reset`（复原 `rag-gateway.yaml`，会移除 ai.agent.toolkit 段）；
+- 代码回滚：`git revert <P11 commit>` → 回到 P10 基线 `1038ff3`。

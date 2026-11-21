@@ -37,6 +37,8 @@
         <module>common-core</module>
         <!-- P10：SpringAI 底层模型接入 + LangChain4j 上层编排的桥接适配器（独立包 com.rag.bridge.langchain4j） -->
         <module>ai-bridge</module>
+        <!-- P11：LangChain4j Agent 工具调用标准化 + 工具注册中心（独立包 com.rag.agent.toolkit） -->
+        <module>agent-toolkit</module>
         <module>rag-service</module>
         <module>agent-service</module>
         <module>gateway-service</module>
@@ -105,6 +107,11 @@
             <dependency>
                 <groupId>com.rag</groupId>
                 <artifactId>ai-bridge</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.rag</groupId>
+                <artifactId>agent-toolkit</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
