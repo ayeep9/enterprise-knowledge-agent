@@ -8,6 +8,7 @@
 > 2026-10-22 追加：**P7 Milvus 容器标准化 + 向量库双模式完成**（命名卷 rag-milvus-data、健康检查/重启策略/限额 2GiB·4CPU、`milvus.docker-mode` 双模式、Nacos 动态下发 rag.milvus.uri 热刷新、182 测试全绿、docker/local 两模式 E2E 各 10/10），详见 docs/docker-isolation.md §13 与 SESSION_STATE 文末章节。
 > 2026-10-26 追加：**P8 RAG 混合检索 + 重排链路 + 全参数 Nacos 热刷新完成**（向量+BM25 双路召回 → RRF/加权融合 → 内容去重 → BGE-M3 重排；15 个 `rag.retrieval.*` 参数全部 Nacos 热刷新免重启；三级降级 + 重排熔断；216 测试全绿、E2E 连跑 3 次 10/10；修复「片段只截前缀」导致的间歇性「暂未找到」），详见 docs/docker-isolation.md §14 与 docs/nacos-container-guide.md §12。
 > 2026-10-30 追加：**P9 文档摄入哈希去重 + BM25 持久化完成**（文档级 sha256 + 切片级 Jaccard 双级去重、BM25 快照落 `data/bm25/bm25-index.tsv` 重启 17ms 恢复、4 个开关 Nacos 热生效、252 测试全绿、E2E 连跑 3 次 10/10），详见 docs/docker-isolation.md §15 / docs/nacos-container-guide.md §13 / docs/adr/ADR-02-bm25-persistence.md。
+> 2026-11-21 追加：**P10 Spring AI 底层接入 + LangChain4j Agent 编排分层桥接完成**（新模块 `backend/ai-bridge`，包根 `com.rag.bridge.langchain4j`；Spring AI 1.1.2 负责模型接入/参数托管/流式，LangChain4j 1.3.0 负责 Agent 编排，中间薄适配器双向桥接；`ai.bridge.enabled` 等 13 键 Nacos 热刷新免重启，熔断 3 次/30s 自动降级回原生 Spring AI；**292 测试全绿**（252 + 40 新增）），详见 docs/adr/ADR-03-ai-bridge-layering.md 与 docs/nacos-container-guide.md §14。
 
 ---
 
@@ -56,6 +57,7 @@
    - **P7 基线（2026-10-22）**：Milvus 持久化为命名卷 **rag-milvus-data**（非裸目录，删容器重建不丢向量），健康检查/重启策略/限额 2GiB·4CPU；`milvus.docker-mode`（默认 true=项目容器 127.0.0.1:19531，false=原本地 19530，可用 `MILVUS_EXTERNAL_URI` 覆盖）；地址优先级 MILVUS_URI > Nacos > yml > 模式默认；Nacos 改 `rag.milvus.uri` 热生效（`@RefreshScope` 重建客户端，日志 `[MilvusConfig] (re)build`）。详见 §13 与 docs/nacos-container-guide.md §11。
    - **P8 基线（2026-10-26）**：检索链路默认 `hybrid=true`（向量 20 + BM25 20 → `rrf` 融合 → 内容去重 → `bge-m3` 重排 topN=5），15 个 `rag.retrieval.*` 键由 Nacos 热刷新（`retrieval-settings` 为 `@RefreshScope`，日志锚点 `[RetrievalConfig] 配置热刷新生效（免重启）` 与 `[RetrievalPipeline] 融合内容去重 …`）；开关 `rag.retrieval.hybrid.enabled=false` 即回退 P7 纯向量；运维脚本 `scripts/rag-retrieval-mode.ps1`（status/hybrid-on/hybrid-off/rerank-on/rerank-off/publish/reset）；测试基线 **216**；gateway 单进程只订阅 `rag-gateway.yaml`。详见 §14 与 docs/nacos-container-guide.md §12。
    - **P9 基线（2026-10-30）**：摄入层双级去重（文档全文 sha256 命中存活文档直接返回既有 DTO，不写 MinIO/不建行/不新增切片；切片级精确 hash 或 3-gram Jaccard≥0.98 折叠并重编号）；BM25 由进程内存改为**本地文件快照** `data/bm25/bm25-index.tsv`（`#BM25PERSIST`，version=内容 sha256 前 12 位，临时文件+ATOMIC_MOVE），启动 `@PostConstruct` 恢复（实测 143 片 17ms），并可 `POST /internal/bm25/rebuild` 从 Milvus 全量反查兜底；去重登记册 `data/ingest/doc-hashes.tsv`（`#INGESTDEDUP`，按 owner+存活校验，软删后自动摘除）；四个开关 `rag.ingest.dedup.enabled`/`force`/`chunk-similarity-threshold`、`rag.bm25.persist.enabled` 全部 Nacos 热生效（实时读 Environment，无懒刷新）；测试基线 **252**；`data/` 已 gitignore。详见 docs/docker-isolation.md §15、docs/nacos-container-guide.md §13、docs/adr/ADR-02-bm25-persistence.md。
+   - **P10 基线（2026-11-21）**：新增独立模块 **backend/ai-bridge**（Maven 模块，包根 `com.rag.bridge.langchain4j`，Spring AI **1.1.2** + LangChain4j **1.3.0**），分层：上层 LangChain4j（Agent/记忆/Prompt/RAG 链，只认 `dev.langchain4j.model.chat.ChatModel`/`StreamingChatModel`）← 桥接适配器 ← 底层 Spring AI（`OpenAiChatModel` + `OpenAiApi`，OpenAI 兼容端点）。开关 `ai.bridge.enabled`（默认 true，false 时桥接 Bean 全不加载），参数 13 键 `ai.bridge.*` 由 Nacos 热刷新（`@RefreshScope` 重建 `OpenAiChatModel`，日志锚点 `[SpringAiModel] (re)build` 与 `[Bridge] 检测到配置变更 keys=[...]`）；熔断 `ai.bridge.fallback.failure-threshold=3` + `cooldown-seconds=30`，开启时桥接异常自动降级回原生 Spring AI 生成（流式已产生分片则不重放）；运维端点 `GET /internal/bridge/status`、`POST /internal/bridge/demo`（需 `X-Internal-Token` + `X-Auth-Token`）；**测试基线 292**；Ollama 当前停止（用户决定），门禁不依赖真实模型。详见 docs/adr/ADR-03-ai-bridge-layering.md 与 docs/nacos-container-guide.md §14。
 3. 执行 Agent `o_000EMjKVCtT` 可唤醒复用（idle-resumable，P1–P4-2 均已闭环；如任务规模需要直接 send_message 唤醒，或 peek_task_progress 查进度）。
 4. 待命口令：P5 收尾项（Seata db 存储+集群 + mTLS、Sentinel 容器化）；Nacos 容器化已于 2026-10-20 闭环；main 分支新任务仅限 bug 修复/文档微调。
 5. 用户新指令正常处理；遇需用户决策的分叉先报告。
@@ -343,4 +345,73 @@
 ### Git
 
 - 提交：P9: 文档摄入哈希去重+BM25持久化
+- 分支：feature/distributed-agent；main 保持 b65c475 未动。
+
+---
+
+## P10 Spring AI 底层接入 + LangChain4j Agent 编排分层桥接（2026-11-21，feature/distributed-agent）
+
+口令：SpringAI 模型接入底座 + LangChain4j Agent 编排分层桥接适配器（能力隔离、可插拔、兼容双框架）。
+基线 HEAD 53aa7f9（P9），main 保持 **b65c475** 未动。
+
+### 分层与模块
+
+| 层 | 技术 | 职责 |
+|---|---|---|
+| 上层 | LangChain4j 1.3.0 | Agent 编排、工具调用、ChatMemory、Prompt 模板、RAG 链拼装 |
+| 桥接 | backend/ai-bridge | 两个适配器 + 消息映射 + 异常翻译 + 熔断降级 + 配置热刷新 |
+| 底层 | Spring AI 1.1.2 | OpenAiChatModel/OpenAiApi、参数托管、流式协议、超时重试 |
+
+- 模块独立成 Maven module（**不塞进 common-core**），包根 `com.rag.bridge.langchain4j`，与 RetrievalPipeline / Nacos 后置处理器完全隔离。
+- 通过 `META-INF/spring/...AutoConfiguration.imports` 自动装配接入 gateway（宿主 `scanBasePackages` 不含 com.rag.bridge，故不改启动类）。
+- 依赖方向单向向下：上层只认 lc4j 接口，底层只认 Spring AI 接口，桥接层是唯一同时依赖两边的模块。
+
+### 交付物对照
+
+| 交付物 | 实现 |
+|---|---|
+| 1 非流式适配器 | bridge/SpringAiToLangChain4jChatModel.java（implement `dev.langchain4j.model.chat.ChatModel`，钩子 doChat） |
+| 2 流式适配器 | bridge/SpringAiToLangChain4jStreamingChatModel.java（implement StreamingChatModel，doChat(request, handler) 分片透传） |
+| 3 配置与开关 | config/BridgeConfiguration（@ConditionalOnProperty ai.bridge.enabled）+ BridgeProperties（model/fallback/exception/demo） |
+| 4 后置处理器 | config/BridgeEnvironmentPostProcessor（order=HIGHEST_PRECEDENCE+20，环境变量 addFirst、默认值 addLast） |
+| 5 Agent 示例链 | demo/BridgeAgentDemo（SystemMessage 含【检索片段】+ MessageWindowChatMemory 多轮）+ web/BridgeController（/internal/bridge/status|demo） |
+| 6 单测集 | 8 个测试类 40 用例（见门禁⑤） |
+| 7 架构文档 | docs/adr/ADR-03-ai-bridge-layering.md（11 节：分层图/选型边界/禁用场景/回退/实测证据） |
+
+### 门禁核验
+
+| 门禁 | 结果 | 证据 |
+|---|---|---|
+| ① 桥接 Bean 可注入 / 开关关闭不加载 | ✅ | `AI_BRIDGE_ENABLED=false` 启动 gateway：`/internal/bridge/status` 的 `chatModelBean/streamingChatModelBean/circuitBreakerBean/demoBean` 全 false，`POST /demo` 返回 503；日志 `[BridgeMode] enabled=false ... (显式环境变量覆盖 [ai.bridge.enabled])` |
+| ② Nacos 改参热刷新免重启 | ✅ | 下发 `ai.bridge.model.temperature: 0.66` → 3.0s 内 `/status` 变 0.66，`Refresh keys changed`，下一次调用 `[SpringAiModel] (re)build ... temperature=0.66`；复原后 2.0s 回到 0.2，全程未重启 |
+| ③ 非流式透传与原生一致 | ✅ | 单测 Mock ChatModel：文本/usage/model 映射一致，请求级参数覆盖默认值，上下文窗口裁剪保留 SystemMessage |
+| ④ 流式分片顺序内容对齐 | ✅ | 单测：分片逐个 onPartialResponse 不合并不重排、顺序与内容一致；error 时无分片才降级、已有分片则 onError 不重放 |
+| ⑤ 异常包装 + 熔断降级 | ✅ | 单测：超时→TimeoutException、4xx/NonTransientAiException→InvalidRequestException、5xx/IOException→RetriableException、passthrough=false 脱敏；熔断阈值打开后走原生路径，成功后 CLOSED 复位 |
+| ⑥ 原有 RAG 链路不变 | ✅ | 存量 252 测试全绿；RAG 检索/融合/去重/BM25 链路零改动，P10 仅新增模块 + 三处存量接线 |
+| ⑦ 292 单测全绿 | ✅ | `mvn -B test`（backend）：**TESTS=292 FAIL=0 ERR=0**（252 基线 + 40 新增，59 个测试类），零回归 |
+
+E2E 说明：Ollama 按用户要求保持停止，本次门禁**不依赖 Ollama**（全部用 Mock/桩 ChatModel + 配置链路活体验证）；Agent 全流程 E2E 待拉起 Ollama 后补验。
+
+### 本轮踩坑（下次避免）
+
+1. **lc4j 1.3.0 改名**：`ChatLanguageModel`→`dev.langchain4j.model.chat.ChatModel`，`StreamingChatLanguageModel`→`StreamingChatModel`；实现钩子是 `doChat(...)`，不是 `generate(...)`。
+2. **`UserMessage` 只有 `singleText()` 没有 `text()`**（System/Ai 有 text()）——编译期才发现。
+3. **Spring AI `@RefreshScope` Bean 在容器里有两条定义**（`scopedTarget.xxx` + `xxx`），`hasSingleBean()` 会失败，断言改用 `hasBean(name)`。
+4. **@RefreshScope 懒重建**：Nacos 改参后必须触发一次真实调用才出现 `(re)build`，只查日志会误判热刷新失效。
+5. **示例链调真实模型在 Ollama 停止时会挂住**（90s 超时被 abort），不要把 demo 返回体作为断言依据。
+6. **ops_bash 必须给非空 description**，否则返回 exitCode=null 且无输出（易误判为命令没问题）。
+7. 模板串里写 PowerShell `${script:Var}` 会被 JS 当插值 → 需 `\${...}` 转义或用字符串拼接。
+
+### 遗留风险
+
+1. 桥接层为单点：所有 lc4j 调用共享同一适配器与熔断器，熔断按进程统计（多实例各自独立）。
+2. 上下文裁剪按 chars/2 估算 token，中英混排极端情况会偏差，必要时调低 `context-window`。
+3. 流式部分失败不重放：前端会收到半截内容 + 错误，补全需上层实现。
+4. `ai.bridge.enabled` / `ai.bridge.demo.enabled` 是条件装配，热改不生效，需重启。
+5. `BridgeAgentDemo` 仅演示分层，生产 Agent 编排仍走既有 `RagSubAgent` 与审批链路。
+6. Ollama 当前停止，真实模型链路（含 E2E）待恢复后补验。
+
+### Git
+
+- 提交：P10: SpringAI底层接入+LangChain4j桥接适配（分层/可插拔/熔断降级/全参数Nacos热刷新）
 - 分支：feature/distributed-agent；main 保持 b65c475 未动。

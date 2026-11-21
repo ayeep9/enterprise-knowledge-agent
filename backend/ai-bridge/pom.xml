@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  ai-bridge（P10）：模型/编排双框架分层桥接模块
+  ============================================================================
+  分层职责（能力隔离，互不侵入）：
+    底层 Spring AI：模型 API 统一接入（OpenAI 兼容 / Ollama / 云端）、ChatOptions 参数托管、
+                    Nacos 热刷新（@RefreshScope 重建 ChatModel）、流式 Flux、超时/重试。
+    桥接层 本模块：把 Spring AI 的 ChatModel / StreamingChatModel 包装成 LangChain4j 的
+                    ChatModel / StreamingChatModel（双向适配，薄封装，不改两边原生逻辑）。
+    上层 LangChain4j：Agent 编排、ChatMemory、Prompt 模板、工具调用（Demo 见 demo 包）。
+  可插拔：ai.bridge.enabled=true 挂桥接 Bean；false 时桥接 Bean 不加载，Spring AI 仍可直接使用。
+  包名纪律：本模块唯一包根 com.rag.bridge.langchain4j，禁止与 com.rag.rag.*（检索/RRF/去重/BM25）
+            或 com.rag.common.config.*（Nacos/Milvus 后置处理器）混放。
+  依赖方向：ai-bridge → （无业务模块依赖，仅三方 SDK）；gateway-service → ai-bridge。
+  ============================================================================
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.rag</groupId>
+        <artifactId>rag-agent-parent</artifactId>
+        <version>1.0.0</version>
+    </parent>
+    <artifactId>ai-bridge</artifactId>
+    <name>ai-bridge</name>
+
+    <dependencies>
+        <!-- 底层：Spring AI（OpenAI 兼容协议，指向本地 Ollama /v1 或任意云端 OpenAI 兼容端点） -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-openai</artifactId>
+        </dependency>
+        <!-- 上层：LangChain4j（ChatModel / StreamingChatModel / ChatMemory / 消息模型） -->
+        <dependency>
+            <groupId>dev.langchain4j</groupId>
+            <artifactId>langchain4j-core</artifactId>
+            <version>${langchain4j.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>dev.langchain4j</groupId>
+            <artifactId>langchain4j</artifactId>
+            <version>${langchain4j.version}</version>
+        </dependency>
+        <!-- @RefreshScope（Nacos 配置变更 → 重建 Spring AI ChatModel） -->
+        <dependency>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-context</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <scope>provided</scope>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

@@ -32,6 +32,11 @@
             <groupId>com.rag</groupId>
             <artifactId>agent-service</artifactId>
         </dependency>
+        <!-- P10：Spring AI 模型接入底座 + LangChain4j Agent 编排桥接（ai.bridge.enabled 开关控制） -->
+        <dependency>
+            <groupId>com.rag</groupId>
+            <artifactId>ai-bridge</artifactId>
+        </dependency>
         <!-- P2：Nacos 注册发现 + 配置中心（SCA 2025.0.0.0，版本由 BOM 托管） -->
         <dependency>
             <groupId>com.alibaba.cloud</groupId>

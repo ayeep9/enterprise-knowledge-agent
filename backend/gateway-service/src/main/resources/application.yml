@@ -403,3 +403,37 @@ milvus:
   external:
     uri: ${MILVUS_EXTERNAL_URI:http://127.0.0.1:19530}
 
+# ---------------------------------------------------------------------------
+# P10：Spring AI 模型接入底座 + LangChain4j Agent 编排桥接（能力隔离/可插拔/可回退）
+# 实现：ai-bridge 模块（com.rag.bridge.langchain4j），经 AutoConfiguration.imports 自动装配，
+#   宿主启动类无需改 scanBasePackages；桥接层只接管“生成环节”，不触碰 RAG 检索/重排/去重链路。
+# 回退（均免改代码、免重启，Nacos 可热生效）：
+#   ai.bridge.enabled=false           → 桥接 Bean 全部不加载，只剩 Spring AI 原生 ChatModel（只用 SpringAI）
+#   ai.bridge.fallback.enabled=false  → 熔断降级关闭，异常经翻译器包装后抛出（不吞错）
+#   ai.bridge.demo.enabled=false      → Agent 示例链 Bean 不加载
+# 参数托管：temperature / top-p / max-tokens / context-window 由 Spring AI 接管，Nacos 下发后
+#   @RefreshScope 重建模型 Bean，LangChain4j 侧只读（defaultRequestParameters 实时反映新值）。
+# 自检入口：GET /internal/bridge/status、POST /internal/bridge/demo（走 X-Internal-Token 内部鉴权）。
+# ---------------------------------------------------------------------------
+ai:
+  bridge:
+    enabled: ${AI_BRIDGE_ENABLED:true}
+    model:
+      name: ${AI_BRIDGE_MODEL:qwen3-4b:latest}
+      base-url: ${AI_BRIDGE_BASE_URL:http://localhost:11434/v1}
+      api-key: ${AI_BRIDGE_API_KEY:ollama}
+      temperature: ${AI_BRIDGE_TEMPERATURE:0.2}
+      top-p: ${AI_BRIDGE_TOP_P:0.9}
+      max-tokens: ${AI_BRIDGE_MAX_TOKENS:512}
+      context-window: ${AI_BRIDGE_CONTEXT_WINDOW:4096}
+    fallback:
+      enabled: ${AI_BRIDGE_FALLBACK_ENABLED:true}
+      failure-threshold: ${AI_BRIDGE_FALLBACK_THRESHOLD:3}
+      cooldown-seconds: ${AI_BRIDGE_FALLBACK_COOLDOWN:30}
+    exception:
+      passthrough: ${AI_BRIDGE_PASSTHROUGH:true}
+    demo:
+      enabled: ${AI_BRIDGE_DEMO_ENABLED:true}
+      max-context-chars: 2000
+      max-memory-messages: 10
+

@@ -35,6 +35,8 @@
 
     <modules>
         <module>common-core</module>
+        <!-- P10：SpringAI 底层模型接入 + LangChain4j 上层编排的桥接适配器（独立包 com.rag.bridge.langchain4j） -->
+        <module>ai-bridge</module>
         <module>rag-service</module>
         <module>agent-service</module>
         <module>gateway-service</module>
@@ -50,6 +52,10 @@
 
         <!-- 三方组件版本（沿用单体核实值，2026-10-14/15，不漂移） -->
         <milvus-sdk.version>2.5.10</milvus-sdk.version>
+        <!-- P10 模型/编排双框架版本（锁定，不随 BOM 漂移）：
+             Spring AI 1.1.2 = Boot 3.5.x / Framework 6.2.x 代；LangChain4j 1.3.0 = 同代 Java17 基线 -->
+        <spring-ai.version>1.1.2</spring-ai.version>
+        <langchain4j.version>1.3.0</langchain4j.version>
         <minio.version>8.5.17</minio.version>
         <tika.version>3.3.1</tika.version>
         <springdoc.version>2.9.1</springdoc.version>
@@ -82,10 +88,23 @@
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
+            <!-- P10：Spring AI BOM（只托管 org.springframework.ai:*，不接管 Boot 的 Spring/Jackson 版本） -->
+            <dependency>
+                <groupId>org.springframework.ai</groupId>
+                <artifactId>spring-ai-bom</artifactId>
+                <version>${spring-ai.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
             <!-- 模块间依赖 -->
             <dependency>
                 <groupId>com.rag</groupId>
                 <artifactId>common-core</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.rag</groupId>
+                <artifactId>ai-bridge</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

@@ -516,3 +516,76 @@ rag:
 ~~~
 
 或 `git revert <P9 hash>` 后重打包；旧代码不读 data/ 下两个文件，残留文件无副作用。
+
+## 14. P10 桥接层参数热刷新（ai.bridge.*，2026-11-21）
+
+### 14.1 键清单
+
+gateway 单进程订阅 `rag-gateway.yaml`，以下 13 个键支持 Nacos 下发（`ai.bridge.demo.*` 供示例链使用）：
+
+| 键 | 默认 | 热刷新行为 |
+| --- | --- | --- |
+| ai.bridge.enabled | true | 需重启（条件装配 `@ConditionalOnProperty` 在启动期求值） |
+| ai.bridge.model.name | qwen3-4b:latest | 热生效（`@RefreshScope` 重建模型 Bean） |
+| ai.bridge.model.base-url | http://localhost:11434/v1 | 热生效（重建） |
+| ai.bridge.model.api-key | ollama | 热生效（重建） |
+| ai.bridge.model.temperature | 0.2 | 热生效（重建） |
+| ai.bridge.model.top-p | 0.9 | 热生效（重建） |
+| ai.bridge.model.max-tokens | 512 | 热生效（重建） |
+| ai.bridge.model.context-window | 4096 | 热生效（重建 + 下一次调用按新窗口裁剪） |
+| ai.bridge.fallback.enabled | true | 实时生效（每次调用读属性） |
+| ai.bridge.fallback.failure-threshold | 3 | 实时生效（下一次失败计数用新阈值） |
+| ai.bridge.fallback.cooldown-seconds | 30 | 实时生效（下一次打开熔断用新冷却） |
+| ai.bridge.exception.passthrough | true | 实时生效 |
+| ai.bridge.demo.enabled | true | 需重启（条件装配） |
+
+### 14.2 下发内容样例
+
+```yaml
+ai:
+  bridge:
+    model:
+      temperature: 0.66
+      max-tokens: 768
+    fallback:
+      enabled: true
+      failure-threshold: 2
+      cooldown-seconds: 20
+```
+
+与既有 `rag.meta` 段落同级追加即可（Nacos 单机有约 1s 读后写延迟，回读校验见 §13.3）。
+
+### 14.3 生效判据（缺一不可）
+
+1. 日志 `[Nacos Config] Receive Nacos config change: dataId=rag-gateway.yaml`；
+2. 日志 `Refresh keys changed: [ai.bridge.model.temperature]`；
+3. 日志 `[Bridge] 检测到配置变更 keys=[...] → 桥接层当前生效值：... temperature=0.66`；
+4. **触发一次真实调用后**出现 `[SpringAiModel] (re)build OpenAiChatModel ... temperature=0.66`
+   （`@RefreshScope` 懒重建，不触发会误判为失效）；
+5. `GET /internal/bridge/status`（需带 `X-Internal-Token` 与登录后的 `X-Auth-Token`）
+   `model.temperature` 已变为新值。
+
+实测（2026-11-21）：0.2 → 0.66 于 3.0s 内生效并 rebuild；复原后 2.0s 内回到 0.2 并再次 rebuild，全程未重启。
+
+### 14.4 运维命令（PowerShell）
+
+```powershell
+# 读取当前 AI 桥接生效参数
+$h = @{ 'X-Internal-Token' = 'rag-internal-2026'; 'X-Auth-Token' = $tok; 'X-Device-Fingerprint' = 'ops-fp' }
+Invoke-RestMethod http://127.0.0.1:18180/internal/bridge/status -Headers $h | ConvertTo-Json -Depth 5
+
+# 发布温度变更（v1 配置接口，P9 脚本同样用法）
+$body = @{
+  dataId  = 'rag-gateway.yaml'
+  group   = 'DEFAULT_GROUP'
+  type    = 'yaml'
+  content = (Get-Content .ag-gateway.yaml -Raw) + "`nai:`n  bridge:`n    model:`n      temperature: 0.66`n"
+}
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:18848/nacos/v1/cs/configs -Body $body
+```
+
+### 14.5 回滚
+
+- 运行时：把 `ai.bridge.enabled` 置 false 并**重启**（桥接 Bean 条件装配），或直接删除 `ai:` 段恢复默认；
+- 配置回滚：`\scripts\rag-retrieval-mode.ps1 -Mode reset` 复原 `rag-gateway.yaml` 原始内容（会一并移除 ai.bridge 段）；
+- 代码回滚：`git revert <P10 commit>` 后重打包，回到 P9 基线 53aa7f9。
