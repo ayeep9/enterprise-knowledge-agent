@@ -66,6 +66,7 @@ public class ToolAuditController {
      * @param userId   目标用户（仅管理员生效）
      * @param toolName 工具名
      * @param success  结果过滤
+     * @param sessionId 会话过滤（P13）
      * @param from     起始时间
      * @param to       结束时间
      * @param page     页码（0 起）
@@ -77,6 +78,7 @@ public class ToolAuditController {
             @RequestParam(required = false) String userId,
             @RequestParam(required = false) String toolName,
             @RequestParam(required = false) Boolean success,
+            @RequestParam(required = false) Long sessionId,
             @RequestParam(required = false) String from,
             @RequestParam(required = false) String to,
             @RequestParam(defaultValue = "0") int page,
@@ -91,6 +93,7 @@ public class ToolAuditController {
         query.setUserId(userId);
         query.setToolName(toolName);
         query.setSuccess(success);
+        query.setSessionId(sessionId);
         query.setFrom(from);
         query.setTo(to);
         query.setPage(page);

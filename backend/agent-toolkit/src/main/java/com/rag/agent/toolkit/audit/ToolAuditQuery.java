@@ -23,6 +23,9 @@ public class ToolAuditQuery {
     /** 结果过滤：null=全部。 */
     private Boolean success;
 
+    /** 会话过滤（P13 门禁⑤：按会话维度检索工具调用记录）。 */
+    private Long sessionId;
+
     /** 起始时间（含）。 */
     private String from;
 

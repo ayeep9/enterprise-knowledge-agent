@@ -4,6 +4,7 @@ import com.rag.agent.toolkit.config.ToolProperties;
 import com.rag.agent.toolkit.invoke.ToolInvocationAspect;
 import com.rag.agent.toolkit.obs.ToolCallRecorder;
 import com.rag.agent.toolkit.registry.ToolRegistry;
+import com.rag.agent.toolkit.session.SessionChatMemoryProvider;
 import dev.langchain4j.memory.chat.MessageWindowChatMemory;
 import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.service.AiServices;
@@ -38,8 +39,10 @@ public class ToolAgentDemo {
 
     private final ToolCallRecorder recorder;
 
+    private final ObjectProvider<SessionChatMemoryProvider> sessionMemoryProvider;
+
     /**
-     * 构造 Demo。
+     * P11 兼容构造器（无持久化记忆）。
      *
      * @param registry          注册中心
      * @param properties        配置
@@ -48,10 +51,26 @@ public class ToolAgentDemo {
      */
     public ToolAgentDemo(ToolRegistry registry, ToolProperties properties,
                          ObjectProvider<ChatModel> chatModelProvider, ToolCallRecorder recorder) {
+        this(registry, properties, chatModelProvider, recorder, null);
+    }
+
+    /**
+     * 构造 Demo（P13 注入持久化会话记忆）。
+     *
+     * @param registry               注册中心
+     * @param properties             配置
+     * @param chatModelProvider      P10 桥接模型（可空）
+     * @param recorder               埋点收集器
+     * @param sessionMemoryProvider  P13 会话记忆提供者（可空 → 内存窗口）
+     */
+    public ToolAgentDemo(ToolRegistry registry, ToolProperties properties,
+                         ObjectProvider<ChatModel> chatModelProvider, ToolCallRecorder recorder,
+                         ObjectProvider<SessionChatMemoryProvider> sessionMemoryProvider) {
         this.registry = registry;
         this.properties = properties;
         this.chatModelProvider = chatModelProvider;
         this.recorder = recorder;
+        this.sessionMemoryProvider = sessionMemoryProvider;
     }
 
     /**
@@ -86,10 +105,13 @@ public class ToolAgentDemo {
         }
         MDC.put(ToolInvocationAspect.MDC_SESSION, sid);
         try {
+            SessionChatMemoryProvider persistent =
+                    sessionMemoryProvider == null ? null : sessionMemoryProvider.getIfAvailable();
             ToolAgent agent = AiServices.builder(ToolAgent.class)
                     .chatModel(model)
-                    .chatMemoryProvider(id -> MessageWindowChatMemory.withMaxMessages(
-                            properties.getDemo().getMaxMemoryMessages()))
+                    .chatMemoryProvider(persistent != null ? persistent
+                            : id -> MessageWindowChatMemory.withMaxMessages(
+                                    properties.getDemo().getMaxMemoryMessages()))
                     .maxSequentialToolsInvocations(properties.getDemo().getMaxToolInvocations())
                     .tools(registry.toolMap())
                     .build();

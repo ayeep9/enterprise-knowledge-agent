@@ -477,4 +477,25 @@ ai:
         daysBetween:
           enabled: ${AI_AGENT_TOOLKIT_TOOL_DATE_ENABLED:true}
           allowed-users: []
-
+      # P13：会话持久化 + 多轮记忆隔离 + 记忆压缩（Nacos 可热刷新，全部键可环境变量兜底）
+      #   enabled=false        → 不落库，SessionChatMemoryProvider 退化为内存临时 ChatMemory
+      #   auto-compress=false  → 不自动压缩，仅按 max-message-count 截断
+      #   cleanup-enabled      → TTL 淘汰定时任务开关（false 时不扫描）
+      #   ttl-seconds<=0       → 会话永不过期
+      # 自检入口：GET /internal/session/status、POST /internal/session/chat（X-Internal-Token + X-Auth-Token）。
+      session:
+        enabled: ${AI_AGENT_TOOLKIT_SESSION_ENABLED:true}
+        auto-compress: ${AI_AGENT_TOOLKIT_SESSION_AUTO_COMPRESS:true}
+        ttl-seconds: ${AI_AGENT_TOOLKIT_SESSION_TTL_SECONDS:604800}
+        max-message-count: ${AI_AGENT_TOOLKIT_SESSION_MAX_MESSAGE_COUNT:50}
+        compress-threshold: ${AI_AGENT_TOOLKIT_SESSION_COMPRESS_THRESHOLD:3000}
+        keep-recent-messages: ${AI_AGENT_TOOLKIT_SESSION_KEEP_RECENT:6}
+        summary-max-chars: ${AI_AGENT_TOOLKIT_SESSION_SUMMARY_MAX_CHARS:800}
+        # 压缩调用超时：模型不可用（如 Ollama 停止）时 Spring AI 默认退避可长达数分钟，
+        # 压缩必须在超时后立即降级，绝不阻塞主对话（门禁③）。
+        compress-timeout-ms: ${AI_AGENT_TOOLKIT_SESSION_COMPRESS_TIMEOUT_MS:8000}
+        cleanup-enabled: ${AI_AGENT_TOOLKIT_SESSION_CLEANUP_ENABLED:true}
+        cleanup-fixed-delay-ms: ${AI_AGENT_TOOLKIT_SESSION_CLEANUP_DELAY_MS:60000}
+        async-write: ${AI_AGENT_TOOLKIT_SESSION_ASYNC_WRITE:true}
+        max-page-size: ${AI_AGENT_TOOLKIT_SESSION_MAX_PAGE_SIZE:100}
+        chat-enabled: ${AI_AGENT_TOOLKIT_SESSION_CHAT_ENABLED:true}

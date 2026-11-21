@@ -159,3 +159,42 @@ CREATE TABLE IF NOT EXISTS agent_tool_audit (
 INSERT IGNORE INTO users (user_id, display_name, role) VALUES
   ('alice', '爱丽丝（管理员）', 'ADMIN'),
   ('bob',   '鲍勃（普通成员）', 'MEMBER');
+
+-- -----------------------------------------------------------------------------
+-- P13：会话持久化表（agent_session / agent_session_message；等价于 Flyway V7）
+-- 说明：仅「全新数据卷首次初始化」时由本脚本建表；存量库由 Flyway 启动补表。
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS agent_session (
+  id               BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+  user_id          VARCHAR(64)  NOT NULL COMMENT '归属用户',
+  title            VARCHAR(200) DEFAULT NULL COMMENT '会话标题',
+  status           VARCHAR(16)  NOT NULL DEFAULT 'ACTIVE' COMMENT 'ACTIVE/ARCHIVED/EXPIRED/DELETED',
+  message_count    INT          NOT NULL DEFAULT 0 COMMENT '消息总条数',
+  char_count       INT          NOT NULL DEFAULT 0 COMMENT '有效字符数',
+  compressed_count INT          NOT NULL DEFAULT 0 COMMENT '已折叠条数',
+  compress_count   INT          NOT NULL DEFAULT 0 COMMENT '压缩次数',
+  compressed_at    DATETIME(3)  DEFAULT NULL COMMENT '最近压缩时间',
+  created_at       DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  updated_at       DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '更新时间',
+  expire_at        DATETIME(3)  DEFAULT NULL COMMENT '过期时间',
+  deleted          TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '软删除标记',
+  deleted_at       DATETIME(3)  DEFAULT NULL COMMENT '删除时间',
+  PRIMARY KEY (id),
+  KEY idx_session_user (user_id, updated_at),
+  KEY idx_session_expire (expire_at),
+  KEY idx_session_status (status, deleted)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='会话表(P13)';
+
+CREATE TABLE IF NOT EXISTS agent_session_message (
+  id          BIGINT      NOT NULL AUTO_INCREMENT COMMENT '主键',
+  session_id  BIGINT      NOT NULL COMMENT '会话ID',
+  seq         INT         NOT NULL DEFAULT 0 COMMENT '会话内序号(摘要行=0)',
+  role        VARCHAR(32) NOT NULL COMMENT '消息角色',
+  content     MEDIUMTEXT  COMMENT 'ChatMessage JSON',
+  char_count  INT         NOT NULL DEFAULT 0 COMMENT '字符数',
+  compressed  TINYINT(1)  NOT NULL DEFAULT 0 COMMENT '是否已折叠',
+  created_at  DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '写入时间',
+  PRIMARY KEY (id),
+  KEY idx_msg_session_seq (session_id, seq),
+  KEY idx_msg_session_time (session_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='会话消息表(P13)';

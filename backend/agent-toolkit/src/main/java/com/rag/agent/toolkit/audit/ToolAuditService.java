@@ -130,6 +130,7 @@ public class ToolAuditService {
         String user = admin ? blankToNull(query.getUserId()) : currentUser;
         String tool = blankToNull(query.getToolName());
         Boolean success = query.getSuccess();
+        Long sessionId = query.getSessionId();
 
         int maxPageSize = Math.max(1, properties.getAudit().getMaxPageSize());
         int size = Math.min(Math.max(1, query.getSize()), maxPageSize);
@@ -145,6 +146,9 @@ public class ToolAuditService {
             }
             if (success != null) {
                 predicates.add(cb.equal(root.get("success"), success));
+            }
+            if (sessionId != null) {
+                predicates.add(cb.equal(root.get("sessionId"), sessionId));
             }
             if (from != null) {
                 predicates.add(cb.greaterThanOrEqualTo(root.get("createTime"), from));

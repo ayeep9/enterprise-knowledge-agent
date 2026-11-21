@@ -11,6 +11,7 @@
 > 2026-11-21 追加：**P10 Spring AI 底层接入 + LangChain4j Agent 编排分层桥接完成**（新模块 `backend/ai-bridge`，包根 `com.rag.bridge.langchain4j`；Spring AI 1.1.2 负责模型接入/参数托管/流式，LangChain4j 1.3.0 负责 Agent 编排，中间薄适配器双向桥接；`ai.bridge.enabled` 等 13 键 Nacos 热刷新免重启，熔断 3 次/30s 自动降级回原生 Spring AI；**292 测试全绿**（252 + 40 新增）），详见 docs/adr/ADR-03-ai-bridge-layering.md 与 docs/nacos-container-guide.md §14。
 > 2026-11-21 再追加（P11）：**LangChain4j Agent 工具调用标准化 + 工具注册中心完成**（新模块 `backend/agent-toolkit`，包根 `com.rag.agent.toolkit`；`@RagTool` 声明 + `ToolRegistry` 自动扫描注册 + 调用切面（参数校验/脱敏/权限/限流/埋点）+ 总开关与单工具开关 Nacos 热生效 + `ToolAgentDemo` 对接 P10 桥接模型；**334 测试全绿**（292 + 42 新增）），详见 docs/adr/ADR-04-agent-tool-registry.md 与 docs/nacos-container-guide.md §15。
 > 2026-11-21 三追加（P12）：**工具调用 Redis 分布式限流 + MySQL 持久化审计闭环**（`RateLimitRouter` 门面 + Redis ZSET/Lua 60s 滑动窗口，多 gateway 实例共享计数、Redis 故障自动降级单机不中断；`agent_tool_audit` 表异步入库 + `GET /internal/tool-audit/list` 查询（SELF/ALL 权限、分页过滤、入库即脱敏）；新增 5 键 Nacos 热生效；**377 测试全绿**（334 + 43 新增）），详见 docs/adr/ADR-05-agent-tool-audit-ratelimit.md 与 docs/nacos-container-guide.md §16。
+> 2026-11-21 四追加（P13）：**Agent 会话持久化 + 多轮记忆隔离 + 记忆压缩闭环**（`agent_session`/`agent_session_message` 双表 + Flyway V7；会话绑定 `sessionId+userId`、用户隔离（越权 403）、归档/软删/TTL 滑动过期 + 定时淘汰；消息以 LangChain4j `ChatMessage` JSON 无损落库；逼近阈值自动摘要压缩（复用 P10 桥接模型，8s 超时熔断 + 失败降级截断）；`SessionChatMemory` 适配 LangChain4j `ChatMemory`，关闭开关退回内存会话；审计 `session_id` 关联（`/internal/tool-audit/list?sessionId=`）；13 键 Nacos 热生效；**427 测试全绿**（377 + 50 新增）），详见 docs/adr/ADR-06-agent-session-persistence.md 与 docs/nacos-container-guide.md §17。
 
 ---
 
@@ -62,6 +63,7 @@
    - **P10 基线（2026-11-21）**：新增独立模块 **backend/ai-bridge**（Maven 模块，包根 `com.rag.bridge.langchain4j`，Spring AI **1.1.2** + LangChain4j **1.3.0**），分层：上层 LangChain4j（Agent/记忆/Prompt/RAG 链，只认 `dev.langchain4j.model.chat.ChatModel`/`StreamingChatModel`）← 桥接适配器 ← 底层 Spring AI（`OpenAiChatModel` + `OpenAiApi`，OpenAI 兼容端点）。开关 `ai.bridge.enabled`（默认 true，false 时桥接 Bean 全不加载），参数 13 键 `ai.bridge.*` 由 Nacos 热刷新（`@RefreshScope` 重建 `OpenAiChatModel`，日志锚点 `[SpringAiModel] (re)build` 与 `[Bridge] 检测到配置变更 keys=[...]`）；熔断 `ai.bridge.fallback.failure-threshold=3` + `cooldown-seconds=30`，开启时桥接异常自动降级回原生 Spring AI 生成（流式已产生分片则不重放）；运维端点 `GET /internal/bridge/status`、`POST /internal/bridge/demo`（需 `X-Internal-Token` + `X-Auth-Token`）；**测试基线 292**；Ollama 当前停止（用户决定），门禁不依赖真实模型。详见 docs/adr/ADR-03-ai-bridge-layering.md 与 docs/nacos-container-guide.md §14。
    - **P11 基线（2026-11-21）**：新增独立模块 **backend/agent-toolkit**（包根 `com.rag.agent.toolkit`，langchain4j 1.3.0 + spring-boot-starter-aop）；工具用原生 `@Tool`/`@P` 声明 + `@RagTool` 扩展（enabled/permission/rateLimitKey/rateLimitPerMinute/allowedUsers/redactFields），`ToolRegistry` 在 `SmartInitializingSingleton` 期扫描（scan-packages 默认 com.rag）、byName/bySignature 双索引、同名保留先注册，`toolMap()` 每次现算可见工具（总开关/单工具开关 Nacos 热生效）；调用链 `RegistryToolExecutor → DefaultToolExecutor → CGLIB 代理 → ToolInvocationAspect`（校验→权限→限流→埋点→`[ToolCall]` 结构化日志）；权限复用 doc_permission + documents.owner_id（`doc:read`），未知权限失败关闭；限流单机 60s 滑动窗口（Nacos 覆盖 > 注解 > 默认 60，per-user 默认 true）；异常统一 `ToolExecutionException`（INVALID_ARGUMENT/FORBIDDEN/RATE_LIMITED/TOOL_DISABLED/BUSINESS_ERROR/DOWNSTREAM_TIMEOUT）；Demo `ToolAgentDemo` + `/internal/tool-agent/{status,demo,invoke}`（`X-Internal-Token: rag-internal-2026` + 登录 `X-Auth-Token`）；**测试基线 334**；本模块 `@Bean` 必须命名为 `agentToolRegistry`（避免覆盖 rag-service 的 `toolRegistry`）。详见 docs/adr/ADR-04-agent-tool-registry.md 与 docs/nacos-container-guide.md §15。
    - **P12 基线（2026-11-21）**：工具限流由单机内存滑动窗口升级为 **Redis ZSET + Lua 滑动窗口**（key 结构 `agent:tool:ratelimit:{tool}:{user}`，60s 窗口，Lua 原子执行防超卖），`RateLimitRouter` 门面按「Nacos 开关 / Bean 缺失 / Redis 异常」三态自动降级单机（mode: redis|memory(disabled)|memory(no-redis)|memory(fallback)，降级 WARN `[RateLimit] Redis 分布式限流不可用…`，调用不中断）；工具调用审计落 MySQL 表 **agent_tool_audit**（Flyway V6，索引 user_id/tool_name/create_time），切面异步提交到已有 `approvalExecutor`（拒绝即丢并 WARN，落库失败仅 failed++，绝不阻断工具返回），入库前即脱敏（手机号 139****1111、token→***）并对 VO 二次脱敏；查询接口 `GET /internal/tool-audit/list`（普通用户强制本人 scope=SELF、ADMIN 全量 scope=ALL、分页 size 上限 100、非法时间 400）与 `GET /internal/tool-audit/status`（audit+rateLimit 聚合）；新增 5 键 `ai.agent.toolkit.rate-limit.distributed.enabled/key-prefix`、`ai.agent.toolkit.audit.enabled/query-enabled/max-page-size` 全部 Nacos 热生效；**测试基线 377**（334 + 43）。详见 docs/adr/ADR-05-agent-tool-audit-ratelimit.md 与 docs/nacos-container-guide.md §16。
+   - **P13 基线（2026-11-21）**：会话持久化在 `backend/agent-toolkit` 的 `com.rag.agent.toolkit.session` 包（不新增模块）；表 `agent_session`（id BIGINT 自增，对齐 P12 审计 `session_id`；status ACTIVE/ARCHIVED/EXPIRED/DELETED；expire_at 滑动过期）与 `agent_session_message`（role/seq/content MEDIUMTEXT/compressed，`@Lob` 兼容 H2 与 MySQL）；消息体是 LangChain4j `ChatMessageSerializer` JSON（System/User/Ai/Tool 无损）；压缩触发=有效消息 > keep-recent+1 且字符和 > compress-threshold，折叠=标记 `compressed=1` + 插入 `role=SUMMARY` 且 `seq=min(seq)-1` 的系统消息，超时/异常降级为「不压缩 + 按 max-message-count 截断」，超时键 `compress-timeout-ms`（默认 8000）；开关 `ai.agent.toolkit.session.enabled` 关闭时接口 503、`SessionChatMemoryProvider` 退回 `MessageWindowChatMemory`；异步写入复用 `approvalExecutor`，失败只计 `writeFailures`；审计新增 `sessionId` 过滤，`ToolAgentDemo` 与 `RegistryToolExecutor` 把会话 ID 写入 MDC `toolSessionId`；**测试基线 427**（377 + 50）。详见 docs/adr/ADR-06-agent-session-persistence.md、docs/nacos-container-guide.md §17。
 3. 执行 Agent `o_000EMjKVCtT` 可唤醒复用（idle-resumable，P1–P4-2 均已闭环；如任务规模需要直接 send_message 唤醒，或 peek_task_progress 查进度）。
 4. 待命口令：P5 收尾项（Seata db 存储+集群 + mTLS、Sentinel 容器化）；Nacos 容器化已于 2026-10-20 闭环；main 分支新任务仅限 bug 修复/文档微调。
 5. 用户新指令正常处理；遇需用户决策的分叉先报告。
@@ -541,4 +543,61 @@ E2E 说明：Ollama 按用户要求保持停止，本次门禁**不依赖 Ollama
 ### Git
 
 - 提交：P12: 工具调用Redis分布式限流+MySQL持久化审计（ZSET/Lua滑动窗口/门面降级/异步入库/脱敏查询/5键Nacos热生效）
+- 分支：feature/distributed-agent；main 保持 `b65c475` 未动。
+
+---
+
+## P13 Agent 会话持久化 + 多轮记忆隔离 + 记忆压缩策略（2026-11-21）
+
+### 目标与落点
+
+会话与消息落 MySQL（Flyway `V7__agent_session.sql`），消息体用 LangChain4j `ChatMessageSerializer` JSON 无损存储；`SessionManager` 统一负责创建/追加/加载/归档/软删/过期清理/压缩；`SessionChatMemory` 实现 LangChain4j `ChatMemory` 直接给 Agent 编排用；全部新增代码在 `backend/agent-toolkit` 的 `com.rag.agent.toolkit.session` 包。
+
+### 关键设计
+
+| 主题 | 决策 |
+|---|---|
+| 主键 | `agent_session.id` BIGINT 自增，与 P12 `agent_tool_audit.session_id` 对齐，审计可零改表关联会话 |
+| 隔离 | 每次读写经 `requireEntity(sessionId, userId)`，非本人且非 ADMIN → 403（`deniedCount++`） |
+| TTL | `expire_at` 滑动顺延；读路径惰性标记 EXPIRED（503），另有定时任务分批（100/批）淘汰 |
+| 压缩 | 有效消息 > keep-recent+1 且字符和 > threshold → 折叠较早消息（标记 compressed=1，不物理删）+ 插入 SUMMARY 系统消息（`seq=min(seq)-1`） |
+| 压缩熔断 | `FutureTask + future.get(compress-timeout-ms)`，超时 cancel 并降级为「不压缩 + 截断」，绝不阻塞主对话 |
+| 异步写入 | `appendAsync` 复用 `approvalExecutor`，拒绝/失败仅 WARN + `writeFailures++` |
+| 开关降级 | `session.enabled=false` → 会话接口 503；`SessionChatMemoryProvider` 返回内存 `MessageWindowChatMemory`，Agent 对话照常 |
+| 审计关联 | `ToolAuditQuery.sessionId` + `/internal/tool-audit/list?sessionId=`；`ToolAgentDemo` 与 `RegistryToolExecutor` 写 MDC `toolSessionId` |
+
+### 门禁核验（2026-11-21，gateway 18180 + 真实 MySQL，Ollama 停止改用本地 OpenAI 兼容桩）
+
+| 门禁 | 结果 | 证据 |
+|---|---|---|
+| ① 隔离与持久化 | 通过 | 建会话→追加→重启进程后 `GET /internal/session/1` 仍返回 24 条消息（SUMMARY/AI/USER 齐全）、`compressCount=2`；`/chat` 从 DB 加载 `contextMessages=8` |
+| ② TTL 淘汰 | 通过 | `ttl-seconds=5` → 20s 后 `GET` 503「会话已过期: 3」；未读会话由调度器 60s 内标记 EXPIRED，日志 `[Session] TTL 淘汰会话 1 个（标记 EXPIRED）` |
+| ③ 压缩与降级 | 通过 | 成功：`{compressed:true, foldedMessages:3, summaryChars:43}`；降级：停模型后 1s 返回 `{degraded:true, error:"压缩超时(1000ms)…"}`，随后 `/chat` 200 且加载截断 6→4 |
+| ④ 开关降级 | 通过 | `enabled=false` → 建会话/chat 均 503；`/internal/tool-agent/demo` 仍 200（内存记忆） |
+| ⑤ 权限与审计 | 通过 | bob 读 alice 会话 403；alice `/internal/tool-audit/list?sessionId=1` → `total=1` 且 `sessionId=1`；bob 同查询 `scope=SELF, total=0` |
+| ⑥ 存量无回归 | 通过 | P8/P9/P10/P11/P12 业务代码零改动（仅审计三件套加 sessionId 过滤） |
+| ⑦ 单测全绿 | 通过 | `mvn -B -o test`：FILES 81 / TESTS **427** / FAIL 0 / ERR 0 SKIP 0（377 + 50） |
+
+### 踩坑记录
+
+1. **三重命名冲突**：`sessionController`（gateway 已有 `/api/sessions` 控制器）、`SessionEntity`（common-core）、`sessionRepository`（common-core）→ 分别改 Bean 名 `agentSessionController`、`@Entity(name="AgentSessionEntity")`、仓库改名 `AgentSessionRepository`/`AgentSessionMessageRepository`。
+2. **压缩阻塞主对话**：无超时时，Ollama 停止下 Spring AI 默认重试退避让线程挂起 4 分钟（`ThreadWaitSleeper.sleep`），HTTP 30s 超时且事务占用连接 → 增加 `compress-timeout-ms` 熔断。
+3. **JPQL 批量更新的一级缓存**：`markCompressed` 后同事务再查仍是旧值 → `@Modifying(clearAutomatically=true, flushAutomatically=true)`。
+4. **H2/MySQL DDL 差异**：`columnDefinition="MEDIUMTEXT"` 在 H2 `create-drop` 下建表失败 → 改 `@Lob`，生产仍由 Flyway 建 MEDIUMTEXT。
+5. **摘要 seq 冲突**：固定 0 会重复 → 改 `min(seq)-1` 递减。
+6. **P10 桥接双 `/v1`（历史缺陷）**：`baseUrl=http://localhost:11434/v1` + 默认 `/v1/chat/completions` → 实际 `/v1/v1/chat/completions`，真实 Ollama 会 404；P13 未改，登记为遗留。
+7. **Windows 后台常驻**：`nohup`/`Start-Process` 会随 shell 退出被回收 → Python `Popen(creationflags=DETACHED_PROCESS|CREATE_NEW_PROCESS_GROUP)`。
+8. **日志中文乱码**：`JAVA_TOOL_OPTIONS=-Dfile.encoding=UTF-8`。
+
+### 遗留风险
+
+1. P10 桥接的 baseUrl 双 `/v1` 未修，真实 Ollama 需把 `ai.bridge.base-url` 指到不带 `/v1` 的根或修 completionsPath；P13 用桩模型取证。
+2. 压缩在独立线程执行，超时 cancel 后底层 HTTP 线程仍可能跑到 Spring AI 重试结束（不影响主对话，但浪费连接）。
+3. 会话表未分区，长期运行需按 `updated_at` 归档。
+4. 单实例 `@Scheduled` 清理；多实例同时清理只会重复 UPDATE，幂等但浪费。
+5. E2E（纯真实模型多轮）待 Ollama 恢复后补验。
+
+### Git
+
+- 提交：P13: Agent会话持久化+多轮记忆隔离+记忆压缩(TTL淘汰/异步落库/开关降级)
 - 分支：feature/distributed-agent；main 保持 `b65c475` 未动。

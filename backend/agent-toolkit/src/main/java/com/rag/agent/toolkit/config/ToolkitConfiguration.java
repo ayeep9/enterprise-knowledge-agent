@@ -183,6 +183,7 @@ public class ToolkitConfiguration {
      * @param properties  配置
      * @param chatModel   P10 桥接模型（可空）
      * @param recorder    埋点收集器
+     * @param sessionMemory P13 会话记忆提供者（可空）
      * @return Demo
      */
     @Bean
@@ -190,8 +191,10 @@ public class ToolkitConfiguration {
     @ConditionalOnProperty(prefix = "ai.agent.toolkit.demo", name = "enabled",
             havingValue = "true", matchIfMissing = true)
     public ToolAgentDemo toolAgentDemo(ToolRegistry registry, ToolProperties properties,
-                                       ObjectProvider<ChatModel> chatModel, ToolCallRecorder recorder) {
-        return new ToolAgentDemo(registry, properties, chatModel, recorder);
+                                       ObjectProvider<ChatModel> chatModel, ToolCallRecorder recorder,
+                                       ObjectProvider<com.rag.agent.toolkit.session.SessionChatMemoryProvider>
+                                               sessionMemory) {
+        return new ToolAgentDemo(registry, properties, chatModel, recorder, sessionMemory);
     }
 
     /**

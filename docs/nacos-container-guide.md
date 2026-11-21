@@ -742,3 +742,75 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:18848/nacos/v1/cs/configs -
 - 配置回滚：`\scripts\rag-retrieval-mode.ps1 -Mode reset`（复原 `rag-gateway.yaml`，会移除 ai.agent.toolkit 段）；
 - 代码回滚：`git revert <P12 commit>` → 回到 P11 基线 `ada8342`；`agent_tool_audit` 表可保留；
 - 详见 `docs/adr/ADR-05-agent-tool-audit-ratelimit.md` §11。
+
+---
+
+## 17. P13 会话持久化与记忆压缩配置（ai.agent.toolkit.session.*）
+
+P13 新增 13 个键，全部由 Nacos 热刷新（`SessionProperties` 实时读 Environment，无需重启）。会话与消息落 MySQL（Flyway `V7__agent_session.sql`），消息体为 LangChain4j `ChatMessage` JSON。
+
+### 17.1 键表
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `ai.agent.toolkit.session.enabled` | true | 持久化总开关；false → 会话接口 503，Agent 退回内存 `MessageWindowChatMemory` |
+| `ai.agent.toolkit.session.auto-compress` | true | 自动压缩开关；false → 只截断 |
+| `ai.agent.toolkit.session.ttl-seconds` | 604800 | 会话 TTL（滑动过期）；`<=0` 永不过期 |
+| `ai.agent.toolkit.session.max-message-count` | 50 | 加载时有效消息上限（超出截断保留最近） |
+| `ai.agent.toolkit.session.compress-threshold` | 3000 | 触发压缩的字符数阈值（clamp ≥200） |
+| `ai.agent.toolkit.session.keep-recent-messages` | 6 | 压缩时保留最近条数（clamp ≥1） |
+| `ai.agent.toolkit.session.summary-max-chars` | 800 | 摘要正文最大字符数 |
+| `ai.agent.toolkit.session.compress-timeout-ms` | 8000 | 压缩超时熔断（0=同步无超时，仅测试/排障） |
+| `ai.agent.toolkit.session.cleanup-enabled` | true | 定时 TTL 清理任务开关 |
+| `ai.agent.toolkit.session.cleanup-fixed-delay-ms` | 60000 | 清理任务间隔（@Scheduled fixedDelay，改后需重启生效） |
+| `ai.agent.toolkit.session.async-write` | true | 消息异步落库（复用 `approvalExecutor`） |
+| `ai.agent.toolkit.session.max-page-size` | 100 | 分页上限（clamp ≥1） |
+| `ai.agent.toolkit.session.chat-enabled` | true | `/internal/session/chat` 开关 |
+
+环境变量兜底：`AI_AGENT_TOOLKIT_SESSION_ENABLED`、`…_AUTO_COMPRESS`、`…_TTL_SECONDS`、`…_MAX_MESSAGE_COUNT`、`…_COMPRESS_THRESHOLD`、`…_KEEP_RECENT`、`…_SUMMARY_MAX_CHARS`、`…_COMPRESS_TIMEOUT_MS`、`…_CLEANUP_ENABLED`、`…_ASYNC_WRITE`。
+
+### 17.2 Nacos 样例（发布到 `rag-gateway.yaml`）
+
+```yaml
+ai:
+  agent:
+    toolkit:
+      session:
+        ttl-seconds: 3600
+        compress-threshold: 2000
+        keep-recent-messages: 4
+        compress-timeout-ms: 3000
+```
+
+### 17.3 生效判据
+
+- 日志：`[Nacos Config] Receive Nacos config change: dataId=rag-gateway.yaml` → `Refresh keys changed: [ai.agent.toolkit.session.…]`；
+- 接口：`GET /internal/session/status` 返回当前生效值（`ttlSeconds`、`compressTimeoutMs`、`maxMessageCount`、`compressThreshold`、`keepRecentMessages`、`enabled` 等）；
+- 实测（2026-11-21）：下发 `compress-timeout-ms=1000` + `max-message-count=4` 后 8s 内 status 变为 1000/4，压缩从 8s 超时降为 1s 降级，加载截断 6→4 条。
+
+### 17.4 运维命令（PowerShell）
+
+```powershell
+$h = @{ "X-Internal-Token" = "rag-internal-2026"; "X-Auth-Token" = $tok; "X-Device-Fingerprint" = "ops-fp-001" }
+
+# 查看会话配置与计数器
+Invoke-RestMethod http://127.0.0.1:18180/internal/session/status -Headers $h | ConvertTo-Json -Depth 6
+
+# 关闭持久化（即时生效，免重启）
+$body = @{
+  dataId  = "rag-gateway.yaml"; group = "DEFAULT_GROUP"; type = "yaml"
+  content = "ai:`n  agent:`n    toolkit:`n      session:`n        enabled: false`n"
+}
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:18848/nacos/v1/cs/configs -Body $body
+
+# 会话快照 / 分页消息
+Invoke-RestMethod "http://127.0.0.1:18180/internal/session/1" -Headers $h
+Invoke-RestMethod "http://127.0.0.1:18180/internal/session/1/messages?page=0&size=20" -Headers $h
+```
+
+### 17.5 回滚
+
+- 运行期：`session.enabled=false`（会话接口 503，Agent 走内存记忆）+ `auto-compress=false`；
+- 配置：`\scripts\rag-retrieval-mode.ps1 -Mode reset`（复原 `rag-gateway.yaml`）；
+- 代码：`git revert <P13 commit>` → 回 P12 `4b5dca7`；两张会话表可保留；
+- 详见 `docs/adr/ADR-06-agent-session-persistence.md` §12。

@@ -154,4 +154,27 @@ class ToolAuditH2Test {
                 .findFirst().orElseThrow();
         assertThat(alicePhone.inputSummary()).contains("139****1111").doesNotContain("13900001111");
     }
+@Test
+    void filtersBySessionIdAndStillScopesMemberToOwnRows() {
+        ToolAuditEntity bobInSession = entity("bob", "daysBetween", true, "docId=159", 4);
+        bobInSession.setSessionId(42L);
+        repository.save(bobInSession);
+        ToolAuditEntity aliceInSession = entity("alice", "daysBetween", true, "docId=160", 5);
+        aliceInSession.setSessionId(42L);
+        repository.save(aliceInSession);
+
+        ToolAuditQuery bySession = query();
+        bySession.setSessionId(42L);
+        Map<String, Object> adminView = service.search(bySession, "alice", true);
+        assertThat(adminView.get("total")).isEqualTo(2L);
+        assertThat(items(adminView)).allMatch(v -> Long.valueOf(42L).equals(v.sessionId()));
+
+        Map<String, Object> bobView = service.search(bySession, "bob", false);
+        assertThat(bobView.get("total")).isEqualTo(1L);
+        assertThat(items(bobView)).allMatch(v -> "bob".equals(v.userId()));
+
+        ToolAuditQuery wrongSession = query();
+        wrongSession.setSessionId(999L);
+        assertThat(service.search(wrongSession, "alice", true).get("total")).isEqualTo(0L);
+    }
 }
