@@ -15,6 +15,8 @@
 
 > 2026-11-21 五追加（P14）：**桥接层 baseUrl 路径拼接修复 + 模型健康探针 + 统一 AI 异常码闭环**（`OpenAiCompatibleUrlResolver` 兼容 `http://host:11434/v1` 与 `http://host:11434` 两种写法、末尾斜杠与完整 completions 路径；`GET /internal/bridge/health/model` 独立 daemon 线程探测，up→200 / down→503 / 关闭→200 code=6202，返回统一 code+type+category；`AiErrorCodeEnum` 21 码（模型 61xx / 桥接 62xx / 工具 63xx / 会话 64xx / 参数 65xx）+ `AiErrorCodeMapper` 统一翻译；`url-compat.enabled`、`probe.enabled`、`probe.timeout-ms` 等 5 键 Nacos 热刷新；**454 测试全绿**（427 + 27 新增）），详见 docs/adr/ADR-07-bridge-url-fix-and-error-code.md 与 docs/nacos-container-guide.md §18。
 
+> 2026-11-21 六追加（P15）：**Agent SSE 流式输出标准化 + 断连兜底 + 流式会话审计闭环**（固定 6 事件协议 meta/chunk/tool_call/tool_result/completion/error；分片节流 chunk-size/min-interval-ms；断连自动取消桥接模型 Disposable 并审计 STREAM_INTERRUPTED；仅 completion 写 AI 消息保证会话一致性；异常走 P14 统一码（6105 等）；6 键 Nacos 热生效；**494 测试全绿**（454 + 40 新增）），详见 docs/adr/ADR-08-sse-stream-standard.md 与 docs/nacos-container-guide.md §19。
+
 ---
 
 ## 最终结论
@@ -67,6 +69,7 @@
    - **P12 基线（2026-11-21）**：工具限流由单机内存滑动窗口升级为 **Redis ZSET + Lua 滑动窗口**（key 结构 `agent:tool:ratelimit:{tool}:{user}`，60s 窗口，Lua 原子执行防超卖），`RateLimitRouter` 门面按「Nacos 开关 / Bean 缺失 / Redis 异常」三态自动降级单机（mode: redis|memory(disabled)|memory(no-redis)|memory(fallback)，降级 WARN `[RateLimit] Redis 分布式限流不可用…`，调用不中断）；工具调用审计落 MySQL 表 **agent_tool_audit**（Flyway V6，索引 user_id/tool_name/create_time），切面异步提交到已有 `approvalExecutor`（拒绝即丢并 WARN，落库失败仅 failed++，绝不阻断工具返回），入库前即脱敏（手机号 139****1111、token→***）并对 VO 二次脱敏；查询接口 `GET /internal/tool-audit/list`（普通用户强制本人 scope=SELF、ADMIN 全量 scope=ALL、分页 size 上限 100、非法时间 400）与 `GET /internal/tool-audit/status`（audit+rateLimit 聚合）；新增 5 键 `ai.agent.toolkit.rate-limit.distributed.enabled/key-prefix`、`ai.agent.toolkit.audit.enabled/query-enabled/max-page-size` 全部 Nacos 热生效；**测试基线 377**（334 + 43）。详见 docs/adr/ADR-05-agent-tool-audit-ratelimit.md 与 docs/nacos-container-guide.md §16。
    - **P13 基线（2026-11-21）**：会话持久化在 `backend/agent-toolkit` 的 `com.rag.agent.toolkit.session` 包（不新增模块）；表 `agent_session`（id BIGINT 自增，对齐 P12 审计 `session_id`；status ACTIVE/ARCHIVED/EXPIRED/DELETED；expire_at 滑动过期）与 `agent_session_message`（role/seq/content MEDIUMTEXT/compressed，`@Lob` 兼容 H2 与 MySQL）；消息体是 LangChain4j `ChatMessageSerializer` JSON（System/User/Ai/Tool 无损）；压缩触发=有效消息 > keep-recent+1 且字符和 > compress-threshold，折叠=标记 `compressed=1` + 插入 `role=SUMMARY` 且 `seq=min(seq)-1` 的系统消息，超时/异常降级为「不压缩 + 按 max-message-count 截断」，超时键 `compress-timeout-ms`（默认 8000）；开关 `ai.agent.toolkit.session.enabled` 关闭时接口 503、`SessionChatMemoryProvider` 退回 `MessageWindowChatMemory`；异步写入复用 `approvalExecutor`，失败只计 `writeFailures`；审计新增 `sessionId` 过滤，`ToolAgentDemo` 与 `RegistryToolExecutor` 把会话 ID 写入 MDC `toolSessionId`；**测试基线 427**（377 + 50）。详见 docs/adr/ADR-06-agent-session-persistence.md、docs/nacos-container-guide.md §17。
     - **P14 基线（2026-11-21）**：桥接 URL 兼容层 `OpenAiCompatibleUrlResolver.resolve(rawBaseUrl, compatEnabled)` → `ResolvedUrl(originalBaseUrl, baseUrl, completionsPath, embeddingsPath, compatApplied, v1Stripped, note)`，规则=去尾斜杠/补 scheme/末段版本段剥离/完整 completions 路径剥离，风格 A `.../v1` 与风格 B 根地址最终都得到单 `/v1/chat/completions`；开关 `ai.bridge.url-compat.enabled`（false 回旧拼接复现双 `/v1` 404）。模型健康探针 `GET /internal/bridge/health/model?timeoutMs=`（`X-Internal-Token` + `X-Auth-Token`），单线程 daemon executor + `Future.get(timeout)` clamp 100–60000ms，超时 cancel，返回 `ModelProbeResult{code,type,category,retryable,alertLevel,latencyMs,finalUrl,counters}`；开关 `ai.bridge.probe.enabled/timeout-ms/prompt/max-echo-chars`。统一异常码在 `backend/common-core` 的 `com.rag.common.error`（`AiErrorCodeEnum` 21 码、`AiErrorCodeException`、`AiErrorCodeMapper.classify`），工具审计 `error_type` 与枚举 `type` 同名可零改表聚合。**注意 Nacos 覆盖不了命令行参数**：以 `--ai.bridge.model.base-url=` 启动时改 baseUrl 需重启，热刷新验证用 `probe.timeout-ms`/`url-compat.enabled`。测试基线 **454**（427 + 27）。详见 docs/adr/ADR-07-bridge-url-fix-and-error-code.md 与 docs/nacos-container-guide.md §18。
+- **P15 基线（2026-11-21）**：新增标准流式链路 `GET /internal/agent/stream/chat`（gateway `com.rag.gateway.stream`），协议在 `backend/ai-bridge/.../stream/`（`SseStreamEvent` 六事件、`SseStreamPacket` 统一 DTO、`SseAgentStreamAdapter`、`StreamThrottleHelper`、`CancelableStreamingChatModel`），会话/审计在 `agent-toolkit`（`SessionStreamWriter` 三段式、`StreamAuditStatus/StreamAuditEvent`、`ToolAuditService.publishStream`）；断连链路 `SseEmitter 回调 → SseDisconnectHandler → SseStreamHandle.cancel → 桥接模型 Disposable.dispose`，审计复用 `agent_tool_audit`（toolName=agent-stream，errorType=STREAM_*，不新增列）；开关 `ai.agent.stream.enabled`（运行期判定，false → 单条 error 6501 并提示回退 `/api/chat/stream`）与 5 个节流/超时键由 Nacos 热刷新；**旧 `/api/chat/stream` 完全未改**；测试基线 **494**（454 + 40）。详见 docs/adr/ADR-08-sse-stream-standard.md 与 docs/nacos-container-guide.md §19。
 3. 执行 Agent `o_000EMjKVCtT` 可唤醒复用（idle-resumable，P1–P4-2 均已闭环；如任务规模需要直接 send_message 唤醒，或 peek_task_progress 查进度）。
 4. 待命口令：P5 收尾项（Seata db 存储+集群 + mTLS、Sentinel 容器化）；Nacos 容器化已于 2026-10-20 闭环；main 分支新任务仅限 bug 修复/文档微调。
 5. 用户新指令正常处理；遇需用户决策的分叉先报告。
@@ -652,3 +655,65 @@ P10 桥接层把 `baseUrl` 原样交给 Spring AI 1.1.2 的 `OpenAiApi.Builder`�
 
 - 提交：P14: 桥接层URL路径拼接修复+模型健康探针+统一AI异常码(两种baseUrl兼容/探针独立线程/21码映射/5键Nacos热刷新)
 - 分支：feature/distributed-agent；main 保持 `b65c475` 未动。
+
+---
+
+## P15 SSE 流式输出标准化 + 断连兜底 + 会话流式审计（2026-11-21）
+
+> 口令：P15 Agent SSE流式输出标准化、分片控速、前端断连自动取消、流式会话审计、多轮流式记忆对齐
+> 分支：feature/distributed-agent（基线 `4783cff` → 本次提交）；main 锁定 `b65c475` 未动。
+
+### 目标与落地
+
+在 P10 桥接模型 + P13 会话记忆之上补一条标准流式输出链路，旧 `GET /api/chat/stream`（step/delta/done）完全不动：
+
+1. **协议标准化**：固定 6 个 event（meta/chunk/tool_call/tool_result/completion/error），data 统一含 event/traceId/sessionId/seq/code/type/message/data/timestamp，终态唯一（completion/error/取消互斥，CAS 保证幂等）。
+2. **分片节流**：`chunk-size` 达量或 `min-interval-ms` 到点即 flush，结束 flush 余量；关闭节流原样透传。
+3. **断连取消**：`SseEmitter.onCompletion/onTimeout/onError → SseDisconnectHandler → SseStreamHandle.cancel → CancelableStreamingChatModel.cancel → Disposable.dispose`，底层推理真正停止。
+4. **会话一致性**：`SessionStreamWriter` 三段式（begin 写 USER / commit 仅 completion 写 AI / abort 不写），断连或失败不污染历史。
+5. **流式审计**：复用 `agent_tool_audit`（不新增列），toolName=`agent-stream`，errorType=STREAM_STARTED/COMPLETED/INTERRUPTED/FAILED，ok 仅 COMPLETED。
+6. **异常统一**：流内错误走 P14 `AiErrorCodeEnum`（如 6105 MODEL_UNAVAILABLE），error 事件携带 code/type/category/retryable/alertLevel/detail。
+7. **开关回退**：`ai.agent.stream.enabled=false` 运行期立即生效，新接口返回单条 error（6501）并提示回退旧流式。
+
+### 交付物
+
+| # | 交付物 | 落点 |
+|---|---|---|
+| 1 | SseStreamEvent / SseStreamPacket | `backend/ai-bridge/src/main/java/com/rag/bridge/langchain4j/stream/` |
+| 2 | SseAgentStreamAdapter | 同上（协议装配 + 节流 + 错误分类 `classifyStreamError`） |
+| 3 | SseDisconnectHandler | `backend/gateway-service/src/main/java/com/rag/gateway/stream/` |
+| 4 | StreamThrottleHelper | ai-bridge stream 包 |
+| 5 | 流式审计 | `agent-toolkit/.../audit/{StreamAuditStatus,StreamAuditEvent}.java` + `ToolAuditService.publishStream` |
+| 6 | 会话流式写入 | `agent-toolkit/.../session/SessionStreamWriter.java` |
+| 7 | SseAgentController | gateway stream 包（`GET /internal/agent/stream/chat`、`/status`） |
+| 8 | StreamProperties + PostProcessor | ai-bridge（6 键，order=MIN+26） |
+| 9 | 单测 | 40 新增（adapter 7 / throttle 6 / env 5 / 桥接 7 / 审计 5 / writer 6 / 断连 5 / service 5） |
+| 10 | ADR-08 | `docs/adr/ADR-08-sse-stream-standard.md` |
+
+### 门禁核验（2026-11-21，Mock 桩 19434 + gateway 18180，Ollama 停止）
+
+| 门禁 | 结果 | 证据 |
+|---|---|---|
+| ① 报文标准化 | 通过 | events=[meta,chunk,chunk,chunk,completion]；meta 含 model/temperature/topP/maxTokens/throttle；completion chars=16 |
+| ② 节流控速 | 通过 | chunk-size 5 / min-interval 1000 → 5,5,5,1；改回 8/20 → 2,8,6，全程免重启 |
+| ③ 断连取消 | 通过 | `[Bridge] 流式订阅已取消 disposed=true` → `[SseStream] 断连取消`；审计 interrupted=1；session 仅 1 条 USER |
+| ④ 会话一致性 | 通过 | 正常流 messageCount=2；断连/失败 messageCount=1，日志「本轮 AI 回复不写入会话」 |
+| ⑤ 异常码透传 | 通过 | error code=6105 type=MODEL_UNAVAILABLE，detail 保留原始上下文；审计 STREAM_FAILED |
+| ⑥ 存量无回归 | 通过 | 全量测试 FILES=91 TESTS=**494** FAIL=0 ERR=0（454 + 40） |
+| ⑦ 热刷新/开关 | 通过 | enabled=false → 6501；enabled=true → 同 pid 恢复 meta/chunk/completion；chunk-size 热生效 |
+
+### 踩坑
+
+1. **YAML 重复顶层键静默失效**：Nacos 配置里再加一个 `ai:` 顶层节点会被 Spring YAML 丢弃（P15 中 `ai.bridge.fallback.enabled=false` 曾完全不生效），必须合并进同一 `ai:`。
+2. **`@ConditionalOnProperty` 只在启动生效**：总开关的运行期判定必须写在 Controller/Service，否则热关闭无效。
+3. **单例 Bean 保存取消状态是致命错误**：cancelled/Disposable 做成实例字段会导致一次断连后所有后续流只剩 meta；改为每次调用新建 `StreamContext`，并补回归单测。
+4. **SseEmitter 返回类型不能改 `ResponseEntity<?>`**：触发 `HttpMessageNotWritableException: No converter for [class SseEmitter]`，必须 `ResponseEntity<SseEmitter>`。
+5. **异常码漏判**：`WebClientResponseException` 5xx 子类 simpleName 是 `InternalServerError`，P14 按 simpleName 判 HTTP 会落到 6199；已改全限定名 + 流内 cause 下钻。
+6. **fallback=true 掩盖 error 事件**：降级走原生 Spring AI 时 500 触发指数退避，数十秒无 completion 无 error；验证异常码前先关 fallback。
+7. **fat jar repackage 可能不刷新**：改 ai-bridge 后必须 `mvn -pl ai-bridge -am install` + 删旧 jar 重打包，并用 zipfile 校验内嵌 class。
+8. **mvn 管道取退出码**：`mvn ... | tail` 后的 `$?` 是 tail 的，必须 `mvn ... > log 2>&1; echo $?`。
+
+### Git
+
+- 提交：P15: SSE流式输出标准化+断连自动取消+流式审计(6事件协议/分片节流/Mock单测/6键Nacos热刷新)
+- 分支：feature/distributed-agent；main 保持 `b65c475` 未动；测试基线 **494**（454 + 40）。

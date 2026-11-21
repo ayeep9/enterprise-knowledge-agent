@@ -163,7 +163,9 @@ public final class AiErrorCodeMapper {
      */
     private static AiErrorCodeEnum httpCode(Throwable error) {
         for (Throwable cur = error; cur != null; cur = next(cur)) {
-            String name = cur.getClass().getSimpleName();
+            // 用全限定名：WebClientResponseException 的 5xx 子类 SimpleName 是 InternalServerError，
+            // 只查 SimpleName 会漏判 500/502 等（P15 流式 error 事件实测暴露）。
+            String name = cur.getClass().getName();
             boolean httpLike = name.contains("HttpClientError")
                     || name.contains("HttpServerError")
                     || name.contains("WebClientResponse")

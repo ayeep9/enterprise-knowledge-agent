@@ -157,4 +157,14 @@ public class AiErrorCodeMapperTest {
         assertTrue(AiErrorCodeEnum.MODEL_TIMEOUT.isRetryable());
         assertEquals("INFO", AiErrorCodeEnum.BRIDGE_PROBE_DISABLED.getAlertLevel());
     }
+
+    @Test
+    void classifiesWebClientResponseSubclassByFullClassName() {
+        // WebClientResponseException$InternalServerError 的 SimpleName 不含 WebClientResponse，
+        // 按全限定名判定后 500 应归到 6105 而非 6199。
+        org.springframework.web.reactive.function.client.WebClientResponseException ex =
+                org.springframework.web.reactive.function.client.WebClientResponseException.create(
+                        500, "Internal Server Error", null, null, null);
+        assertEquals(AiErrorCodeEnum.MODEL_UNAVAILABLE, AiErrorCodeMapper.classify(ex));
+    }
 }

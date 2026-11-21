@@ -508,3 +508,21 @@ ai:
         async-write: ${AI_AGENT_TOOLKIT_SESSION_ASYNC_WRITE:true}
         max-page-size: ${AI_AGENT_TOOLKIT_SESSION_MAX_PAGE_SIZE:100}
         chat-enabled: ${AI_AGENT_TOOLKIT_SESSION_CHAT_ENABLED:true}
+    # -------------------------------------------------------------------------
+    # P15 标准 SSE 流式输出（ai.agent.stream）——Nacos 可热刷新，全部键支持环境变量兜底
+    #   enabled=false            → 适配器不装配，/internal/agent/stream/chat 返回 503，
+    #                              存量 /api/chat/stream（P5-C 旧流式）完全不受影响
+    #   throttle-enabled=false   → 每个模型分片原样透传，不合并/不限速
+    #   chunk-size / min-interval-ms → 分片合并上限与最小推送间隔（防短分片风暴）
+    #   sse-timeout-seconds      → SseEmitter 超时，超时自动取消底层推理
+    #   tool-events-enabled      → 是否推送 tool_call/tool_result 事件
+    # 事件协议：meta → chunk* → (tool_call/tool_result)* → completion | error
+    # 自检入口：GET /internal/agent/stream/status、GET /internal/agent/stream/chat
+    # -------------------------------------------------------------------------
+    stream:
+      enabled: ${AI_AGENT_STREAM_ENABLED:true}
+      chunk-size: ${AI_AGENT_STREAM_CHUNK_SIZE:24}
+      min-interval-ms: ${AI_AGENT_STREAM_MIN_INTERVAL_MS:40}
+      throttle-enabled: ${AI_AGENT_STREAM_THROTTLE_ENABLED:true}
+      sse-timeout-seconds: ${AI_AGENT_STREAM_SSE_TIMEOUT_SECONDS:120}
+      tool-events-enabled: ${AI_AGENT_STREAM_TOOL_EVENTS_ENABLED:true}

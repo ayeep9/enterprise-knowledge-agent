@@ -67,6 +67,15 @@ public class ToolAuditService {
 
     private final AtomicLong skipped = new AtomicLong();
 
+    /** P15 流式审计计数：开始/完成/中断/失败。 */
+    private final AtomicLong streamStarted = new AtomicLong();
+
+    private final AtomicLong streamCompleted = new AtomicLong();
+
+    private final AtomicLong streamInterrupted = new AtomicLong();
+
+    private final AtomicLong streamFailed = new AtomicLong();
+
     private volatile String lastError;
 
     /**
@@ -110,6 +119,33 @@ public class ToolAuditService {
             log.warn("[ToolAudit] 审计线程池已满，丢弃一条审计（不影响工具调用） tool={} user={}",
                     record.tool(), record.user());
         }
+    }
+
+    /**
+     * 发布一条流式审计事件（P15，永不抛出）。
+     * <p>
+     * 复用 {@link #publish(ToolCallRecord)} 的异步落库/脱敏/截断链路，工具名固定为
+     * {@code agent-stream}，状态写入 error_type（不新增列），仅 STREAM_COMPLETED 记成功。
+     *
+     * @param event 流式事件
+     */
+    public void publishStream(StreamAuditEvent event) {
+        if (event == null) {
+            return;
+        }
+        StreamAuditStatus status = event.status() == null ? StreamAuditStatus.STREAM_FAILED : event.status();
+        switch (status) {
+            case STREAM_STARTED -> streamStarted.incrementAndGet();
+            case STREAM_COMPLETED -> streamCompleted.incrementAndGet();
+            case STREAM_INTERRUPTED -> streamInterrupted.incrementAndGet();
+            case STREAM_FAILED -> streamFailed.incrementAndGet();
+            default -> { }
+        }
+        String errorType = status == StreamAuditStatus.STREAM_COMPLETED ? null : status.name();
+        ToolCallRecord record = new ToolCallRecord(event.traceId(), event.sessionId(), "agent-stream", event.user(),
+                status.success(), errorType, event.message(), event.inputSummary(), event.outputSummary(),
+                event.latencyMs(), event.timestamp());
+        publish(record);
     }
 
     /**
@@ -192,6 +228,12 @@ public class ToolAuditService {
         map.put("skipped", skipped.get());
         map.put("lastError", lastError);
         map.put("table", "agent_tool_audit");
+        Map<String, Object> stream = new LinkedHashMap<>();
+        stream.put("started", streamStarted.get());
+        stream.put("completed", streamCompleted.get());
+        stream.put("interrupted", streamInterrupted.get());
+        stream.put("failed", streamFailed.get());
+        map.put("stream", stream);
         return map;
     }
 

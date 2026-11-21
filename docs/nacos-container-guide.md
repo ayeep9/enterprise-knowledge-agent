@@ -579,7 +579,8 @@ $body = @{
   dataId  = 'rag-gateway.yaml'
   group   = 'DEFAULT_GROUP'
   type    = 'yaml'
-  content = (Get-Content .ag-gateway.yaml -Raw) + "`nai:`n  bridge:`n    model:`n      temperature: 0.66`n"
+  content = (Get-Content .
+ag-gateway.yaml -Raw) + "`nai:`n  bridge:`n    model:`n      temperature: 0.66`n"
 }
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:18848/nacos/v1/cs/configs -Body $body
 ```
@@ -884,3 +885,79 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:18848/nacos/v1/cs/configs -
 - 代码：`git revert <P14 commit>` → 回 P13 `46d5af7`；
 - 详见 `docs/adr/ADR-07-bridge-url-fix-and-error-code.md` §8。
 
+---
+
+## 19. P15 流式输出标准化配置（ai.agent.stream.*，2026-11-21）
+
+P15 为标准 SSE 链路（`GET /internal/agent/stream/chat`）新增 6 个键，全部 Nacos 热刷新；旧 `/api/chat/stream` 完全不受影响。
+
+### 19.1 键表
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `ai.agent.stream.enabled` | true | 标准化 SSE 总开关；false 时新接口立即返回单个 error 事件（code 6501）并提示回退 `/api/chat/stream`（运行期判定，免重启） |
+| `ai.agent.stream.chunk-size` | 24 | 节流目标分片字符数（≥1，clamp） |
+| `ai.agent.stream.min-interval-ms` | 40 | 最小 flush 间隔毫秒（0 表示每片立即发） |
+| `ai.agent.stream.throttle-enabled` | true | 关闭 → 原样透传，不做合并 |
+| `ai.agent.stream.sse-timeout-seconds` | 120 | SseEmitter 超时（clamp 5–3600） |
+| `ai.agent.stream.tool-events-enabled` | true | 是否推送 `tool_call` / `tool_result` 事件 |
+
+环境变量兜底：`AI_AGENT_STREAM_ENABLED`、`AI_AGENT_STREAM_CHUNK_SIZE`、`AI_AGENT_STREAM_MIN_INTERVAL_MS`、`AI_AGENT_STREAM_THROTTLE_ENABLED`、`AI_AGENT_STREAM_SSE_TIMEOUT_SECONDS`、`AI_AGENT_STREAM_TOOL_EVENTS_ENABLED`。
+
+> 注意：`@ConditionalOnProperty` 只在启动生效，P15 把总开关判定写在 Controller/Service 运行期，因此 `enabled=false` 可以热生效；但若关闭状态下重启，adapter Bean 不会装配，status 显示 `adapter.available=false`。
+
+### 19.2 Nacos 样例（发布到 `rag-gateway.yaml`）
+
+```yaml
+rag:
+  meta:
+    config-source: rag-nacos-container
+ai:
+  agent:
+    stream:
+      enabled: true
+      chunk-size: 8
+      min-interval-ms: 20
+      throttle-enabled: true
+      sse-timeout-seconds: 120
+      tool-events-enabled: true
+```
+
+> 坑：该文件若已有 `ai:` 顶层节点（例如 P14 的 `ai.bridge`），**必须合并进同一个 `ai:` 节点**。重复顶层键会被 Spring 的 YAML 解析静默丢弃，表现为配置「发布了但不生效」。
+
+### 19.3 生效判据
+
+1. 日志：`Refresh keys changed: [ai.agent.stream.chunk-size, ai.agent.stream.min-interval-ms]`（gateway）；
+2. 接口：`GET /internal/agent/stream/status` 的 `adapter{enabled,throttleEnabled,chunkSize,minIntervalMs,sseTimeoutSeconds,toolEventsEnabled,streams,completed,interrupted,failed,chunks}`；
+3. 下一条流的 `meta` 事件里 `throttle{enabled,chunkSize,minIntervalMs}` 即为新值，无需重启；
+4. 关总开关：`/chat` 立刻返回 `event:error data.code=6501`，message 提示回退旧接口；
+5. 审计：`GET /internal/tool-audit/status` → `audit.stream{started,completed,interrupted,failed}`；明细 `GET /internal/tool-audit/list?toolName=agent-stream`。
+
+实测（2026-11-21）：chunk-size 5 / min-interval 1000 → chunk 长度 5,5,5,1；改回 8/20 → 2,8,6；`enabled=false` → 6501；`enabled=true` → 同一 pid 恢复 `meta,chunk,chunk,completion`。
+
+### 19.4 运维命令（PowerShell）
+
+```powershell
+$h = @{ "X-Internal-Token" = "rag-internal-2026"; "X-Auth-Token" = $tok; "X-Device-Fingerprint" = "ops-fp-001" }
+
+# 流式适配器与审计状态
+Invoke-RestMethod http://127.0.0.1:18180/internal/agent/stream/status -Headers $h | ConvertTo-Json -Depth 6
+
+# 流式对话（SSE，需 sessionId；curl.exe -N 便于观察逐帧）
+curl.exe -N "http://127.0.0.1:18180/internal/agent/stream/chat?sessionId=21&query=你好" `
+  -H "X-Internal-Token: rag-internal-2026" -H "X-Auth-Token: $tok" -H "X-Device-Fingerprint: ops-fp-001"
+
+# 关闭标准化 SSE（即时，免重启）
+$body = @{
+  dataId  = "rag-gateway.yaml"; group = "DEFAULT_GROUP"; type = "yaml"
+  content = "ai:`n  agent:`n    stream:`n      enabled: false`n"
+}
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:18848/nacos/v1/cs/configs -Body $body
+```
+
+### 19.5 回滚
+
+- 运行期（即时）：`ai.agent.stream.enabled=false` → 前端回退 `/api/chat/stream`（旧 step/delta/done 协议不变）；
+- 配置：`\scripts\rag-retrieval-mode.ps1 -Mode reset` 复原 `rag-gateway.yaml` 252 字节基线；
+- 代码：`git revert <P15 commit>` → 回 P14 `4783cff`（无表结构变更，无 Flyway 清理）；
+- 详见 `docs/adr/ADR-08-sse-stream-standard.md` §10。

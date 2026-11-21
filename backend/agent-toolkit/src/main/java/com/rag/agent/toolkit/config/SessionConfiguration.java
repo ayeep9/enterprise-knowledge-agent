@@ -4,6 +4,7 @@ import com.rag.agent.toolkit.session.MemoryCompressor;
 import com.rag.agent.toolkit.session.SessionChatMemoryProvider;
 import com.rag.agent.toolkit.session.SessionCleanupScheduler;
 import com.rag.agent.toolkit.session.SessionManager;
+import com.rag.agent.toolkit.session.SessionStreamWriter;
 import com.rag.agent.toolkit.session.AgentSessionMessageRepository;
 import com.rag.agent.toolkit.session.AgentSessionRepository;
 import dev.langchain4j.model.chat.ChatModel;
@@ -72,6 +73,19 @@ public class SessionConfiguration {
     @ConditionalOnMissingBean
     public SessionChatMemoryProvider sessionChatMemoryProvider(SessionManager manager) {
         return new SessionChatMemoryProvider(manager);
+    }
+
+    /**
+     * P15 流式会话写入策略（只组合 SessionManager 公开方法，不改 P13 CRUD）。
+     *
+     * @param manager    会话管理器
+     * @param properties 会话配置
+     * @return 写入策略
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    public SessionStreamWriter sessionStreamWriter(SessionManager manager, SessionProperties properties) {
+        return new SessionStreamWriter(manager, properties);
     }
 
     /**
