@@ -454,12 +454,21 @@ ai:
       rate-limit:
         default-per-minute: ${AI_AGENT_TOOLKIT_RPM:60}
         per-user: ${AI_AGENT_TOOLKIT_PER_USER:true}
+        # P12：Redis 分布式滑动窗口（多 gateway 实例共享计数）；Redis 异常自动降级单机
+        distributed:
+          enabled: ${AI_AGENT_TOOLKIT_RATELIMIT_DISTRIBUTED_ENABLED:true}
+          key-prefix: ${AI_AGENT_TOOLKIT_RATELIMIT_KEY_PREFIX:agent:tool:ratelimit}
       log:
         max-chars: ${AI_AGENT_TOOLKIT_LOG_MAX_CHARS:120}
       demo:
         enabled: ${AI_AGENT_TOOLKIT_DEMO_ENABLED:true}
         max-tool-invocations: ${AI_AGENT_TOOLKIT_DEMO_MAX_INVOCATIONS:4}
         max-memory-messages: ${AI_AGENT_TOOLKIT_DEMO_MAX_MEMORY:10}
+      # P12：工具调用审计（agent_tool_audit，异步入库；查询接口普通用户仅本人、管理员全量）
+      audit:
+        enabled: ${AI_AGENT_TOOLKIT_AUDIT_ENABLED:true}
+        query-enabled: ${AI_AGENT_TOOLKIT_AUDIT_QUERY_ENABLED:true}
+        max-page-size: ${AI_AGENT_TOOLKIT_AUDIT_MAX_PAGE_SIZE:100}
       tools:
         queryDocument:
           enabled: ${AI_AGENT_TOOLKIT_TOOL_QUERY_DOC_ENABLED:true}

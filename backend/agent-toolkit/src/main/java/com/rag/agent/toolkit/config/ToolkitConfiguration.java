@@ -1,5 +1,7 @@
 package com.rag.agent.toolkit.config;
 
+import com.rag.agent.toolkit.audit.ToolAuditRepository;
+import com.rag.agent.toolkit.audit.ToolAuditService;
 import com.rag.agent.toolkit.demo.ToolAgentDemo;
 import com.rag.agent.toolkit.invoke.ToolArgumentValidator;
 import com.rag.agent.toolkit.invoke.ToolInvocationAspect;
@@ -7,6 +9,8 @@ import com.rag.agent.toolkit.invoke.ToolPermissionEvaluator;
 import com.rag.agent.toolkit.invoke.ToolRateLimiter;
 import com.rag.agent.toolkit.invoke.ToolRedactor;
 import com.rag.agent.toolkit.obs.ToolCallRecorder;
+import com.rag.agent.toolkit.ratelimit.RateLimitRouter;
+import com.rag.agent.toolkit.ratelimit.RedisSlidingWindowRateLimiter;
 import com.rag.agent.toolkit.registry.ToolRegistry;
 import com.rag.agent.toolkit.registry.ToolScanner;
 import com.rag.common.obs.TokenUsageRecorder;
@@ -14,12 +18,16 @@ import com.rag.common.repository.DocPermissionRepository;
 import com.rag.common.repository.DocumentRepository;
 import dev.langchain4j.model.chat.ChatModel;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.data.redis.core.StringRedisTemplate;
+
+import java.util.concurrent.Executor;
 
 /**
  * ============================================================================
@@ -100,6 +108,51 @@ public class ToolkitConfiguration {
     }
 
     /**
+     * Redis 分布式滑动窗口限流（P12：复用项目已有 StringRedisTemplate，不新增客户端）。
+     *
+     * @param redis Redis 模板
+     * @return Redis 限流实现
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    public RedisSlidingWindowRateLimiter redisSlidingWindowRateLimiter(StringRedisTemplate redis) {
+        return new RedisSlidingWindowRateLimiter(redis);
+    }
+
+    /**
+     * 限流门面（P12：按 Nacos 开关 + Redis 健康状态在分布式/单机间路由）。
+     *
+     * @param memory     单机限流
+     * @param redis      Redis 限流（可空）
+     * @param properties 配置
+     * @return 门面
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    public RateLimitRouter rateLimitRouter(ToolRateLimiter memory,
+                                           ObjectProvider<RedisSlidingWindowRateLimiter> redis,
+                                           ToolProperties properties) {
+        return new RateLimitRouter(memory, redis, properties);
+    }
+
+    /**
+     * 审计服务（P12：异步落 agent_tool_audit，复用审批线程池，失败不阻断）。
+     *
+     * @param repository 审计仓库（可空）
+     * @param properties 配置
+     * @param redactor   脱敏器
+     * @param executor   审批线程池（可空 → 同步兜底）
+     * @return 审计服务
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    public ToolAuditService toolAuditService(ObjectProvider<ToolAuditRepository> repository,
+                                             ToolProperties properties, ToolRedactor redactor,
+                                             @Qualifier("approvalExecutor") ObjectProvider<Executor> executor) {
+        return new ToolAuditService(repository, properties, redactor, executor.getIfAvailable());
+    }
+
+    /**
      * 脱敏器。
      *
      * @param properties 配置
@@ -148,9 +201,10 @@ public class ToolkitConfiguration {
      * @param properties      配置
      * @param validator       校验器
      * @param permission      权限判定
-     * @param rateLimiter     限流器
+     * @param rateLimiter     限流门面（P12：分布式/单机自动路由）
      * @param redactor        脱敏器
      * @param recorder        埋点收集器
+     * @param auditService    审计服务（P12）
      * @return 切面
      */
     @Bean
@@ -158,10 +212,11 @@ public class ToolkitConfiguration {
     public ToolInvocationAspect toolInvocationAspect(ToolRegistry registry, ToolProperties properties,
                                                      ToolArgumentValidator validator,
                                                      ToolPermissionEvaluator permission,
-                                                     ToolRateLimiter rateLimiter,
+                                                     RateLimitRouter rateLimiter,
                                                      ToolRedactor redactor,
-                                                     ToolCallRecorder recorder) {
+                                                     ToolCallRecorder recorder,
+                                                     ToolAuditService auditService) {
         return new ToolInvocationAspect(registry, properties, validator, permission, rateLimiter,
-                redactor, recorder);
+                redactor, recorder, auditService);
     }
 }

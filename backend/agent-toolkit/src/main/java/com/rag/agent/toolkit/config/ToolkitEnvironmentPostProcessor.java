@@ -40,12 +40,24 @@ public class ToolkitEnvironmentPostProcessor implements EnvironmentPostProcessor
     public static final String DEMO_MAX_INVOCATIONS = "ai.agent.toolkit.demo.max-tool-invocations";
     /** 示例记忆窗口。 */
     public static final String DEMO_MAX_MEMORY = "ai.agent.toolkit.demo.max-memory-messages";
+    /** P12：分布式限流开关。 */
+    public static final String DISTRIBUTED_ENABLED = "ai.agent.toolkit.rate-limit.distributed.enabled";
+    /** P12：分布式限流 key 前缀。 */
+    public static final String DISTRIBUTED_KEY_PREFIX = "ai.agent.toolkit.rate-limit.distributed.key-prefix";
+    /** P12：审计入库开关。 */
+    public static final String AUDIT_ENABLED = "ai.agent.toolkit.audit.enabled";
+    /** P12：审计查询开关。 */
+    public static final String AUDIT_QUERY_ENABLED = "ai.agent.toolkit.audit.query-enabled";
 
     static final String ENV_ENABLED = "AI_AGENT_TOOLKIT_ENABLED";
     static final String ENV_SCAN_PACKAGES = "AI_AGENT_TOOLKIT_SCAN_PACKAGES";
     static final String ENV_DEFAULT_RPM = "AI_AGENT_TOOLKIT_RPM";
     static final String ENV_PER_USER = "AI_AGENT_TOOLKIT_PER_USER";
     static final String ENV_DEMO_ENABLED = "AI_AGENT_TOOLKIT_DEMO_ENABLED";
+    static final String ENV_DISTRIBUTED_ENABLED = "AI_AGENT_TOOLKIT_RATELIMIT_DISTRIBUTED_ENABLED";
+    static final String ENV_DISTRIBUTED_KEY_PREFIX = "AI_AGENT_TOOLKIT_RATELIMIT_KEY_PREFIX";
+    static final String ENV_AUDIT_ENABLED = "AI_AGENT_TOOLKIT_AUDIT_ENABLED";
+    static final String ENV_AUDIT_QUERY_ENABLED = "AI_AGENT_TOOLKIT_AUDIT_QUERY_ENABLED";
 
     static final String ENV_SOURCE_NAME = "agentToolkitEnvOverrides";
     static final String DEFAULT_SOURCE_NAME = "agentToolkitDefaults";
@@ -58,6 +70,10 @@ public class ToolkitEnvironmentPostProcessor implements EnvironmentPostProcessor
         putIfPresent(environment, envOverrides, DEFAULT_RPM, ENV_DEFAULT_RPM);
         putIfPresent(environment, envOverrides, PER_USER, ENV_PER_USER);
         putIfPresent(environment, envOverrides, DEMO_ENABLED, ENV_DEMO_ENABLED);
+        putIfPresent(environment, envOverrides, DISTRIBUTED_ENABLED, ENV_DISTRIBUTED_ENABLED);
+        putIfPresent(environment, envOverrides, DISTRIBUTED_KEY_PREFIX, ENV_DISTRIBUTED_KEY_PREFIX);
+        putIfPresent(environment, envOverrides, AUDIT_ENABLED, ENV_AUDIT_ENABLED);
+        putIfPresent(environment, envOverrides, AUDIT_QUERY_ENABLED, ENV_AUDIT_QUERY_ENABLED);
         if (!envOverrides.isEmpty()) {
             environment.getPropertySources().addFirst(new MapPropertySource(ENV_SOURCE_NAME, envOverrides));
         }
@@ -71,6 +87,10 @@ public class ToolkitEnvironmentPostProcessor implements EnvironmentPostProcessor
         defaults.put(DEMO_ENABLED, "true");
         defaults.put(DEMO_MAX_INVOCATIONS, "4");
         defaults.put(DEMO_MAX_MEMORY, "10");
+        defaults.put(DISTRIBUTED_ENABLED, "true");
+        defaults.put(DISTRIBUTED_KEY_PREFIX, "agent:tool:ratelimit");
+        defaults.put(AUDIT_ENABLED, "true");
+        defaults.put(AUDIT_QUERY_ENABLED, "true");
         environment.getPropertySources().addLast(new MapPropertySource(DEFAULT_SOURCE_NAME, defaults));
     }
 

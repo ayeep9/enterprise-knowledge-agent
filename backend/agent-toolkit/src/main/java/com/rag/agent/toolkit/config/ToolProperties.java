@@ -41,6 +41,9 @@ public class ToolProperties {
     /** 示例 Agent 配置。 */
     private Demo demo = new Demo();
 
+    /** 审计配置（P12：持久化审计日志 + 查询接口开关）。 */
+    private Audit audit = new Audit();
+
     /** 单工具覆盖配置，key = 工具名。 */
     private Map<String, ToolConfig> tools = new LinkedHashMap<>();
 
@@ -101,6 +104,20 @@ public class ToolProperties {
 
         /** true = 按「用户 + 工具」分桶；false = 全局共享计数。 */
         private boolean perUser = true;
+
+        /** P12：Redis 分布式限流配置。 */
+        private Distributed distributed = new Distributed();
+
+        /** Redis 分布式限流配置（多 gateway 实例共享计数）。 */
+        @Data
+        public static class Distributed {
+
+            /** true = 优先 Redis 分布式滑动窗口；false = 强制单机（热生效）。 */
+            private boolean enabled = true;
+
+            /** Redis key 前缀（契约：agent:tool:ratelimit）。 */
+            private String keyPrefix = "agent:tool:ratelimit";
+        }
     }
 
     /** 日志摘要配置。 */
@@ -109,6 +126,20 @@ public class ToolProperties {
 
         /** 入参/出参摘要最大字符数（脱敏后再截断）。 */
         private int maxChars = 120;
+    }
+
+    /** 审计配置（P12）。 */
+    @Data
+    public static class Audit {
+
+        /** true = 工具调用审计异步落库；false = 完全不入库（热生效）。 */
+        private boolean enabled = true;
+
+        /** true = 开放 /internal/tool-audit/list 查询；false = 接口 503（热生效）。 */
+        private boolean queryEnabled = true;
+
+        /** 单页最大条数（防大页拖库）。 */
+        private int maxPageSize = 100;
     }
 
     /** 示例 Agent 配置。 */

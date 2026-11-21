@@ -665,3 +665,80 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:18848/nacos/v1/cs/configs -
 - 单工具：`ai.agent.toolkit.tools.<name>.enabled: false`；
 - 配置回滚：`\scripts\rag-retrieval-mode.ps1 -Mode reset`（复原 `rag-gateway.yaml`，会移除 ai.agent.toolkit 段）；
 - 代码回滚：`git revert <P11 commit>` → 回到 P10 基线 `1038ff3`。
+
+---
+
+## 16. P12 新增配置键：分布式限流与工具审计（2026-11-21）
+
+P12 在 §15 的 `ai.agent.toolkit.*` 命名空间下新增 5 个键，全部 Nacos 可热刷新、全部有环境变量兜底。默认值即当前基线行为（分布式限流开、审计开、查询开），不改变任何存量语义。
+
+### 16.1 配置项
+
+| 键 | 默认 | 环境变量 | 作用 |
+|---|---|---|---|
+| `ai.agent.toolkit.rate-limit.distributed.enabled` | `true` | `AI_AGENT_TOOLKIT_RATELIMIT_DISTRIBUTED_ENABLED` | 分布式限流总开关。`false` = 强制回到 P11 单机滑动窗口（不碰 Redis） |
+| `ai.agent.toolkit.rate-limit.distributed.key-prefix` | `agent:tool:ratelimit` | `AI_AGENT_TOOLKIT_RATELIMIT_KEY_PREFIX` | Redis ZSET key 前缀，完整结构 `{prefix}:{tool}:{user}` |
+| `ai.agent.toolkit.audit.enabled` | `true` | `AI_AGENT_TOOLKIT_AUDIT_ENABLED` | 审计入库开关。`false` = 只累加 `skipped` 计数，不写库、不阻断调用 |
+| `ai.agent.toolkit.audit.query-enabled` | `true` | `AI_AGENT_TOOLKIT_AUDIT_QUERY_ENABLED` | 审计查询接口开关。`false` = `GET /internal/tool-audit/list` 直接 503 |
+| `ai.agent.toolkit.audit.max-page-size` | `100` | `AI_AGENT_TOOLKIT_AUDIT_MAX_PAGE_SIZE` | 查询分页上限（`size` 会被 clamp） |
+
+与 §15 已有的 `ai.agent.toolkit.tools.<name>.rate-limit-per-minute` 联动：该键同时作用于分布式与单机两条限流路径，换实现不换语义。
+
+### 16.2 Nacos 发布样例（dataId = rag-gateway.yaml）
+
+```yaml
+ai:
+  agent:
+    toolkit:
+      rate-limit:
+        distributed:
+          enabled: true
+          key-prefix: agent:tool:ratelimit
+      audit:
+        enabled: true
+        query-enabled: true
+        max-page-size: 100
+      tools:
+        daysBetween:
+          rate-limit-per-minute: 3
+```
+
+> 只发布需要变更的键即可；Nacos 中的内容会**整体覆盖**本地同名配置，未写的键回落到 `application.yml` 默认值。
+
+### 16.3 生效判据
+
+1. 日志（gateway）：`Refresh keys changed: [ai.agent.toolkit.rate-limit.distributed.enabled]`；
+2. `GET /internal/tool-audit/status` 的 `rateLimit.distributedEnabled` / `audit.enabled` / `audit.queryEnabled` 立即变化；
+3. **限流实现是否切换必须实际调用一次再看 `rateLimit.mode`**：`redis` / `memory(disabled)` / `memory(no-redis)` / `memory(fallback)`（门面懒更新，不调用会看到上一次的旧 mode）；
+4. 分布式计数是否真的没走 Redis：调用后 `docker exec rag-redis redis-cli -a ragredis2026 --no-auth-warning ZCARD agent:tool:ratelimit:daysBetween:alice` 应保持 `0`；
+5. 审计开关：调用前后 `select count(*) from rag_agent.agent_tool_audit` 是否增长，以及 status 里 `submitted/saved/skipped/failed/dropped` 的增量。
+
+实测（2026-11-21）：`distributed.enabled=false` 后 status `mode=memory(disabled)` 且 `ZCARD=0`；`audit.enabled=false` 后行数 10→10、`skipped=1`、工具仍返回 ok；`query-enabled=false` 后 `/list` 503；复原为 252 字节基线后 `/list` 200、`mode=redis`。
+
+### 16.4 运维命令（PowerShell）
+
+```powershell
+$h = @{ "X-Internal-Token" = "rag-internal-2026"; "X-Auth-Token" = $tok }
+
+# 状态聚合（audit + rateLimit）
+Invoke-RestMethod http://127.0.0.1:18180/internal/tool-audit/status -Headers $h | ConvertTo-Json -Depth 6
+
+# 审计分页查询（管理员可带 userId 过滤；普通用户会被强制本人）
+Invoke-RestMethod "http://127.0.0.1:18180/internal/tool-audit/list?toolName=daysBetween&success=false&page=0&size=20" -Headers $h | ConvertTo-Json -Depth 6
+
+# 关闭分布式限流（即时生效，免重启）
+$body = @{
+  dataId  = "rag-gateway.yaml"
+  group   = "DEFAULT_GROUP"
+  type    = "yaml"
+  content = "ai:`n  agent:`n    toolkit:`n      rate-limit:`n        distributed:`n          enabled: false`n"
+}
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:18848/nacos/v1/cs/configs -Body $body
+```
+
+### 16.5 回滚
+
+- 运行期（即时）：`ai.agent.toolkit.rate-limit.distributed.enabled=false` + `ai.agent.toolkit.audit.enabled=false` → 回到 P11 行为；
+- 配置回滚：`\scripts\rag-retrieval-mode.ps1 -Mode reset`（复原 `rag-gateway.yaml`，会移除 ai.agent.toolkit 段）；
+- 代码回滚：`git revert <P12 commit>` → 回到 P11 基线 `ada8342`；`agent_tool_audit` 表可保留；
+- 详见 `docs/adr/ADR-05-agent-tool-audit-ratelimit.md` §11。

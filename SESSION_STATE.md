@@ -10,6 +10,7 @@
 > 2026-10-30 追加：**P9 文档摄入哈希去重 + BM25 持久化完成**（文档级 sha256 + 切片级 Jaccard 双级去重、BM25 快照落 `data/bm25/bm25-index.tsv` 重启 17ms 恢复、4 个开关 Nacos 热生效、252 测试全绿、E2E 连跑 3 次 10/10），详见 docs/docker-isolation.md §15 / docs/nacos-container-guide.md §13 / docs/adr/ADR-02-bm25-persistence.md。
 > 2026-11-21 追加：**P10 Spring AI 底层接入 + LangChain4j Agent 编排分层桥接完成**（新模块 `backend/ai-bridge`，包根 `com.rag.bridge.langchain4j`；Spring AI 1.1.2 负责模型接入/参数托管/流式，LangChain4j 1.3.0 负责 Agent 编排，中间薄适配器双向桥接；`ai.bridge.enabled` 等 13 键 Nacos 热刷新免重启，熔断 3 次/30s 自动降级回原生 Spring AI；**292 测试全绿**（252 + 40 新增）），详见 docs/adr/ADR-03-ai-bridge-layering.md 与 docs/nacos-container-guide.md §14。
 > 2026-11-21 再追加（P11）：**LangChain4j Agent 工具调用标准化 + 工具注册中心完成**（新模块 `backend/agent-toolkit`，包根 `com.rag.agent.toolkit`；`@RagTool` 声明 + `ToolRegistry` 自动扫描注册 + 调用切面（参数校验/脱敏/权限/限流/埋点）+ 总开关与单工具开关 Nacos 热生效 + `ToolAgentDemo` 对接 P10 桥接模型；**334 测试全绿**（292 + 42 新增）），详见 docs/adr/ADR-04-agent-tool-registry.md 与 docs/nacos-container-guide.md §15。
+> 2026-11-21 三追加（P12）：**工具调用 Redis 分布式限流 + MySQL 持久化审计闭环**（`RateLimitRouter` 门面 + Redis ZSET/Lua 60s 滑动窗口，多 gateway 实例共享计数、Redis 故障自动降级单机不中断；`agent_tool_audit` 表异步入库 + `GET /internal/tool-audit/list` 查询（SELF/ALL 权限、分页过滤、入库即脱敏）；新增 5 键 Nacos 热生效；**377 测试全绿**（334 + 43 新增）），详见 docs/adr/ADR-05-agent-tool-audit-ratelimit.md 与 docs/nacos-container-guide.md §16。
 
 ---
 
@@ -58,7 +59,9 @@
    - **P7 基线（2026-10-22）**：Milvus 持久化为命名卷 **rag-milvus-data**（非裸目录，删容器重建不丢向量），健康检查/重启策略/限额 2GiB·4CPU；`milvus.docker-mode`（默认 true=项目容器 127.0.0.1:19531，false=原本地 19530，可用 `MILVUS_EXTERNAL_URI` 覆盖）；地址优先级 MILVUS_URI > Nacos > yml > 模式默认；Nacos 改 `rag.milvus.uri` 热生效（`@RefreshScope` 重建客户端，日志 `[MilvusConfig] (re)build`）。详见 §13 与 docs/nacos-container-guide.md §11。
    - **P8 基线（2026-10-26）**：检索链路默认 `hybrid=true`（向量 20 + BM25 20 → `rrf` 融合 → 内容去重 → `bge-m3` 重排 topN=5），15 个 `rag.retrieval.*` 键由 Nacos 热刷新（`retrieval-settings` 为 `@RefreshScope`，日志锚点 `[RetrievalConfig] 配置热刷新生效（免重启）` 与 `[RetrievalPipeline] 融合内容去重 …`）；开关 `rag.retrieval.hybrid.enabled=false` 即回退 P7 纯向量；运维脚本 `scripts/rag-retrieval-mode.ps1`（status/hybrid-on/hybrid-off/rerank-on/rerank-off/publish/reset）；测试基线 **216**；gateway 单进程只订阅 `rag-gateway.yaml`。详见 §14 与 docs/nacos-container-guide.md §12。
    - **P9 基线（2026-10-30）**：摄入层双级去重（文档全文 sha256 命中存活文档直接返回既有 DTO，不写 MinIO/不建行/不新增切片；切片级精确 hash 或 3-gram Jaccard≥0.98 折叠并重编号）；BM25 由进程内存改为**本地文件快照** `data/bm25/bm25-index.tsv`（`#BM25PERSIST`，version=内容 sha256 前 12 位，临时文件+ATOMIC_MOVE），启动 `@PostConstruct` 恢复（实测 143 片 17ms），并可 `POST /internal/bm25/rebuild` 从 Milvus 全量反查兜底；去重登记册 `data/ingest/doc-hashes.tsv`（`#INGESTDEDUP`，按 owner+存活校验，软删后自动摘除）；四个开关 `rag.ingest.dedup.enabled`/`force`/`chunk-similarity-threshold`、`rag.bm25.persist.enabled` 全部 Nacos 热生效（实时读 Environment，无懒刷新）；测试基线 **252**；`data/` 已 gitignore。详见 docs/docker-isolation.md §15、docs/nacos-container-guide.md §13、docs/adr/ADR-02-bm25-persistence.md。
-   - **P10 基线（2026-11-21）**：新增独立模块 **backend/ai-bridge**（Maven 模块，包根 `com.rag.bridge.langchain4j`，Spring AI **1.1.2** + LangChain4j **1.3.0**），分层：上层 LangChain4j（Agent/记忆/Prompt/RAG 链，只认 `dev.langchain4j.model.chat.ChatModel`/`StreamingChatModel`）← 桥接适配器 ← 底层 Spring AI（`OpenAiChatModel` + `OpenAiApi`，OpenAI 兼容端点）。开关 `ai.bridge.enabled`（默认 true，false 时桥接 Bean 全不加载），参数 13 键 `ai.bridge.*` 由 Nacos 热刷新（`@RefreshScope` 重建 `OpenAiChatModel`，日志锚点 `[SpringAiModel] (re)build` 与 `[Bridge] 检测到配置变更 keys=[...]`）；熔断 `ai.bridge.fallback.failure-threshold=3` + `cooldown-seconds=30`，开启时桥接异常自动降级回原生 Spring AI 生成（流式已产生分片则不重放）；运维端点 `GET /internal/bridge/status`、`POST /internal/bridge/demo`（需 `X-Internal-Token` + `X-Auth-Token`）；**测试基线 292**；Ollama 当前停止（用户决定），门禁不依赖真实模型。详见     - **P11 基线（2026-11-21）**：新增独立模块 **backend/agent-toolkit**（包根 `com.rag.agent.toolkit`，langchain4j 1.3.0 + spring-boot-starter-aop）；工具用原生 `@Tool`/`@P` 声明 + `@RagTool` 扩展（enabled/permission/rateLimitKey/rateLimitPerMinute/allowedUsers/redactFields），`ToolRegistry` 在 `SmartInitializingSingleton` 期扫描（scan-packages 默认 com.rag）、byName/bySignature 双索引、同名保留先注册，`toolMap()` 每次现算可见工具（总开关/单工具开关 Nacos 热生效）；调用链 `RegistryToolExecutor → DefaultToolExecutor → CGLIB 代理 → ToolInvocationAspect`（校验→权限→限流→埋点→`[ToolCall]` 结构化日志）；权限复用 doc_permission + documents.owner_id（`doc:read`），未知权限失败关闭；限流单机 60s 滑动窗口（Nacos 覆盖 > 注解 > 默认 60，per-user 默认 true）；异常统一 `ToolExecutionException`（INVALID_ARGUMENT/FORBIDDEN/RATE_LIMITED/TOOL_DISABLED/BUSINESS_ERROR/DOWNSTREAM_TIMEOUT）；Demo `ToolAgentDemo` + `/internal/tool-agent/{status,demo,invoke}`（`X-Internal-Token: rag-internal-2026` + 登录 `X-Auth-Token`）；**测试基线 334**；本模块 `@Bean` 必须命名为 `agentToolRegistry`（避免覆盖 rag-service 的 `toolRegistry`）。详见 docs/adr/ADR-04-agent-tool-registry.md 与 docs/nacos-container-guide.md §15。
+   - **P10 基线（2026-11-21）**：新增独立模块 **backend/ai-bridge**（Maven 模块，包根 `com.rag.bridge.langchain4j`，Spring AI **1.1.2** + LangChain4j **1.3.0**），分层：上层 LangChain4j（Agent/记忆/Prompt/RAG 链，只认 `dev.langchain4j.model.chat.ChatModel`/`StreamingChatModel`）← 桥接适配器 ← 底层 Spring AI（`OpenAiChatModel` + `OpenAiApi`，OpenAI 兼容端点）。开关 `ai.bridge.enabled`（默认 true，false 时桥接 Bean 全不加载），参数 13 键 `ai.bridge.*` 由 Nacos 热刷新（`@RefreshScope` 重建 `OpenAiChatModel`，日志锚点 `[SpringAiModel] (re)build` 与 `[Bridge] 检测到配置变更 keys=[...]`）；熔断 `ai.bridge.fallback.failure-threshold=3` + `cooldown-seconds=30`，开启时桥接异常自动降级回原生 Spring AI 生成（流式已产生分片则不重放）；运维端点 `GET /internal/bridge/status`、`POST /internal/bridge/demo`（需 `X-Internal-Token` + `X-Auth-Token`）；**测试基线 292**；Ollama 当前停止（用户决定），门禁不依赖真实模型。详见 docs/adr/ADR-03-ai-bridge-layering.md 与 docs/nacos-container-guide.md §14。
+   - **P11 基线（2026-11-21）**：新增独立模块 **backend/agent-toolkit**（包根 `com.rag.agent.toolkit`，langchain4j 1.3.0 + spring-boot-starter-aop）；工具用原生 `@Tool`/`@P` 声明 + `@RagTool` 扩展（enabled/permission/rateLimitKey/rateLimitPerMinute/allowedUsers/redactFields），`ToolRegistry` 在 `SmartInitializingSingleton` 期扫描（scan-packages 默认 com.rag）、byName/bySignature 双索引、同名保留先注册，`toolMap()` 每次现算可见工具（总开关/单工具开关 Nacos 热生效）；调用链 `RegistryToolExecutor → DefaultToolExecutor → CGLIB 代理 → ToolInvocationAspect`（校验→权限→限流→埋点→`[ToolCall]` 结构化日志）；权限复用 doc_permission + documents.owner_id（`doc:read`），未知权限失败关闭；限流单机 60s 滑动窗口（Nacos 覆盖 > 注解 > 默认 60，per-user 默认 true）；异常统一 `ToolExecutionException`（INVALID_ARGUMENT/FORBIDDEN/RATE_LIMITED/TOOL_DISABLED/BUSINESS_ERROR/DOWNSTREAM_TIMEOUT）；Demo `ToolAgentDemo` + `/internal/tool-agent/{status,demo,invoke}`（`X-Internal-Token: rag-internal-2026` + 登录 `X-Auth-Token`）；**测试基线 334**；本模块 `@Bean` 必须命名为 `agentToolRegistry`（避免覆盖 rag-service 的 `toolRegistry`）。详见 docs/adr/ADR-04-agent-tool-registry.md 与 docs/nacos-container-guide.md §15。
+   - **P12 基线（2026-11-21）**：工具限流由单机内存滑动窗口升级为 **Redis ZSET + Lua 滑动窗口**（key 结构 `agent:tool:ratelimit:{tool}:{user}`，60s 窗口，Lua 原子执行防超卖），`RateLimitRouter` 门面按「Nacos 开关 / Bean 缺失 / Redis 异常」三态自动降级单机（mode: redis|memory(disabled)|memory(no-redis)|memory(fallback)，降级 WARN `[RateLimit] Redis 分布式限流不可用…`，调用不中断）；工具调用审计落 MySQL 表 **agent_tool_audit**（Flyway V6，索引 user_id/tool_name/create_time），切面异步提交到已有 `approvalExecutor`（拒绝即丢并 WARN，落库失败仅 failed++，绝不阻断工具返回），入库前即脱敏（手机号 139****1111、token→***）并对 VO 二次脱敏；查询接口 `GET /internal/tool-audit/list`（普通用户强制本人 scope=SELF、ADMIN 全量 scope=ALL、分页 size 上限 100、非法时间 400）与 `GET /internal/tool-audit/status`（audit+rateLimit 聚合）；新增 5 键 `ai.agent.toolkit.rate-limit.distributed.enabled/key-prefix`、`ai.agent.toolkit.audit.enabled/query-enabled/max-page-size` 全部 Nacos 热生效；**测试基线 377**（334 + 43）。详见 docs/adr/ADR-05-agent-tool-audit-ratelimit.md 与 docs/nacos-container-guide.md §16。
 3. 执行 Agent `o_000EMjKVCtT` 可唤醒复用（idle-resumable，P1–P4-2 均已闭环；如任务规模需要直接 send_message 唤醒，或 peek_task_progress 查进度）。
 4. 待命口令：P5 收尾项（Seata db 存储+集群 + mTLS、Sentinel 容器化）；Nacos 容器化已于 2026-10-20 闭环；main 分支新任务仅限 bug 修复/文档微调。
 5. 用户新指令正常处理；遇需用户决策的分叉先报告。
@@ -472,3 +475,70 @@ E2E 说明：Ollama 按用户要求保持停止，本次门禁**不依赖 Ollama
 
 - 提交：P11: LangChain4j Agent 工具调用标准化+工具注册中心（@RagTool/自动扫描/校验权限限流脱敏切面/双开关Nacos热生效）
 - 分支：feature/distributed-agent；main 保持 b65c475 未动。
+
+---
+
+## P12 Agent 工具调用 Redis 分布式限流 + MySQL 持久化审计日志（2026-11-21）
+
+基线：feature/distributed-agent，上一提交 P11 = `ada8342`；main 保持 `b65c475` 未动。
+
+### 目标与交付物
+
+| # | 交付物 | 落点 |
+|---|---|---|
+| 1 | `RateLimiter` 统一接口 + `RedisSlidingWindowRateLimiter`（Lua 滑动窗口） | `backend/agent-toolkit/src/main/java/com/rag/agent/toolkit/ratelimit/` |
+| 2 | `RateLimitRouter` 限流门面（开关/Bean/异常三态降级） | 同上 `ratelimit/RateLimitRouter.java` |
+| 3 | `agent_tool_audit` DDL（Flyway V6） | `backend/gateway-service/src/main/resources/db/migration/V6__agent_tool_audit.sql`（`init/mysql/init.sql` 同步） |
+| 4 | `ToolAuditEntity/Repository/BO/VO/Query/Service` | `.../toolkit/audit/` |
+| 5 | 切面审计埋点（异步、失败隔离） | `.../toolkit/invoke/ToolInvocationAspect.java`（成功/失败均发一条） |
+| 6 | `ToolAuditController`：`GET /internal/tool-audit/list`、`GET /internal/tool-audit/status` | `.../toolkit/audit/ToolAuditController.java` |
+| 7 | 配置扩展（5 键 + 环境变量兜底） | `ToolProperties` / `ToolkitEnvironmentPostProcessor` / `ToolkitConfiguration` / `application.yml` |
+| 8 | 单测 43 个（Mock Redis + H2） | `backend/agent-toolkit/src/test/java/com/rag/agent/toolkit/{ratelimit,audit,invoke}/` |
+| 9 | ADR-05 | `docs/adr/ADR-05-agent-tool-audit-ratelimit.md` |
+
+### 关键设计
+
+1. **限流 key**：`agent:tool:ratelimit:{toolName 或 rateLimitKey}:{user|global|anonymous}`；前缀可由 `ai.agent.toolkit.rate-limit.distributed.key-prefix` 覆盖。
+2. **Lua 原子窗口**：`ZREMRANGEBYSCORE(-inf, now-60000)` → `ZCARD` → 达阈值返回 0 → `ZADD(now, UUID)` → `PEXPIRE 60000`；成员用 UUID，避免同毫秒去重。
+3. **降级四态**：`redis` / `memory(disabled)`（Nacos 关分布式）/ `memory(no-redis)`（Bean 缺失）/ `memory(fallback)`（Redis 抛异常，WARN 后走单机，调用不中断）。
+4. **审计异步**：复用 `AsyncConfig` 的 `approvalExecutor`（CallerRunsPolicy），提交失败 `dropped++`、落库异常 `failed++`、仓库缺失 `failed++`，**一律不上抛**。
+5. **审计脱敏**：入库前 `ToolRedactor.mask` + 截断（error 500 / input 500 / output 1000 / toolName 64），VO 再脱敏一次；**明文不落库**（相对口令的加固，已在回执备注登记）。
+6. **查询权限**：普通用户被服务端强制 `userId=当前用户`（`meta.scope=SELF`），ADMIN 可全量（`scope=ALL`）；`size` clamp 到 `audit.max-page-size`；排序 `create_time DESC, id DESC`。
+7. **扫描包**：`GatewayApplication` 的 `@EntityScan` / `@EnableJpaRepositories` 各追加 `com.rag.agent.toolkit.audit`，否则审计实体不被 JPA 接管。
+
+### 门禁实测（2026-11-21，双实例 18180/18190 + 坏 Redis 实例 18191）
+
+| 门禁 | 结果与证据 |
+|---|---|---|
+| ① 多实例计数互通 | Nacos `tools.daysBetween.rate-limit-per-minute=3`；调用序列 18180→18180→18190→18190：前 3 次 ok=true，第 4 次「工具 daysBetween 调用过于频繁（限流 3 次/分钟）」ok=false；`ZCARD agent:tool:ratelimit:daysBetween:alice`=**3** |
+| ② Redis 故障降级 | 18191 用 `SPRING_DATA_REDIS_PORT=16399` 启动，health redis=DOWN；调用仍 ok=true；日志 `WARN ... [RateLimit] Redis 分布式限流不可用，自动降级单机滑动窗口（工具调用不中断） ... err=RedisConnectionFailureException: Unable to connect to Redis`；status `mode=memory(fallback), fallbackCount=1` |
+| ③ 异步入库 | `agent_tool_audit` 逐条增长（9→10→…），成功行 `error_type=NULL`，失败行含 `RATE_LIMITED` / `FORBIDDEN` / `INVALID_ARGUMENT`；`latency_ms` 有值 |
+| ④ 查询与脱敏 | bob（MEMBER）→ `total=2, scope=SELF`；alice（ADMIN）→ `total=9, scope=ALL`；`toolName=queryDocument&success=false`→1；`page=2&size=3`→`pages=3` 不重叠；手机号显示 `139****1111`；非法时间 400 |
+| ⑤ Nacos 热刷新 | `distributed.enabled=false`→`distributedEnabled=false, mode=memory(disabled)` 且调用后 `ZCARD=0`；`audit.enabled=false`→行数 10→10、`skipped=1`、工具仍 ok；`query-enabled=false`→`/list` 503；复原（252 字节与基线 diff 一致）后 `/list` 200、`mode=redis` |
+| ⑥ 存量无回归 | `git status` 无 rag-service 检索/去重/BM25 文件；7 个 rag-* 容器 healthy，仅挂 `rag-agent-net` |
+| ⑦ 单测全绿 | `mvn -B -o test`：TOTAL_TESTS=**377** FAIL=0 ERR=0 SKIP=0 FILES=73（334 + 43） |
+
+### 踩坑记录
+
+1. **`RedisTemplate.execute` 签名**：只有 `execute(RedisScript<T>, List<K>, Object...)`，ARGV 必须逐个可变参数传，不能传 `List`（首版编译失败）。
+2. **项目无 MyBatis-Plus**：全仓持久层是 Spring Data JPA，口令要求的 MyBatis-Plus 无法字面执行，改用 JPA + Flyway（BO/VO 分层保留）；已登记偏差。
+3. **启动日志噪音**：`Spring Data Redis - Could not safely identify store assignment for repository candidate interface ...ToolAuditRepository`，INFO 级、无害（JPA 已接管）。
+4. **Nacos 读后写延迟约 1s**：连续发布必须回读校验（本次用 `wc -c` + `diff` 确认 252 字节与基线一致）。
+5. **`mode` 是懒更新**：门面只在真正发生一次调用时改 `mode`；判读降级/切单机必须「先调用再查 status」。
+6. **`/internal/**` 仍要用户态鉴权**：门禁②用 `X-User-Id` 走 `UserContextFilter` 的 @Deprecated 兼容路径（不查 Redis），否则会因 Redis 断连拿不到用户。
+7. **登录会被 Sentinel 限流**：连续登录返回 `4299 请求过于频繁，已被限流/熔断降级`，脚本需间隔重试。
+8. **`SHOW CREATE TABLE` 中文注释显示 `??`**：mysql 客户端字符集问题，数据本身 UTF-8 正常。
+
+### 遗留风险
+
+1. 审计表未做归档/分区，长期运行会累积；后续可按 `create_time` 分区或定期归档。
+2. 入库即脱敏，无法从 DB 还原原始明文（如需溯源依赖应用日志，日志同样脱敏）。
+3. Redis 仅单节点（无哨兵/集群），Redis 整体不可用时全部实例降级为单机限流（额度放大 N 倍）。
+4. 审计查询为 `JpaSpecificationExecutor` 动态条件，超大表深分页仍需索引/游标优化。
+5. 审计异步落库在 `CallerRunsPolicy` 下极端拥塞会回压到调用线程（与既有审批线程池共享）。
+6. 真实模型 function call E2E 仍待 Ollama 恢复后补验（Ollama 按用户要求保持停止）。
+
+### Git
+
+- 提交：P12: 工具调用Redis分布式限流+MySQL持久化审计（ZSET/Lua滑动窗口/门面降级/异步入库/脱敏查询/5键Nacos热生效）
+- 分支：feature/distributed-agent；main 保持 `b65c475` 未动。

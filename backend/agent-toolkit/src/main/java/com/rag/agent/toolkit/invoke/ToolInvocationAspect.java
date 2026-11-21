@@ -1,11 +1,13 @@
 package com.rag.agent.toolkit.invoke;
 
+import com.rag.agent.toolkit.audit.ToolAuditService;
 import com.rag.agent.toolkit.config.ToolProperties;
 import com.rag.agent.toolkit.error.ToolErrorType;
 import com.rag.agent.toolkit.error.ToolExecutionException;
 import com.rag.agent.toolkit.obs.ToolCallRecord;
 import com.rag.agent.toolkit.obs.ToolCallRecorder;
 import com.rag.agent.toolkit.registry.ToolDescriptor;
+import com.rag.agent.toolkit.ratelimit.RateLimiter;
 import com.rag.agent.toolkit.registry.ToolExceptionMapper;
 import com.rag.agent.toolkit.registry.ToolRegistry;
 import com.rag.common.context.UserContext;
@@ -54,11 +56,14 @@ public class ToolInvocationAspect {
 
     private final ToolPermissionEvaluator permissionEvaluator;
 
-    private final ToolRateLimiter rateLimiter;
+    private final RateLimiter rateLimiter;
 
     private final ToolRedactor redactor;
 
     private final ToolCallRecorder recorder;
+
+    /** P12 审计服务（可空：未装配时跳过审计，不影响 P11 行为）。 */
+    private final ToolAuditService auditService;
 
     /**
      * 构造切面。
@@ -77,6 +82,29 @@ public class ToolInvocationAspect {
                                 ToolRateLimiter rateLimiter,
                                 ToolRedactor redactor,
                                 ToolCallRecorder recorder) {
+        this(registry, properties, validator, permissionEvaluator, (RateLimiter) rateLimiter,
+                redactor, recorder, null);
+    }
+
+    /**
+     * P12 构造器：限流门面（分布式/单机自动路由）+ 审计服务。
+     *
+     * @param registry            注册中心
+     * @param properties          配置
+     * @param validator           入参校验器
+     * @param permissionEvaluator 权限判定器
+     * @param rateLimiter         限流门面
+     * @param redactor            脱敏器
+     * @param recorder            埋点收集器
+     * @param auditService        审计服务（可空）
+     */
+    public ToolInvocationAspect(ToolRegistry registry, ToolProperties properties,
+                                ToolArgumentValidator validator,
+                                ToolPermissionEvaluator permissionEvaluator,
+                                RateLimiter rateLimiter,
+                                ToolRedactor redactor,
+                                ToolCallRecorder recorder,
+                                ToolAuditService auditService) {
         this.registry = registry;
         this.properties = properties;
         this.validator = validator;
@@ -84,6 +112,7 @@ public class ToolInvocationAspect {
         this.rateLimiter = rateLimiter;
         this.redactor = redactor;
         this.recorder = recorder;
+        this.auditService = auditService;
     }
 
     /**
@@ -122,18 +151,33 @@ public class ToolInvocationAspect {
             long cost = elapsedMs(start);
             String outputSummary = redactor.summarizeResult(result);
             log.info("[ToolCall] end tool={} user={} ok=true cost={}ms result={}", tool, user, cost, outputSummary);
-            recorder.record(new ToolCallRecord(MDC.get("traceId"), sessionId(), tool, user, true,
-                    null, null, inputSummary, outputSummary, cost, System.currentTimeMillis()));
+            ToolCallRecord record = new ToolCallRecord(MDC.get("traceId"), sessionId(), tool, user, true,
+                    null, null, inputSummary, outputSummary, cost, System.currentTimeMillis());
+            recorder.record(record);
+            audit(record);
             return result;
         } catch (Throwable t) {
             ToolExecutionException tee = ToolExceptionMapper.map(tool, t);
             long cost = elapsedMs(start);
             log.warn("[ToolCall] end tool={} user={} ok=false cost={}ms type={} message={} args={}",
                     tool, user, cost, tee.errorType().code(), tee.getMessage(), inputSummary);
-            recorder.record(new ToolCallRecord(MDC.get("traceId"), sessionId(), tool, user, false,
+            ToolCallRecord record = new ToolCallRecord(MDC.get("traceId"), sessionId(), tool, user, false,
                     tee.errorType().code(), tee.getMessage(), inputSummary, "", cost,
-                    System.currentTimeMillis()));
+                    System.currentTimeMillis());
+            recorder.record(record);
+            audit(record);
             throw tee;
+        }
+    }
+
+    /**
+     * 审计埋点（P12）：异步落库，异常在服务内部吞掉，绝不影响工具返回。
+     *
+     * @param record 埋点
+     */
+    private void audit(ToolCallRecord record) {
+        if (auditService != null) {
+            auditService.publish(record);
         }
     }
 

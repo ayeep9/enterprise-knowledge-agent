@@ -131,6 +131,29 @@ CREATE TABLE IF NOT EXISTS tool_records (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='工具调用记录表';
 
 -- -----------------------------------------------------------------------------
+-- P12：工具调用审计表（agent_tool_audit；等价于 Flyway V6__agent_tool_audit.sql）
+-- 说明：仅「全新数据卷首次初始化」时由本脚本建表；存量库由 Flyway 启动补表。
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS agent_tool_audit (
+  id             BIGINT        NOT NULL AUTO_INCREMENT COMMENT '主键',
+  trace_id       VARCHAR(64)   DEFAULT NULL COMMENT '链路ID',
+  session_id     BIGINT        DEFAULT NULL COMMENT '会话ID',
+  tool_name      VARCHAR(64)   NOT NULL COMMENT '工具标识',
+  user_id        VARCHAR(64)   NOT NULL COMMENT '调用人',
+  success        TINYINT(1)    NOT NULL DEFAULT 0 COMMENT '1=成功 0=失败',
+  error_type     VARCHAR(32)   DEFAULT NULL COMMENT '异常类型',
+  error_message  VARCHAR(500)  DEFAULT NULL COMMENT '异常信息(脱敏)',
+  input_summary  VARCHAR(500)  DEFAULT NULL COMMENT '入参摘要(脱敏)',
+  output_summary VARCHAR(1000) DEFAULT NULL COMMENT '出参摘要(脱敏)',
+  latency_ms     INT           DEFAULT NULL COMMENT '耗时(毫秒)',
+  create_time    DATETIME(3)   NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '发生时间',
+  PRIMARY KEY (id),
+  KEY idx_audit_user_time (user_id, create_time),
+  KEY idx_audit_tool_time (tool_name, create_time),
+  KEY idx_audit_create_time (create_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='工具调用审计表(P12)';
+
+-- -----------------------------------------------------------------------------
 -- 种子用户（幂等 INSERT IGNORE）：alice=管理员 / bob=普通成员
 -- -----------------------------------------------------------------------------
 INSERT IGNORE INTO users (user_id, display_name, role) VALUES

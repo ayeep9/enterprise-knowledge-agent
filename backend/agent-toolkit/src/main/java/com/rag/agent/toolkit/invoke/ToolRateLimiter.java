@@ -1,6 +1,7 @@
 package com.rag.agent.toolkit.invoke;
 
 import com.rag.agent.toolkit.config.ToolProperties;
+import com.rag.agent.toolkit.ratelimit.RateLimiter;
 import com.rag.agent.toolkit.registry.ToolDescriptor;
 
 import java.util.ArrayDeque;
@@ -23,7 +24,7 @@ import java.util.function.LongSupplier;
  *       本限流器保护「单个 Agent 工具」这一更细粒度资源。
  * ============================================================================
  */
-public class ToolRateLimiter {
+public class ToolRateLimiter implements RateLimiter {
 
     /** 窗口长度（毫秒）。 */
     static final long WINDOW_MS = 60_000L;
@@ -54,6 +55,7 @@ public class ToolRateLimiter {
      * @param properties 配置（热读）
      * @return true = 放行；false = 触发限流
      */
+    @Override
     public boolean tryAcquire(ToolDescriptor descriptor, String user, ToolProperties properties) {
         int limit = limitOf(descriptor, properties);
         if (limit <= 0) {
@@ -82,6 +84,7 @@ public class ToolRateLimiter {
      * @param properties 配置
      * @return 已用次数
      */
+    @Override
     public int used(ToolDescriptor descriptor, String user, ToolProperties properties) {
         Deque<Long> window = windows.get(keyOf(descriptor, user, properties));
         if (window == null) {
@@ -92,6 +95,11 @@ public class ToolRateLimiter {
             window.removeIf(ts -> now - ts >= WINDOW_MS);
             return window.size();
         }
+    }
+
+    @Override
+    public String mode() {
+        return "memory";
     }
 
     /** 清空全部窗口（测试）。 */
@@ -106,7 +114,8 @@ public class ToolRateLimiter {
      * @param properties 配置
      * @return 每分钟上限（&lt;=0 = 不限流）
      */
-    int limitOf(ToolDescriptor descriptor, ToolProperties properties) {
+    @Override
+    public int limitOf(ToolDescriptor descriptor, ToolProperties properties) {
         Integer override = properties.rateLimitOverride(descriptor.name());
         if (override != null) {
             return override;
