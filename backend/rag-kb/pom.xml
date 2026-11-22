@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  rag-kb：知识库文档导入域（P17）
+  ============================================================================
+  职责：标准化导入流水线（上传→MinIO→RabbitMQ→解析/分片/向量化）、任务状态机、
+        重试与死信、知识库空间权限切面、导入审计埋点。
+  依赖：common-core（实体/仓储）、rag-service（解析/分片/Embedding/Milvus/BM25 组件）、
+        agent-toolkit（审计表与 ToolAuditService）、spring-boot-starter-amqp/aop。
+  约束：只负责写入链路，检索/重排链路（P8/P9）零改动。
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.rag</groupId>
+        <artifactId>rag-agent-parent</artifactId>
+        <version>1.0.0</version>
+    </parent>
+    <artifactId>rag-kb</artifactId>
+    <name>rag-kb</name>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.rag</groupId>
+            <artifactId>common-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.rag</groupId>
+            <artifactId>rag-service</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.rag</groupId>
+            <artifactId>agent-toolkit</artifactId>
+        </dependency>
+        <!-- P17：导入流水线异步解耦（RabbitAutoConfiguration 在网关全局排除，连接工厂自建） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-amqp</artifactId>
+        </dependency>
+        <!-- P17：权限切面（@RequireKbOwner → KbImportPermissionAspect） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-aop</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <scope>provided</scope>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <!--
+              P17：KbImportPermissionAspect 通过 MethodSignature.getParameterNames() 解析
+              @RequireKbOwner("kbId"/"taskId")，需要 class 文件保留方法参数名（-parameters）。
+              仅本模块开启，不影响其他模块字节码。
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <parameters>true</parameters>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>

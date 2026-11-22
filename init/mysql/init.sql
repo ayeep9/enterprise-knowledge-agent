@@ -198,3 +198,43 @@ CREATE TABLE IF NOT EXISTS agent_session_message (
   KEY idx_msg_session_seq (session_id, seq),
   KEY idx_msg_session_time (session_id, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='会话消息表(P13)';
+
+-- -----------------------------------------------------------------------------
+-- P17：知识库异步导入流水线表（kb_space / kb_import_task；等价于 Flyway V8）
+-- 说明：仅「全新数据卷首次初始化」时由本脚本建表；存量库由 Flyway 启动补表。
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS kb_space (
+  kb_id      VARCHAR(64) NOT NULL COMMENT '知识库空间ID',
+  name       VARCHAR(200) DEFAULT NULL COMMENT '空间名称',
+  owner_id   VARCHAR(64) NOT NULL COMMENT '所有者',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  PRIMARY KEY (kb_id),
+  KEY idx_kb_space_owner (owner_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='知识库空间(P17)';
+
+CREATE TABLE IF NOT EXISTS kb_import_task (
+  id           BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+  kb_id        VARCHAR(64)  NOT NULL COMMENT '知识库空间ID',
+  owner_id     VARCHAR(64)  NOT NULL COMMENT '上传者',
+  filename     VARCHAR(512) DEFAULT NULL COMMENT '原始文件名',
+  title        VARCHAR(512) DEFAULT NULL COMMENT '标题',
+  object_name  VARCHAR(1024) DEFAULT NULL COMMENT 'MinIO对象名',
+  content_type VARCHAR(128) DEFAULT NULL COMMENT '内容类型',
+  file_size    BIGINT       DEFAULT NULL COMMENT '文件大小',
+  trace_id     VARCHAR(64)  DEFAULT NULL COMMENT '追踪ID',
+  status       VARCHAR(16)  NOT NULL DEFAULT 'PENDING' COMMENT '任务状态',
+  error_type   VARCHAR(64)  DEFAULT NULL COMMENT '异常分类',
+  error_msg    VARCHAR(1000) DEFAULT NULL COMMENT '失败原因',
+  retry_count  INT          NOT NULL DEFAULT 0 COMMENT '重试次数',
+  doc_id       BIGINT       DEFAULT NULL COMMENT '文档ID',
+  chunk_total  INT          NOT NULL DEFAULT 0 COMMENT '分片总数',
+  chunk_done   INT          NOT NULL DEFAULT 0 COMMENT '入库分片数',
+  created_at   DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  updated_at   DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '更新时间',
+  finished_at  DATETIME(3)  DEFAULT NULL COMMENT '终态时间',
+  PRIMARY KEY (id),
+  KEY idx_kb_task_owner (owner_id, id),
+  KEY idx_kb_task_status (status, id),
+  KEY idx_kb_task_trace (trace_id),
+  KEY idx_kb_task_kb (kb_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='导入任务(P17)';

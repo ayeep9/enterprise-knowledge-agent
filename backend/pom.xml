@@ -40,6 +40,8 @@
         <!-- P11：LangChain4j Agent 工具调用标准化 + 工具注册中心（独立包 com.rag.agent.toolkit） -->
         <module>agent-toolkit</module>
         <module>rag-service</module>
+        <!-- P17：知识库文档异步导入流水线（独立包 com.rag.kb：MQ/状态机/重试死信/权限切面/审计） -->
+        <module>rag-kb</module>
         <module>agent-service</module>
         <module>gateway-service</module>
     </modules>
@@ -117,6 +119,11 @@
             <dependency>
                 <groupId>com.rag</groupId>
                 <artifactId>rag-service</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.rag</groupId>
+                <artifactId>rag-kb</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

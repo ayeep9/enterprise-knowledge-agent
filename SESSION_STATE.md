@@ -19,6 +19,8 @@
 
 > 2026-11-22 七追加（P16）：**新旧流双路由灰度 + 前端 SSE 订阅 SDK + 流式调试观测面板 + 压测脚本闭环**（旧 `/api/chat/stream` 零改动，`ai.agent.stream.legacy-route.enabled=false` 时旧接口 503+6501 并提示走新流；前端 `frontend/src/utils/agentStreamClient.ts` 解析 meta/chunk/tool_call/tool_result/completion/error、seq 校验、traceId 透传、断线一次重连；`/internal/stream-debug/{status,list,detail,clear}` 按 traceId 复盘事件序列/节流间隔/审计状态，关闭开关 403；`scripts/stream-stress-test.ps1` 并发/断连/热切换 7/7 PASS；顺带修复 P5-B Sentinel 对旧 SSE 双重计数导致的 429（`spring.cloud.sentinel.filter.enabled=false`）；**513 测试全绿**（494 + 19 后端）+ 前端 13 用例），详见 docs/adr/ADR-09-stream-legacy-compat.md 与 docs/nacos-container-guide.md §20。
 
+> 2026-11-22 八追加（P17）：**知识库文档异步导入流水线 + 任务状态机 + RabbitMQ 重试死信 + 导入权限切面 + 审计埋点闭环**（新模块 `backend/rag-kb`（包根 `com.rag.kb`），上传改为「同步受理 + MQ 异步流水线」：MinIO 落盘 → `rag.kb.import.queue` → 解析/切片/向量化 → 状态机 `PENDING/UPLOADED/PARSING/CHUNKING/EMBEDDING/SUCCESS/FAILED/DEAD`；重试队列按消息 TTL 指数退避（3s→6s→12s，封顶 60s），耗尽或不可重试进死信 `rag.kb.import.dlq` 并可 `POST /api/kb/import/retry/{id}` 人工重推；`kb_space` 空间归属 + `RequireKbOwner` 切面（owner/ADMIN，越权 403）；12 键 `ai.kb.import.*` Nacos 热生效；**565 测试全绿**（513 + 52 新增），E2E 10/10），详见 docs/adr/ADR-10-kb-async-import-pipeline.md 与 docs/nacos-container-guide.md §21。
+
 ---
 
 ## 最终结论
@@ -73,6 +75,7 @@
     - **P14 基线（2026-11-21）**：桥接 URL 兼容层 `OpenAiCompatibleUrlResolver.resolve(rawBaseUrl, compatEnabled)` → `ResolvedUrl(originalBaseUrl, baseUrl, completionsPath, embeddingsPath, compatApplied, v1Stripped, note)`，规则=去尾斜杠/补 scheme/末段版本段剥离/完整 completions 路径剥离，风格 A `.../v1` 与风格 B 根地址最终都得到单 `/v1/chat/completions`；开关 `ai.bridge.url-compat.enabled`（false 回旧拼接复现双 `/v1` 404）。模型健康探针 `GET /internal/bridge/health/model?timeoutMs=`（`X-Internal-Token` + `X-Auth-Token`），单线程 daemon executor + `Future.get(timeout)` clamp 100–60000ms，超时 cancel，返回 `ModelProbeResult{code,type,category,retryable,alertLevel,latencyMs,finalUrl,counters}`；开关 `ai.bridge.probe.enabled/timeout-ms/prompt/max-echo-chars`。统一异常码在 `backend/common-core` 的 `com.rag.common.error`（`AiErrorCodeEnum` 21 码、`AiErrorCodeException`、`AiErrorCodeMapper.classify`），工具审计 `error_type` 与枚举 `type` 同名可零改表聚合。**注意 Nacos 覆盖不了命令行参数**：以 `--ai.bridge.model.base-url=` 启动时改 baseUrl 需重启，热刷新验证用 `probe.timeout-ms`/`url-compat.enabled`。测试基线 **454**（427 + 27）。详见 docs/adr/ADR-07-bridge-url-fix-and-error-code.md 与 docs/nacos-container-guide.md §18。
 - **P15 基线（2026-11-21）**：新增标准流式链路 `GET /internal/agent/stream/chat`（gateway `com.rag.gateway.stream`），协议在 `backend/ai-bridge/.../stream/`（`SseStreamEvent` 六事件、`SseStreamPacket` 统一 DTO、`SseAgentStreamAdapter`、`StreamThrottleHelper`、`CancelableStreamingChatModel`），会话/审计在 `agent-toolkit`（`SessionStreamWriter` 三段式、`StreamAuditStatus/StreamAuditEvent`、`ToolAuditService.publishStream`）；断连链路 `SseEmitter 回调 → SseDisconnectHandler → SseStreamHandle.cancel → 桥接模型 Disposable.dispose`，审计复用 `agent_tool_audit`（toolName=agent-stream，errorType=STREAM_*，不新增列）；开关 `ai.agent.stream.enabled`（运行期判定，false → 单条 error 6501 并提示回退 `/api/chat/stream`）与 5 个节流/超时键由 Nacos 热刷新；**旧 `/api/chat/stream` 完全未改**；测试基线 **494**（454 + 40）。详见 docs/adr/ADR-08-sse-stream-standard.md 与 docs/nacos-container-guide.md §19。
     - **P16 基线（2026-11-22）**：新旧流共存：旧 `GET /api/chat/stream`（step/delta/done）代码零改动，`ai.agent.stream.legacy-route.enabled=false` 时由 `StreamLegacyRouteFilter`（精确路径、order=MIN+20）直接 503 + `code=6501` + `data.fallback=/internal/agent/stream/chat`；新流 `GET /internal/agent/stream/chat` 走 P15 协议。前端 SDK `frontend/src/utils/agentStreamClient.ts`（纯可擦除 TS，`node --test` 直跑）解析 6 事件、`SequenceValidator` 校验 seq 跳号/重复/倒退（告警不中断）、`X-Trace-Id` 透传、空闲超时 6101、断线仅重连一次、错误码原样透传。调试面板 `com.rag.gateway.stream.StreamDebugRecorder`（最多 200 trace / 500 事件每 trace，装饰 `SseStreamSink`、异常全吞）暴露 `/internal/stream-debug/{status,list,detail,clear}`，`debug.enabled=false` 时全部 403；页面 `frontend/debug/stream-debug.html`。6 键 Nacos 热生效（legacy-route.enabled/fallback-message、debug.enabled/max-entries/list-limit、stress.max-concurrency），启动锚点 `[StreamRouteMode] legacyRoute=... debug=...`。压测 `scripts/stream-stress-test.ps1`（并发/断连/热切换，新流会话必须用 `POST /internal/session`，热切换须轮询 `/status` 最长 12s）。**附带修复**：`spring.cloud.sentinel.filter.enabled: false` 消除 P5-B `SentinelGatewayFilter` 与 `SentinelWebInterceptor` 对旧 SSE 的双重计数（否则 count=1 规则 100% 429）。**测试基线 513**（494 + 19）；前端 13 用例。详见 docs/adr/ADR-09-stream-legacy-compat.md 与 docs/nacos-container-guide.md §20。
+    - **P17 基线（2026-11-22）**：新增独立模块 **backend/rag-kb**（包根 `com.rag.kb`；包名不能用 `import` 关键字，故流水线包为 `com.rag.kb.pipeline`），依赖 rag-service 的 `DocParser/TextChunker/IngestDedupService/EmbeddingClient/MilvusVectorStore/Bm25Index` 自行编排（**不调用 private 的 DocService.reindexFromMinio、不改检索链路**）。表 `kb_space`（kb_id PK / name / owner_id）与 `kb_import_task`（status/error_type/error_msg/retry_count/doc_id/chunk_total/chunk_done/trace_id，Flyway **V8** 落在 `backend/gateway-service/src/main/resources/db/migration`）。MQ：`rag.kb.import.exchange → rag.kb.import.queue`，重试 `rag.kb.import.retry.exchange/queue`（DLX 回主队列、退避用**消息级 TTL** `expiration`，改退避无需重建队列），死信 `rag.kb.import.dlx/dlq`（无消费者、消息保留、人工重推时 retryCount 归零）。gateway 全局 `exclude RabbitAutoConfiguration`，故 `KbImportMqConfiguration` 必须自建 `EnableRabbit` + `RabbitAdmin`；转换器加 `setTrustedPackages`。异常分类 `ImportExceptionClassifier` **全 cause 链扫描**（任一层 `ImportNonRetryableException` / `BizException(DOC_PARSE_FAILED|BAD_REQUEST|FILE_*)` / `IllegalArgumentException` → 不可重试），退避 `retryBackoffMs << (attempt-1)` 封顶 `maxBackoffMs`。权限：`KbSpaceGuard` + `RequireKbOwner`（参数名定位，rag-kb 单独开 `-parameters`），越权抛 `KbAccessDeniedException`，`KbImportExceptionHandler` 必须 `Order(HIGHEST_PRECEDENCE)` 才不被 `GlobalExceptionHandler` 抢走（403/1003）。审计复用 `agent_tool_audit`（tool_name=`kb-import`，errorType 为 `ImportAuditStatus` 事件名）。12 键 `ai.kb.import.*`（enabled / mq-enabled / listener-auto-startup / allowed-extensions / max-file-size-bytes / max-batch-count / max-concurrent-tasks / max-retry / retry-backoff-ms / max-backoff-ms / dead-letter-enabled / max-page-size）Nacos 热生效，其中 mq-enabled 与 listener-auto-startup 因 `ConditionalOnProperty` 需重启。**测试基线 565**（513 + 52）。详见 docs/adr/ADR-10-kb-async-import-pipeline.md、docs/nacos-container-guide.md §21。
 3. 执行 Agent `o_000EMjKVCtT` 可唤醒复用（idle-resumable，P1–P4-2 均已闭环；如任务规模需要直接 send_message 唤醒，或 peek_task_progress 查进度）。
 4. 待命口令：P5 收尾项（Seata db 存储+集群 + mTLS、Sentinel 容器化）；Nacos 容器化已于 2026-10-20 闭环；main 分支新任务仅限 bug 修复/文档微调。
 5. 用户新指令正常处理；遇需用户决策的分叉先报告。
@@ -777,3 +780,66 @@ P15 之后新流（`/internal/agent/stream/chat`）已标准化，但缺灰度�
 
 - 提交：P16: SSE新旧流双路由灰度+前端订阅SDK+流式调试面板+压测脚本(Sentinel双计数修复)
 - 分支：feature/distributed-agent；main 保持 `b65c475` 未动；测试基线 **513**（494 + 19）+ 前端 13 用例。
+
+
+## P17 知识库文档异步导入流水线（2026-11-22）
+
+> 分支 feature/distributed-agent；基线 P16 `12a4eee`；main 保持 `b65c475` 未动；测试基线 **565**（513 + 52）。
+
+### 1. 目标与结论
+
+把「上传即同步向量化」重构为「同步受理 + MQ 异步流水线」：上传只做鉴权/校验/MinIO 落盘/入队，解析→切片→向量化→入库在消费者线程完成，状态可查、失败可重试、耗尽进死信可人工重推。门禁①–⑦全部通过（明细见 `docs/adr/ADR-10-kb-async-import-pipeline.md` §10）。
+
+### 2. 落地清单
+
+- 新模块 `backend/rag-kb`（包根 `com.rag.kb`）：`config/{ImportProperties,ImportEnvironmentPostProcessor,KbImportConfiguration}`、`entity/{KbSpaceEntity,KbImportTaskEntity,ImportTaskStatus}`、`repository/*`、`mq/{KbImportMqConstants,ImportTaskMessage,consumer/ImportDocumentConsumer}`、`pipeline/{KbImportPipelineService,ImportTaskProcessor,ImportTaskQueryService,ImportRetryPolicy,ImportExceptionClassifier,ImportResult,ImportNonRetryableException,KbAccessDeniedException}`、`pipeline/aspect/{RequireKbOwner,KbSpaceGuard,KbImportPermissionAspect}`、`pipeline/audit/ImportAuditPublisher`、`pipeline/dto/ImportTaskVO`。
+- gateway：`com/rag/gateway/kb/{KbImportController,KbImportExceptionHandler}`，`GatewayApplication` 四处扫描包（component/entity/repository/properties）追加 `com.rag.kb*`。
+- agent-toolkit：`audit/ImportAuditStatus`（10 类导入事件）。
+- 迁移：`V8__kb_import_task.sql` + `init/mysql/init.sql` 同步两表。
+- 配置：gateway `application.yml` 末尾 `ai.kb.import` 12 键。
+- 单测：`backend/rag-kb/src/test/java/com/rag/kb/**` 10 文件 52 用例。
+
+### 3. 关键接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/kb/import/upload` | multipart `files`（+ 可选 `kbId`/`title`），返回逐文件任务 |
+| GET | `/api/kb/import/tasks` | 分页 + `kbId/status/traceId` 过滤；非 ADMIN 强制本人（`scope=SELF`） |
+| GET | `/api/kb/import/tasks/{taskId}` | 详情（状态/错误/重试次数/分片数/docId） |
+| POST | `/api/kb/import/retry/{taskId}` | 仅 `DEAD` 可重推，重置 retryCount |
+| GET | `/api/kb/import/status` | 开关与生效参数快照 + 活跃/总任务数 |
+
+### 4. 实测证据（2026-11-22，gateway 18180 + 真实 Ollama bge-m3）
+
+- ① task1：UPLOADED → PARSING(49ms) → CHUNKING(226ms) → EMBEDDING(250ms) → SUCCESS(7134ms)，docId=163、chunkTotal=1；检索 top3 首位 `163:0(both,0.0328)`，问答命中「600/400 元」。
+- ② 损坏 PDF → FAILED/PARSE_FAILED/retry=0（不进 MQ）；停 Ollama → RETRY(6000ms) → DEAD(BIZ_5003, retry=2)，`rag.kb.import.dlq=1` 保留。
+- ③ `/tasks`、`/tasks/4` 返回全字段；Ollama 恢复后 `POST /retry/4` → DEAD→UPLOADED→SUCCESS docId=166。
+- ④ bob：读 alice 任务 403/1003、传 kb-alice 403、重推 403；传 kb-bob 200；列表 scope=SELF total=0；审计 DENIED 6 条。
+- ⑤ 白名单/文件上限(clamp 1024)/批量=1/并发=1/死信开关 false 全部免重启生效，pid 28932 未变。
+- ⑥ `mvn -B -o test` → 565/0/0/104 文件；`scripts/e2e-demo.ps1`（pwsh 7）10/10；新流 SSE meta×1 + chunk×66 + completion×1。
+- ⑦ `agent_tool_audit` 中 `tool_name='kb-import'`：UPLOADED 8、PARSING 11、CHUNKED 10、EMBEDDED 5、SUCCESS 5、RETRY 3、DEAD 1、RETRY_REPUSH 1、FAILED 4、DENIED 6。
+
+### 5. 踩坑（可复用）
+
+1. 包名 `com.rag.kb.import` 非法（`import` 是关键字）→ `com.rag.kb.pipeline`。
+2. gateway 全局 `exclude RabbitAutoConfiguration` → 必须自建 `EnableRabbit` + `RabbitAdmin`，否则队列永不声明、`RabbitListener` 不生效。
+3. `KbImportExceptionHandler` 被 `GlobalExceptionHandler` 抢先 → `Order(HIGHEST_PRECEDENCE)` 才拿到 403。
+4. `RabbitListener(autoStartup=...)` 占位符要指向配置键，写死 true 会让热开关失效。
+5. 异常分类必须扫全 cause 链：只看最内层会把「损坏文件包 IOException」误判为可重试。
+6. `MinioClient.getObject` 返回 `GetObjectResponse`（非 InputStream）；`convertAndSend` 4 参 Mockito 需 `any(MessagePostProcessor.class)`。
+7. `MethodSignature.getParameterNames()` 依赖 `-parameters`，父 POM 未开 → rag-kb 单独开。
+8. Nacos YAML 顶层 `ai:` 重复会静默丢弃 → 下发必须合并进同一棵树。
+
+### 6. 回滚
+
+- 即时：`ai.kb.import.enabled=false`（入口 503）或 `listener-auto-startup=false`（停止消费）。
+- 配置：`scripts/rag-retrieval-mode.ps1 -Mode reset` / P17 受管块 reset（`rag-gateway.yaml` 回 252 字节）。
+- 代码：`git revert <P17 commit>` → 回 P16 `12a4eee`；V8 两表可保留，队列按需 purge。
+
+### 7. 遗留风险
+
+1. `mq-enabled`/`listener-auto-startup` 因 `ConditionalOnProperty` 仍需重启（其余 10 键热生效）。
+2. 同步降级模式（`mq-enabled=false`）无重试/无死信，且占用 HTTP 线程。
+3. DLQ 无自动清理与可视化面板，长时间运行需人工巡检 `rabbitmqctl list_queues`。
+4. 失败任务不自动回收 MinIO 对象（保留原文件便于重推），需按 `object_name` 定期清理策略。
+5. `max-concurrent-tasks` 为 DB ACTIVE 计数，多 gateway 实例并发下发时存在轻微竞态。

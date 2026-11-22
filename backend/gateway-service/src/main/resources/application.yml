@@ -548,3 +548,32 @@ ai:
         list-limit: ${AI_AGENT_STREAM_DEBUG_LIST_LIMIT:50}
       stress:
         max-concurrency: ${AI_AGENT_STREAM_STRESS_MAX_CONCURRENCY:8}
+    # -------------------------------------------------------------------------
+    # P17 知识库文档异步导入流水线（ai.kb.import）——Nacos 可热刷新，全部键支持环境变量兜底
+    #   上传 → MinIO → MQ 入队 → 解析 → 分片 → 向量化(Milvus+BM25) → 状态 SUCCESS
+    #   enabled=false            → 导入入口整体关闭（/api/kb/import/** 返回 503），检索链路不受影响
+    #   mq-enabled=false         → 不装配 MQ 拓扑，上传后同步执行（降级为单体直跑，不重试）
+    #   listener-auto-startup    → 消费者是否随启动自动消费（false 时消息堆积在队列，后续可开）
+    #   allowed-extensions       → 文件类型白名单（非法格式直接 FAILED，不入 MQ）
+    #   max-file-size-bytes      → 单文件上限（与 spring.servlet.multipart 保持 >=）
+    #   max-batch-count          → 单次批量上传文件数上限
+    #   max-concurrent-tasks     → 并发导入任务上限（PENDING..EMBEDDING 计为 active）
+    #   max-retry/retry-backoff-ms/max-backoff-ms → 可重试异常的重试次数与指数退避（3s 起翻倍封顶 60s）
+    #   dead-letter-enabled=false → 重试耗尽不进死信，直接 FAILED（软回退开关）
+    #   max-page-size            → 任务查询分页上限
+    # 自检入口：GET /api/kb/import/status（需 X-Auth-Token）
+    # -------------------------------------------------------------------------
+    kb:
+      import:
+        enabled: ${AI_KB_IMPORT_ENABLED:true}
+        mq-enabled: ${AI_KB_IMPORT_MQ_ENABLED:true}
+        listener-auto-startup: ${AI_KB_IMPORT_LISTENER_AUTO_STARTUP:true}
+        allowed-extensions: ${AI_KB_IMPORT_ALLOWED_EXTENSIONS:pdf,md,docx,txt}
+        max-file-size-bytes: ${AI_KB_IMPORT_MAX_FILE_SIZE_BYTES:52428800}
+        max-batch-count: ${AI_KB_IMPORT_MAX_BATCH_COUNT:10}
+        max-concurrent-tasks: ${AI_KB_IMPORT_MAX_CONCURRENT_TASKS:4}
+        max-retry: ${AI_KB_IMPORT_MAX_RETRY:3}
+        retry-backoff-ms: ${AI_KB_IMPORT_RETRY_BACKOFF_MS:3000}
+        max-backoff-ms: ${AI_KB_IMPORT_MAX_BACKOFF_MS:60000}
+        dead-letter-enabled: ${AI_KB_IMPORT_DEAD_LETTER_ENABLED:true}
+        max-page-size: ${AI_KB_IMPORT_MAX_PAGE_SIZE:100}

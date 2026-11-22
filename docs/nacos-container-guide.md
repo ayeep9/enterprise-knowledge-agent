@@ -1043,3 +1043,96 @@ pwsh -File .\scripts\stream-stress-test.ps1 -Mode all -Concurrency 3
 - 配置：`\scripts\rag-retrieval-mode.ps1 -Mode reset`（移除受管块，`rag-gateway.yaml` 回 252 字节基线）；
 - 代码：`git revert <P16 commit>` → 回 P15 `8705307`（无 Flyway / 表结构变更）；
 - 详见 `docs/adr/ADR-09-stream-legacy-compat.md` §10。
+
+## 21. P17 知识库异步导入流水线配置（ai.kb.import.*，2026-11-22）
+
+P17 把"上传即同步向量化"改为"同步受理 + RabbitMQ 异步流水线"，12 个键全部 Nacos 热刷新（免重启）。实现与设计详见 `docs/adr/ADR-10-kb-async-import-pipeline.md`。
+
+### 21.1 配置键
+
+| 键 | 默认 | 热刷新 | 说明 |
+|---|---|---|---|
+| `ai.kb.import.enabled` | true | ✅ | 导入总开关；false 时 `POST /api/kb/import/upload` 与 `/retry/{id}` 返回 503，查询接口仍可用 |
+| `ai.kb.import.mq-enabled` | true | ⚠️ 需重启 | false 时同步执行（无重试/无死信）；MQ 拓扑 Bean 由 `@ConditionalOnProperty` 决定，**改它要重启** |
+| `ai.kb.import.listener-auto-startup` | true | ⚠️ 需重启 | 消费者自启开关；false 时消息积压在 `rag.kb.import.queue` |
+| `ai.kb.import.allowed-extensions` | pdf,md,docx,txt | ✅ | 扩展名白名单（大小写不敏感）；非法格式直接 FAILED，**不入队** |
+| `ai.kb.import.max-file-size-bytes` | 52428800 | ✅ | 单文件上限；生效值下限 clamp 1024 |
+| `ai.kb.import.max-batch-count` | 10 | ✅ | 单次批量上传文件数上限 |
+| `ai.kb.import.max-concurrent-tasks` | 4 | ✅ | 活跃任务（PENDING/UPLOADED/PARSING/CHUNKING/EMBEDDING）上限 |
+| `ai.kb.import.max-retry` | 3 | ✅ | 最大尝试次数（含首次）；默认最多 2 次重试 |
+| `ai.kb.import.retry-backoff-ms` | 3000 | ✅ | 首次退避；之后指数翻倍（3000→6000→12000…） |
+| `ai.kb.import.max-backoff-ms` | 60000 | ✅ | 退避上限 |
+| `ai.kb.import.dead-letter-enabled` | true | ✅ | false 时重试耗尽直接 FAILED，不进死信队列 |
+| `ai.kb.import.max-page-size` | 100 | ✅ | 任务查询分页 size 上限 |
+
+环境变量前缀 `AI_KB_IMPORT_*`（如 `AI_KB_IMPORT_ENABLED=false`、`AI_KB_IMPORT_ALLOWED_EXTENSIONS=pdf,docx`），由 `ImportEnvironmentPostProcessor` 注入，优先级高于 Nacos 与 yml。
+
+### 21.2 Nacos 配置样例
+
+```yaml
+ai:
+  kb:
+    import:
+      enabled: true
+      mq-enabled: true
+      allowed-extensions: pdf,md,docx,txt
+      max-file-size-bytes: 52428800
+      max-batch-count: 10
+      max-concurrent-tasks: 4
+      max-retry: 3
+      retry-backoff-ms: 3000
+      max-backoff-ms: 60000
+      dead-letter-enabled: true
+      max-page-size: 100
+```
+
+> dataId 用 `rag-gateway.yaml`（gateway 单进程只订阅这一份）；分布式 rag-service 用 `rag-rag.yaml`。
+> **注意**：Nacos YAML 顶层 key 重复会被静默丢弃，下发时必须合并进同一棵 `ai:`，不能追加第二个 `ai:`。
+
+### 21.3 判据
+
+1. 热刷新日志：`Refresh keys changed: [ai.kb.import.allowed-extensions]`（Nacos 长轮询，1–3s）；
+2. 状态接口：`GET /api/kb/import/status` → `data.enabled / allowedExtensions / maxFileSizeBytes / maxConcurrentTasks / maxRetry / retryBackoffMs / deadLetterEnabled / activeTasks / totalTasks`，字段值即时反映 Nacos；
+3. 行为判据（实测 2026-11-22，pid 全程未变）：
+   - 白名单改 `pdf,md,docx` → `.txt` 上传立即 `FAILED / FILE_TYPE_NOT_ALLOWED`「文件类型不允许：txt（白名单 [pdf, md, docx]）」；
+   - `max-file-size-bytes=200` → 生效值 clamp 1024 → 3861B 文件 `FILE_TOO_LARGE`「文件超过上限 1024 字节（实际 3861）」；
+   - `max-batch-count=1` → 传 2 个文件 `1001`「单次批量上传最多 1 个文件，本次 2」；
+   - `dead-letter-enabled=false` + 停 Ollama → 直接 `FAILED`、`retryCount=0`；
+   - `max-concurrent-tasks=1` → 第二单 `1001`「并发导入任务已达上限 1，请稍后重试」，`status.activeTasks=1`；
+   - `retry-backoff-ms` 改动即时体现在重试投递的 TTL（每条消息自带 `expiration`）。
+
+### 21.4 运维命令（PowerShell）
+
+```powershell
+$tok = (Invoke-RestMethod -Method Post -Uri http://127.0.0.1:18180/api/auth/login `
+  -ContentType "application/json" -Headers @{ "X-Device-Fingerprint" = "ops-fp-001" } `
+  -Body (@{ userId = "alice"; password = "rag123456" } | ConvertTo-Json)).data.token
+$h = @{ "X-Auth-Token" = $tok; "X-Device-Fingerprint" = "ops-fp-001" }
+
+# 流水线状态
+Invoke-RestMethod http://127.0.0.1:18180/api/kb/import/status -Headers $h | ConvertTo-Json -Depth 6
+
+# 上传（kbId 省略则落到个人空间 kb-{user}）
+curl.exe -s -X POST http://127.0.0.1:18180/api/kb/import/upload -H "X-Auth-Token: $tok" `
+  -H "X-Device-Fingerprint: ops-fp-001" -F "files=@D:docs员工手册.txt" -F "kbId=kb-alice" -F "title=员工手册"
+
+# 任务列表 / 详情 / 重推死信（admin 可看全量，普通用户只看自己）
+Invoke-RestMethod "http://127.0.0.1:18180/api/kb/import/tasks?status=DEAD&page=0&size=20" -Headers $h | ConvertTo-Json -Depth 6
+Invoke-RestMethod http://127.0.0.1:18180/api/kb/import/tasks/4 -Headers $h | ConvertTo-Json -Depth 6
+Invoke-RestMethod -Method Post http://127.0.0.1:18180/api/kb/import/retry/4 -Headers $h | ConvertTo-Json -Depth 6
+
+# MQ 队列积压（容器内 AMQP 5672）
+docker exec rag-rabbitmq rabbitmqctl list_queues name messages | Select-String "rag.kb.import"
+
+# 审计（tool_name=kb-import，10 类事件）
+docker exec rag-mysql mysql -uroot -proot123456 -D rag --default-character-set=utf8mb4 -e `
+ "SELECT error_type, COUNT(*) FROM agent_tool_audit WHERE tool_name='kb-import' GROUP BY error_type;"
+```
+
+### 21.5 回滚
+
+- 运行期（即时，免重启）：`ai.kb.import.enabled=false`（入口 503）；`ai.kb.import.dead-letter-enabled=false`（耗尽直接 FAILED）；`listener-auto-startup=false`（停止消费，任务留队列）；
+- 配置复原：`scripts/rag-retrieval-mode.ps1 -Mode reset`，或 P17 受管块脚本 reset（`rag-gateway.yaml` 回 252 字节基线）；
+- 队列清理（按需）：`docker exec rag-rabbitmq rabbitmqctl purge_queue rag.kb.import.queue`（同样对 `rag.kb.import.retry.queue` / `rag.kb.import.dlq`）；
+- 代码：`git revert <P17 commit>` → 回 P16 基线 `12a4eee`（`backend/rag-kb` 为纯新增模块，V8 表可保留，不影响其他业务表）；
+- 详见 `docs/adr/ADR-10-kb-async-import-pipeline.md` §12。

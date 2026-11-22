@@ -24,4 +24,13 @@ public interface DocPermissionRepository extends JpaRepository<DocPermissionEnti
      * @param docId 文档 ID
      */
     void deleteByDocId(Long docId);
+
+    /**
+     * 判断某文档是否已对某用户授权（P17 导入流水线幂等授权用）。
+     *
+     * @param docId  文档 ID
+     * @param userId 用户 ID
+     * @return 是否已存在授权记录
+     */
+    boolean existsByDocIdAndUserId(Long docId, String userId);
 }
