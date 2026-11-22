@@ -5,9 +5,13 @@ import com.rag.common.BizException;
 import com.rag.common.ErrorCode;
 import com.rag.common.entity.DocEntity;
 import com.rag.common.repository.DocumentRepository;
+import com.rag.kb.config.KbSpaceProperties;
 import com.rag.kb.pipeline.KbAccessDeniedException;
 import com.rag.kb.pipeline.aspect.KbSpaceGuard;
 import com.rag.kb.recycle.audit.RecycleAuditPublisher;
+import com.rag.kb.space.aspect.RequireKbRole;
+import com.rag.kb.space.rbac.KbRbacService;
+import com.rag.kb.space.rbac.KbRole;
 import lombok.extern.slf4j.Slf4j;
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.Around;
@@ -18,14 +22,13 @@ import java.lang.reflect.Method;
 
 /**
  * ============================================================================
- * 文档级权限切面 KbDocPermissionAspect（P18）
+ * 文档级权限切面 KbDocPermissionAspect（P18 建立，P19 接入 RBAC）
  * ----------------------------------------------------------------------------
  * 由 KbImportConfiguration 以 @Bean 装配（避免 @Aspect + @Component 双代理）。
- * 规则（与 KbSpaceGuard 对齐）：
- *   1. 文档必须存在，否则 DOC_NOT_FOUND；
- *   2. 操作人必须是文档 owner 或 ADMIN，否则审计 DENIED + 403 KbAccessDeniedException；
- *   3. 传入 kbId 与文档所属 kbId 不一致 → 跨空间操作，同样 403 + DENIED；
- *   4. 文档 kbId 为空（P3 历史文档）时按「个人默认空间 kb-{owner}」判定。
+ * rbac-enabled=true（P19 默认）：按 docId 反查文档所属空间，委派
+ *   {@link KbRbacService#require} 做角色矩阵校验（角色取方法上的 @RequireKbRole，
+ *   缺省 ADMIN），跨空间 kbId 参数与文档 kbId 不一致同样 403；
+ * rbac-enabled=false（回滚）：走 P18 原 owner/ADMIN + 跨空间校验逻辑。
  * ============================================================================
  */
 @Slf4j
@@ -35,15 +38,51 @@ public class KbDocPermissionAspect {
     private final DocumentRepository documentRepository;
     private final KbSpaceGuard spaceGuard;
     private final RecycleAuditPublisher auditPublisher;
+    private final KbRbacService rbac;
+    private final KbSpaceProperties spaceProperties;
 
+    /**
+     * P18 构造（保留：单测与 rbac 未装配场景）。
+     *
+     * @param documentRepository 文档仓库
+     * @param spaceGuard         空间守卫
+     * @param auditPublisher     回收站审计
+     */
     public KbDocPermissionAspect(DocumentRepository documentRepository,
                                  KbSpaceGuard spaceGuard,
                                  RecycleAuditPublisher auditPublisher) {
+        this(documentRepository, spaceGuard, auditPublisher, null, null);
+    }
+
+    /**
+     * P19 构造：额外注入 RBAC 服务与空间配置。
+     *
+     * @param documentRepository 文档仓库
+     * @param spaceGuard         空间守卫
+     * @param auditPublisher     回收站审计
+     * @param rbac               RBAC 服务
+     * @param spaceProperties    空间配置
+     */
+    public KbDocPermissionAspect(DocumentRepository documentRepository,
+                                 KbSpaceGuard spaceGuard,
+                                 RecycleAuditPublisher auditPublisher,
+                                 KbRbacService rbac,
+                                 KbSpaceProperties spaceProperties) {
         this.documentRepository = documentRepository;
         this.spaceGuard = spaceGuard;
         this.auditPublisher = auditPublisher;
+        this.rbac = rbac;
+        this.spaceProperties = spaceProperties;
     }
 
+    /**
+     * 环绕拦截：先校验文档权限，再执行目标方法。
+     *
+     * @param pjp      连接点
+     * @param required 注解
+     * @return 目标方法返回值
+     * @throws Throwable 目标方法异常
+     */
     @Around("@annotation(required)")
     public Object around(ProceedingJoinPoint pjp, RequireKbDocOwner required) throws Throwable {
         MethodSignature signature = (MethodSignature) pjp.getSignature();
@@ -52,7 +91,7 @@ public class KbDocPermissionAspect {
         Object[] args = pjp.getArgs();
 
         Long docId = longArg(method, names, args, required.docId());
-        String kbId = stringArg(method, names, args, required.kbId());
+        String requestKbId = stringArg(method, names, args, required.kbId());
         String userId = stringArg(method, names, args, required.userId());
 
         if (docId == null) {
@@ -60,19 +99,33 @@ public class KbDocPermissionAspect {
         }
         DocEntity doc = documentRepository.findById(docId)
                 .orElseThrow(() -> new BizException(ErrorCode.DOC_NOT_FOUND, String.valueOf(docId)));
+        String docKbId = doc.getKbId() == null || doc.getKbId().isBlank()
+                ? "kb-" + doc.getOwnerId()
+                : doc.getKbId();
+
+        boolean rbacOn = rbac != null && spaceProperties != null && spaceProperties.isRbacEnabled();
+        if (rbacOn) {
+            if (requestKbId != null && !requestKbId.isBlank()
+                    && !spaceGuard.resolveKbId(requestKbId, userId).equals(docKbId)) {
+                deny(doc, requestKbId, userId,
+                        "跨知识库空间操作 docId=" + docId + " docKbId=" + docKbId + " requestKbId=" + requestKbId);
+            }
+            RequireKbRole roleAnnotation = method.getAnnotation(RequireKbRole.class);
+            KbRole requiredRole = roleAnnotation == null ? KbRole.ADMIN : roleAnnotation.value();
+            rbac.require(docKbId, userId, requiredRole, true, "文档:" + method.getName(), null);
+            return pjp.proceed();
+        }
 
         boolean owner = doc.getOwnerId() != null && doc.getOwnerId().equals(userId);
         boolean admin = !owner && spaceGuard.isAdmin(userId);
         if (!owner && !admin) {
-            deny(doc, kbId, userId, "非文档所有者且非管理员，禁止操作 docId=" + docId);
+            deny(doc, requestKbId, userId, "非文档所有者且非管理员，禁止操作 docId=" + docId);
         }
-        if (kbId != null && !kbId.isBlank()) {
-            String expected = spaceGuard.resolveKbId(kbId, userId);
-            String actual = doc.getKbId() == null || doc.getKbId().isBlank()
-                    ? "kb-" + doc.getOwnerId()
-                    : doc.getKbId();
-            if (!expected.equals(actual)) {
-                deny(doc, kbId, userId, "跨知识库空间操作 docId=" + docId + " docKbId=" + actual + " requestKbId=" + kbId);
+        if (requestKbId != null && !requestKbId.isBlank()) {
+            String expected = spaceGuard.resolveKbId(requestKbId, userId);
+            if (!expected.equals(docKbId)) {
+                deny(doc, requestKbId, userId,
+                        "跨知识库空间操作 docId=" + docId + " docKbId=" + docKbId + " requestKbId=" + requestKbId);
             }
         }
         return pjp.proceed();

@@ -14,6 +14,9 @@ import com.rag.kb.pipeline.dto.ImportTaskVO;
 import com.rag.kb.mq.ImportTaskMessage;
 import com.rag.kb.mq.KbImportMqConstants;
 import com.rag.kb.repository.KbImportTaskRepository;
+import com.rag.kb.space.KbQuotaService;
+import com.rag.kb.space.aspect.RequireKbRole;
+import com.rag.kb.space.rbac.KbRole;
 import com.rag.rag.config.MinioProperties;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
@@ -21,6 +24,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -69,6 +73,9 @@ public class KbImportPipelineService {
 
     private final ImportAuditPublisher audit;
 
+    /** P19：空间配额服务（可选注入，缺失时不做配额校验，保持 P17 行为）。 */
+    private KbQuotaService quotaService;
+
     /**
      * Spring 构造注入。
      *
@@ -102,6 +109,16 @@ public class KbImportPipelineService {
     }
 
     /**
+     * P19：配额服务 setter 注入（保持 P17 的 8 参构造器与既有单测不变）。
+     *
+     * @param quotaService 空间配额服务
+     */
+    @Autowired(required = false)
+    public void setKbQuotaService(KbQuotaService quotaService) {
+        this.quotaService = quotaService;
+    }
+
+    /**
      * 批量上传：校验 → 存 MinIO → 入队。
      *
      * @param files  文件列表
@@ -111,6 +128,7 @@ public class KbImportPipelineService {
      * @return 每个文件的任务视图
      */
     @RequireKbOwner("kbId")
+    @RequireKbRole(value = KbRole.EDITOR, write = true, action = "文档上传导入")
     public List<ImportTaskVO> uploadBatch(List<MultipartFile> files, String kbId, String title, String userId) {
         ensureEnabled();
         String resolved = guard.resolveKbId(kbId, userId);
@@ -125,6 +143,13 @@ public class KbImportPipelineService {
         if (active >= props.effectiveMaxConcurrentTasks()) {
             throw new BizException(ErrorCode.BAD_REQUEST,
                     "并发导入任务已达上限 " + props.effectiveMaxConcurrentTasks() + "，请稍后重试");
+        }
+        if (quotaService != null) {
+            long bytes = 0L;
+            for (MultipartFile file : files) {
+                bytes += Math.max(0L, file.getSize());
+            }
+            quotaService.checkCanAdd(resolved, files.size(), 0, bytes, userId, null);
         }
         List<ImportTaskVO> out = new ArrayList<>(files.size());
         for (MultipartFile file : files) {
@@ -141,6 +166,7 @@ public class KbImportPipelineService {
      * @return 任务视图
      */
     @RequireKbOwner("taskId")
+    @RequireKbRole(value = KbRole.EDITOR, write = true, action = "死信重推")
     public ImportTaskVO retryDead(Long taskId, String userId) {
         ensureEnabled();
         KbImportTaskEntity task = taskRepository.findById(taskId)

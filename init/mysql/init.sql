@@ -260,3 +260,32 @@ CREATE TABLE IF NOT EXISTS kb_doc_snapshot (
   KEY idx_kb_snapshot_doc (doc_id, version),
   KEY idx_kb_snapshot_kb (kb_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='文档版本快照(P18)';
+-- -----------------------------------------------------------------------------
+-- P19：知识库空间成员 RBAC + 空间配额（kb_space_member / kb_space_quota）
+-- 说明：kb_space 的 status/description/updated_at/deleted_at/deleted_by 由 Flyway V10
+--       统一 ALTER 补齐（新装与存量库同路径），此处只建成员表与配额表；
+--       存量 owner 的 OWNER 成员行同样由 V10 的 INSERT ... SELECT 补齐。
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS kb_space_member (
+  id         BIGINT      NOT NULL AUTO_INCREMENT COMMENT '主键',
+  kb_id      VARCHAR(64) NOT NULL COMMENT '知识库空间ID',
+  user_id    VARCHAR(64) NOT NULL COMMENT '成员用户ID',
+  role       VARCHAR(16) NOT NULL COMMENT '角色:OWNER/ADMIN/EDITOR/READER',
+  granted_by VARCHAR(64) DEFAULT NULL COMMENT '授权人',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  updated_at DATETIME(3) DEFAULT NULL COMMENT '更新时间',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_kb_member (kb_id, user_id),
+  KEY idx_kb_member_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='知识库空间成员RBAC(P19)';
+
+CREATE TABLE IF NOT EXISTS kb_space_quota (
+  kb_id             VARCHAR(64) NOT NULL COMMENT '知识库空间ID',
+  max_documents     INT         DEFAULT NULL COMMENT '文档数量上限(0=不限)',
+  max_chunks        INT         DEFAULT NULL COMMENT '分片总数上限(0=不限)',
+  max_storage_bytes BIGINT      DEFAULT NULL COMMENT '存储字节上限(0=不限)',
+  updated_by        VARCHAR(64) DEFAULT NULL COMMENT '最后修改人',
+  updated_at        DATETIME(3) DEFAULT NULL COMMENT '更新时间',
+  PRIMARY KEY (kb_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='知识库空间配额(P19)';
+

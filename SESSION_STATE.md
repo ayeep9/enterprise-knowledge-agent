@@ -23,6 +23,8 @@
 
 > 2026-11-22 九追加（P18）：**知识库文档回收站 + 版本快照 + Milvus/BM25 双索引原子清理 + TTL 自动清理 + 删除审计闭环**（`documents` 扩 `kb_id/clean_state/clean_error/current_version` 四列 + 新表 `kb_doc_snapshot`（Flyway **V9**）；硬删改走 `DualIndexCleaner` 成对判定——Milvus/BM25 任一失败即 `clean_state=CLEAN_FAILED` + 保留元数据 + `POST /api/kb/recycle/{docId}/clean-retry` 可重试，不再留脏索引；覆盖上传自动生成 MinIO 快照并支持 `rollback`（回滚只换文件快照、复用 P17 流水线增量向量化）；`KbRecycleCleanJob` 按 `ai.kb.recycle.ttl-seconds` 定时硬删到期回收站文档（Redis 锁串行 + `max-batch` 限批）；`@RequireKbDocOwner` + `KbSpaceGuard` 做 owner/ADMIN + 跨库拦截；`ImportAuditStatus` 扩 7 事件、`tool_name=kb-recycle` 落 `agent_tool_audit`（traceId 贯穿）；9 键 `ai.kb.recycle.*` Nacos 热刷新；**610 测试全绿**（565 + 45 新增），软删/恢复/双索引/快照/回滚/TTL/权限/审计门禁①–⑦全过），详见 docs/adr/ADR-11-kb-recycle-snapshot.md 与 docs/nacos-container-guide.md §22。
 
+> 2026-11-22 十追加（P19）：**知识库空间管理 + 成员权限 RBAC + 空间配额 + 空间审计闭环**（`kb_space` 扩 status/description/updated_at/deleted_at/deleted_by + 新表 `kb_space_member`/`kb_space_quota`（Flyway **V10**，存量 owner 自动迁移为 OWNER 成员）；四角色 OWNER/ADMIN/EDITOR/READER 层级判定 + `@RequireKbRole` 注解与 `KbRbacAspect`，P17/P18 旧切面在 `rbac-enabled=true` 时内部委派 RBAC、false 时回退旧 owner 逻辑；空间生命周期 创建/编辑/停用/启用/软删（有未删文档拒删 `code=2015`），停用空间写 403、读按 `read-allowed-when-disabled`；配额三指标（文档数/切片数/存储字节）在上传与恢复入口拦截（超限 `code=2011`），指标由 MySQL+Milvus+MinIO 聚合（`storageSource=minio/task-fallback/none`）；12 键 `ai.kb.space.*` Nacos 热生效（含 `disabled-spaces` 灰度禁用）；空间事件统一 `tool_name=kb-space` 落 `agent_tool_audit`；**681 测试全绿**（610 + 71 新增），E2E 10/10、SSE/工具/检索零回归），详见 docs/adr/ADR-12-kb-space-rbac-quota.md 与 docs/nacos-container-guide.md §23。
+
 ---
 
 ## 最终结论
@@ -79,6 +81,7 @@
     - **P16 基线（2026-11-22）**：新旧流共存：旧 `GET /api/chat/stream`（step/delta/done）代码零改动，`ai.agent.stream.legacy-route.enabled=false` 时由 `StreamLegacyRouteFilter`（精确路径、order=MIN+20）直接 503 + `code=6501` + `data.fallback=/internal/agent/stream/chat`；新流 `GET /internal/agent/stream/chat` 走 P15 协议。前端 SDK `frontend/src/utils/agentStreamClient.ts`（纯可擦除 TS，`node --test` 直跑）解析 6 事件、`SequenceValidator` 校验 seq 跳号/重复/倒退（告警不中断）、`X-Trace-Id` 透传、空闲超时 6101、断线仅重连一次、错误码原样透传。调试面板 `com.rag.gateway.stream.StreamDebugRecorder`（最多 200 trace / 500 事件每 trace，装饰 `SseStreamSink`、异常全吞）暴露 `/internal/stream-debug/{status,list,detail,clear}`，`debug.enabled=false` 时全部 403；页面 `frontend/debug/stream-debug.html`。6 键 Nacos 热生效（legacy-route.enabled/fallback-message、debug.enabled/max-entries/list-limit、stress.max-concurrency），启动锚点 `[StreamRouteMode] legacyRoute=... debug=...`。压测 `scripts/stream-stress-test.ps1`（并发/断连/热切换，新流会话必须用 `POST /internal/session`，热切换须轮询 `/status` 最长 12s）。**附带修复**：`spring.cloud.sentinel.filter.enabled: false` 消除 P5-B `SentinelGatewayFilter` 与 `SentinelWebInterceptor` 对旧 SSE 的双重计数（否则 count=1 规则 100% 429）。**测试基线 513**（494 + 19）；前端 13 用例。详见 docs/adr/ADR-09-stream-legacy-compat.md 与 docs/nacos-container-guide.md §20。
     - **P17 基线（2026-11-22）**：新增独立模块 **backend/rag-kb**（包根 `com.rag.kb`；包名不能用 `import` 关键字，故流水线包为 `com.rag.kb.pipeline`），依赖 rag-service 的 `DocParser/TextChunker/IngestDedupService/EmbeddingClient/MilvusVectorStore/Bm25Index` 自行编排（**不调用 private 的 DocService.reindexFromMinio、不改检索链路**）。表 `kb_space`（kb_id PK / name / owner_id）与 `kb_import_task`（status/error_type/error_msg/retry_count/doc_id/chunk_total/chunk_done/trace_id，Flyway **V8** 落在 `backend/gateway-service/src/main/resources/db/migration`）。MQ：`rag.kb.import.exchange → rag.kb.import.queue`，重试 `rag.kb.import.retry.exchange/queue`（DLX 回主队列、退避用**消息级 TTL** `expiration`，改退避无需重建队列），死信 `rag.kb.import.dlx/dlq`（无消费者、消息保留、人工重推时 retryCount 归零）。gateway 全局 `exclude RabbitAutoConfiguration`，故 `KbImportMqConfiguration` 必须自建 `EnableRabbit` + `RabbitAdmin`；转换器加 `setTrustedPackages`。异常分类 `ImportExceptionClassifier` **全 cause 链扫描**（任一层 `ImportNonRetryableException` / `BizException(DOC_PARSE_FAILED|BAD_REQUEST|FILE_*)` / `IllegalArgumentException` → 不可重试），退避 `retryBackoffMs << (attempt-1)` 封顶 `maxBackoffMs`。权限：`KbSpaceGuard` + `RequireKbOwner`（参数名定位，rag-kb 单独开 `-parameters`），越权抛 `KbAccessDeniedException`，`KbImportExceptionHandler` 必须 `Order(HIGHEST_PRECEDENCE)` 才不被 `GlobalExceptionHandler` 抢走（403/1003）。审计复用 `agent_tool_audit`（tool_name=`kb-import`，errorType 为 `ImportAuditStatus` 事件名）。12 键 `ai.kb.import.*`（enabled / mq-enabled / listener-auto-startup / allowed-extensions / max-file-size-bytes / max-batch-count / max-concurrent-tasks / max-retry / retry-backoff-ms / max-backoff-ms / dead-letter-enabled / max-page-size）Nacos 热生效，其中 mq-enabled 与 listener-auto-startup 因 `ConditionalOnProperty` 需重启。**测试基线 565**（513 + 52）。详见 docs/adr/ADR-10-kb-async-import-pipeline.md、docs/nacos-container-guide.md §21。
     - **P18 基线（2026-11-22）**：`backend/rag-kb` 新增 `recycle`（KbDocRecycleService / KbDocSnapshotService / audit.RecycleAuditPublisher / aspect.RequireKbDocOwner+KbDocPermissionAspect / dto）、`index.DualIndexCleaner`（Milvus+BM25 成对清理，`CleanResult(vectorOk,bm25Ok,error)`）、`schedule.KbRecycleCleanJob`（`@Scheduled(fixedDelayString="${ai.kb.recycle.clean-fixed-delay-ms:60000}")` + `LockService.callWithLock("rag:lock:kb:recycle:clean")`）、`config.RecycleProperties/RecycleEnvironmentPostProcessor`（order=MIN+30）、`entity.KbDocSnapshotEntity`+`repository.KbDocSnapshotRepository`；gateway `com.rag.gateway.kb.KbDocRecycleController`（`/api/kb/recycle/**`、`/api/kb/docs/{docId}/snapshots`、`/overwrite`）。V9 迁移 `backend/gateway-service/src/main/resources/db/migration/V9__kb_doc_snapshot_recycle.sql`：`documents` ADD `kb_id`/`clean_state DEFAULT 'CLEAN'`/`clean_error`/`current_version DEFAULT 1` + `idx_documents_kb`，建 `kb_doc_snapshot`。**软删语义延续 P3：软删即清 Milvus+BM25**（检索自然不命中，故「软删仅标记」口径以更强语义满足），成对判定与 `CLEAN_FAILED` 落在硬删/清理链路。`KbDocPermissionAspect` 只走 `@Bean` 装配（防双代理）。硬删顺序：`DualIndexCleaner` → `KbDocSnapshotService.purgeAll` → `DocService.purge(docId, null)` → 审计 `PURGED`；TTL 调度每轮 `purgeExpiredBatch()+retryCleanBatch()`。9 键 `ai.kb.recycle.*`（enabled / snapshot-enabled / ttl-seconds / clean-enabled / clean-fixed-delay-ms / clean-initial-delay-ms / max-batch / max-snapshots / lock-ttl-seconds），其中 `clean-initial-delay-ms` 仅启动生效。**测试基线 610**（565 + 45）。详见 docs/adr/ADR-11-kb-recycle-snapshot.md、docs/nacos-container-guide.md §22。
+    - **P19 基线（2026-11-22）**：`backend/rag-kb` 新增 `space` 包（`rbac.{KbRole,KbRbacService}`、`KbSpaceService`、`KbQuotaService`、`metric.{KbSpaceUsage,KbSpaceMetricCollector}`、`aspect.{RequireKbRole,KbRbacAspect}`、`audit.{SpaceAuditEvent,SpaceAuditPublisher}`）、`config.{KbSpaceProperties,KbSpaceEnvironmentPostProcessor(order=MIN+32),KbSpaceConfiguration}`、`entity.{KbSpaceMemberEntity,KbSpaceQuotaEntity}`、`repository.{KbSpaceMemberRepository,KbSpaceQuotaRepository}`；gateway `com.rag.gateway.kb.KbSpaceMemberController`（`/api/kb/spaces/**`）。V10 迁移 `backend/gateway-service/src/main/resources/db/migration/V10__kb_space_member_rbac.sql`：`kb_space` ADD `status VARCHAR(16) DEFAULT 'ACTIVE'`/`description`/`updated_at`/`deleted_at`/`deleted_by` + `idx_kb_space_status`，建 `kb_space_member`（`uk_kb_member(kb_id,user_id)`）与 `kb_space_quota`（三列 0=不限），并把存量 `owner_id` INSERT 为 OWNER 成员（`KbSpaceConfiguration#kbSpaceOwnerMigrationRunner` 再幂等补一次）。鉴权链：`@RequireKbRole(required=KbRole, write, kbId/docId/taskId/userId)` → `KbRbacAspect`（docId/taskId 反查 kbId；同时带旧注解时短路）→ `KbRbacService.require()`（DELETED 拒 → DISABLED 或 `disabled-spaces` 写拒/读按开关 → 成员表角色 → owner 行懒迁移 → 平台 ADMIN 旁路）。角色映射：读=READER、写文档=EDITOR、回收站管理=ADMIN、空间管理=ADMIN、删空间=OWNER；授予 ADMIN 仅 OWNER。配额：三指标任一 `当前+增量 > 限额`（0=不限）→ 审计 `QUOTA_EXCEEDED` 并抛 `SPACE_QUOTA_EXCEEDED(2011)`，`allow-queue-when-exceeded=true` 仅告警放行；调用点为 `KbImportPipelineService.uploadBatch` 与 `KbDocRecycleService.restore`（均 setter 注入保持旧构造器）。12 键 `ai.kb.space.*` 全部 Nacos 热生效（enabled/rbac-enabled/quota-enabled/audit-enabled/default-max-documents/chunks/storage-bytes/allow-queue-when-exceeded/read-allowed-when-disabled/allow-platform-admin/disabled-spaces/max-page-size），**注意 Nacos 删键不回落默认值，复原必须显式下发默认值**。**测试基线 681**（610 + 71）。详见 docs/adr/ADR-12-kb-space-rbac-quota.md、docs/nacos-container-guide.md §23。
 3. 执行 Agent `o_000EMjKVCtT` 可唤醒复用（idle-resumable，P1–P4-2 均已闭环；如任务规模需要直接 send_message 唤醒，或 peek_task_progress 查进度）。
 4. 待命口令：P5 收尾项（Seata db 存储+集群 + mTLS、Sentinel 容器化）；Nacos 容器化已于 2026-10-20 闭环；main 分支新任务仅限 bug 修复/文档微调。
 5. 用户新指令正常处理；遇需用户决策的分叉先报告。
@@ -930,3 +933,57 @@ P15 之后新流（`/internal/agent/stream/chat`）已标准化，但缺灰度�
 5. 回收站列表按 `deleted_at DESC` 分页，无全文搜索与批量操作。
 6. `kb_id` 对 P17 之前的历史文档为空，按 `kb-{owner}` 兜底判定归属。
 
+
+## P19 知识库空间 RBAC + 配额 + 审计（2026-11-22）
+
+### 交付内容
+
+| 层 | 落点 |
+|---|---|
+| 迁移 | `backend/gateway-service/src/main/resources/db/migration/V10__kb_space_member_rbac.sql`（+ `init/mysql/init.sql` 同步两表） |
+| 角色/鉴权 | `backend/rag-kb/src/main/java/com/rag/kb/space/rbac/{KbRole,KbRbacService}.java`、`space/aspect/{RequireKbRole,KbRbacAspect}.java` |
+| 空间/配额 | `space/KbSpaceService.java`、`space/KbQuotaService.java`、`space/metric/{KbSpaceUsage,KbSpaceMetricCollector}.java` |
+| 审计 | `space/audit/{SpaceAuditEvent,SpaceAuditPublisher}.java`（`tool_name=kb-space`） |
+| 配置 | `config/{KbSpaceProperties,KbSpaceEnvironmentPostProcessor,KbSpaceConfiguration}.java`（12 键，order=MIN+32） |
+| 端点 | `backend/gateway-service/src/main/java/com/rag/gateway/kb/KbSpaceMemberController.java`（`/api/kb/spaces/**`） |
+| 存量改造 | `KbImportPermissionAspect`/`KbDocPermissionAspect` 重载构造器委派 RBAC；`KbImportPipelineService`/`KbDocRecycleService` 加注解与配额 hook；`ErrorCode` +5 码（2011–2015）；`DocumentRepository` +3 查询 |
+| 测试 | 8 类 71 例：`rag-kb/space/{KbSpaceServiceTest,KbRbacAspectTest,metric/KbSpaceMetricCollectorTest,rbac/*,config/KbSpacePropertiesTest}` + `gateway-service/kb/KbSpaceMemberControllerTest` |
+| 文档 | `docs/adr/ADR-12-kb-space-rbac-quota.md`、`docs/nacos-container-guide.md` §23 |
+
+### 门禁实测（gateway 18180 单进程 + 真实 Ollama bge-m3，2026-11-22）
+
+- ① 生命周期：`kb-alice-bd0e6a` 创建→编辑→上传 doc 179→有文档时删除被拦 `2015 空间内存在 1 篇未删除文档`→停用后上传 403「空间已停用，禁止写操作」→启用→doc 179 进回收站→删空间 `status=DELETED`（文档仍留回收站）。
+- ② RBAC：READER 读 200 / 写全 403；EDITOR 上传 SUCCESS / 删文档 403；ADMIN 删文档与改配额 200、删空间 403、自授 ADMIN 403、改 OWNER 角色 `2014`；跨空间 403「无成员身份」；V10 迁移后 `kb_space_member` 存量 owner 均 OWNER。
+- ③ 配额：doc 上限 2 时第二次上传 `2011 空间文档数配额已满（上限 2，当前 2，本次 +1）`，上调后放行；存储上限 1024B、切片上限 1 同样 `2011`；指标对齐 documents=4=DB 未删行、chunks=5=Milvus 行数、storageBytes=17469=MinIO 前缀合计。
+- ④ 收敛：13 处 `@RequireKbRole` 覆盖导入/重推/回收站/快照/回滚/空间管理；READER 重推死信 403、EDITOR 重推 DEAD→SUCCESS；覆盖上传生成快照 v1，回滚再生成 v2（reason=ROLLBACK）；`rbac-enabled=false` 回旧文案「仅空间所有者或管理员可操作该知识库」。
+- ⑤ 灰度：`disabled-spaces=[kb-alice-c019c7]` 7s 生效（写 403 / 读 200）；`read-allowed-when-disabled=false` 读也 403；复原后恢复。
+- ⑥ 回归：`mvn -B -o test` FILES 119 / TESTS **681** / FAIL 0；E2E 10/10；SSE meta1+chunk81+completion1；工具 daysBetween=30；检索 `重排完成 rerank=bge-m3 候选7片`。
+- ⑦ 审计：`/internal/tool-audit/list?toolName=kb-space` total=51（SPACE_DENIED 23、ROLE_CHANGED 5、QUOTA_UPDATED 6、QUOTA_EXCEEDED 3、OWNER_MIGRATED 3、SPACE_CREATED 3、SPACE_UPDATED 2、MEMBER_ADDED 2、MEMBER_REMOVED 1、SPACE_DELETED 1、SPACE_ENABLED 1、SPACE_DISABLED 1）。
+
+### 踩坑
+
+1. **Nacos 删键不回落默认值**：环境里消失的键在 `@ConfigurationProperties` 重绑定时保留旧值，复原必须显式下发默认值或重启（本次 `read-allowed-when-disabled=false` 滞留导致读一直 403）。
+2. **Nacos YAML 重复顶层 `ai:` 被静默丢弃**：每次发布必须从 252 字节基线整块拼装，不能追加第二段。
+3. **旧切面加注解会双校验**：`KbRbacAspect` 对同时带 `@RequireKbOwner`/`@RequireKbDocOwner` 的方法直接放行，由旧切面内部委派，避免两次 DENIED 审计。
+4. **`@Aspect` 不可既 `@Component` 又 `@Bean`**：`KbRbacAspect` 只在 `KbSpaceConfiguration` 以 `@Bean` 装配。
+5. **Mockito 基本类型**：`countByKbId` 返回 `long`，`thenReturn(1)` 编译失败，必须 `1L`；视图 `memberCount` 是 `Long`。
+6. **Mock 要精确匹配 traceId**：`rbac.require(...,traceId)` 的 stub 不匹配会返回 null → service NPE。
+7. **覆盖上传后立刻回滚 1001**（覆盖任务进行中守卫），稍后重试成功。
+8. **`docker exec mysql -e` 在 MSYS 被吞参数** → SQL 写文件后 `docker exec -i ... --table < logs/qNN.sql`。
+9. **中文输出需 `PYTHONIOENCODING=utf-8`**，否则回执/日志乱码。
+10. **会话 VO 字段是 `data.id`**（不是 sessionId）。
+
+### 回滚
+
+- 灰度：`ai.kb.space.rbac-enabled=false` / `quota-enabled=false` / `enabled=false`（均免重启）；
+- 配置：`scripts/rag-retrieval-mode.ps1 -Mode reset`（rag-gateway.yaml 回 252 字节基线 sha1 `e7b743cd35e3`）；
+- 代码：`git revert <P19 commit>` → 回 P18 基线 `1cde06e`，V10 表保留（旧代码忽略成员表，`kb_space.status` 有默认值）。
+
+### 遗留
+
+1. 导入任务列表仍走 P17 `KbSpaceGuard`（停用空间 + 只读关闭时任务列表仍可读）；
+2. 配额判定为受理时快照，并发无锁可瞬时超限；
+3. 存储指标依赖 MinIO 列举，与 task-fallback 在对象被手工删除时短暂不一致；
+4. `allow-platform-admin=false` 后运维需先把自己加为成员；
+5. 被移除成员的在跑导入任务不会中断；
+6. V10 建表在 gateway-service 迁移目录（单进程口径）。

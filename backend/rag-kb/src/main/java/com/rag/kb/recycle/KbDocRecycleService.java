@@ -15,8 +15,12 @@ import com.rag.kb.recycle.audit.RecycleAuditPublisher;
 import com.rag.kb.recycle.dto.RecycleItemVO;
 import com.rag.kb.repository.KbImportTaskRepository;
 import com.rag.kb.repository.KbDocSnapshotRepository;
+import com.rag.kb.space.KbQuotaService;
+import com.rag.kb.space.aspect.RequireKbRole;
+import com.rag.kb.space.rbac.KbRole;
 import com.rag.rag.doc.DocService;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.Resource;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -67,6 +71,9 @@ public class KbDocRecycleService {
     private final RecycleAuditPublisher auditPublisher;
     private final DocService docService;
     private final KbImportPipelineService importPipeline;
+
+    /** P19：空间配额服务（可选注入，缺失时不做配额校验，保持 P18 行为）。 */
+    private KbQuotaService quotaService;
 
     private final AtomicLong purgedTotal = new AtomicLong();
     private final AtomicLong cleanRetryTotal = new AtomicLong();
@@ -150,6 +157,16 @@ public class KbDocRecycleService {
     }
 
     /**
+     * P19：配额服务 setter 注入（保持 P18 的 10 参构造器与既有单测不变）。
+     *
+     * @param quotaService 空间配额服务
+     */
+    @Autowired(required = false)
+    public void setKbQuotaService(KbQuotaService quotaService) {
+        this.quotaService = quotaService;
+    }
+
+    /**
      * 软删除：文档移入回收站（同时清理 Milvus/BM25，检索立即不命中）。
      *
      * @param docId  文档 ID
@@ -158,6 +175,7 @@ public class KbDocRecycleService {
      * @return 回收站项
      */
     @RequireKbDocOwner
+    @RequireKbRole(value = KbRole.ADMIN, write = true, action = "文档软删除")
     public RecycleItemVO softDelete(Long docId, String kbId, String userId) {
         ensureEnabled();
         DocEntity doc = mustGet(docId);
@@ -198,6 +216,7 @@ public class KbDocRecycleService {
      * @return 恢复后的回收站项（deletedAt 为空）
      */
     @RequireKbDocOwner
+    @RequireKbRole(value = KbRole.ADMIN, write = true, action = "文档恢复")
     public RecycleItemVO restore(Long docId, String kbId, String userId) {
         ensureEnabled();
         DocEntity doc = mustGet(docId);
@@ -208,6 +227,9 @@ public class KbDocRecycleService {
         String space = resolveSpace(doc, kbId, userId);
         long start = System.currentTimeMillis();
         String traceId = traceId("restore", docId);
+        if (quotaService != null) {
+            quotaService.checkCanAdd(space, 1, 0, 0L, userId, traceId);
+        }
         try {
             docService.restore(docId, doc.getOwnerId());
         } catch (Throwable e) {
@@ -235,6 +257,7 @@ public class KbDocRecycleService {
      * @return 删除摘要
      */
     @RequireKbDocOwner
+    @RequireKbRole(value = KbRole.ADMIN, write = true, action = "文档彻底删除")
     public Map<String, Object> purge(Long docId, String kbId, String userId) {
         ensureEnabled();
         DocEntity doc = mustGet(docId);
@@ -259,6 +282,7 @@ public class KbDocRecycleService {
      * @return 最新回收站项
      */
     @RequireKbDocOwner
+    @RequireKbRole(value = KbRole.ADMIN, write = true, action = "索引清理重试")
     public RecycleItemVO cleanRetry(Long docId, String kbId, String userId) {
         ensureEnabled();
         DocEntity doc = mustGet(docId);
@@ -298,6 +322,7 @@ public class KbDocRecycleService {
      * @return 快照与任务信息
      */
     @RequireKbDocOwner
+    @RequireKbRole(value = KbRole.EDITOR, write = true, action = "文档覆盖上传")
     public Map<String, Object> overwrite(Long docId, String kbId, String userId, MultipartFile file) {
         ensureEnabled();
         if (!snapshotService.enabled()) {
@@ -334,6 +359,7 @@ public class KbDocRecycleService {
      * @return 快照列表
      */
     @RequireKbDocOwner
+    @RequireKbRole(value = KbRole.READER, write = false, action = "查看版本快照")
     public List<com.rag.kb.recycle.dto.SnapshotVO> snapshots(Long docId, String userId) {
         ensureEnabled();
         return snapshotService.list(docId);
@@ -349,6 +375,7 @@ public class KbDocRecycleService {
      * @return 回滚摘要
      */
     @RequireKbDocOwner
+    @RequireKbRole(value = KbRole.EDITOR, write = true, action = "版本回滚")
     public Map<String, Object> rollback(Long docId, String kbId, Long snapshotId, String userId) {
         ensureEnabled();
         if (!snapshotService.enabled()) {

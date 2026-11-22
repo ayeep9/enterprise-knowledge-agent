@@ -9,6 +9,7 @@ import com.rag.kb.pipeline.aspect.KbSpaceGuard;
 import com.rag.common.repository.DocumentRepository;
 import com.rag.kb.mq.KbImportMqConstants;
 import com.rag.kb.repository.KbImportTaskRepository;
+import com.rag.kb.space.rbac.KbRbacService;
 import org.springframework.amqp.core.Binding;
 import org.springframework.amqp.core.BindingBuilder;
 import org.springframework.amqp.core.DirectExchange;
@@ -77,8 +78,10 @@ public class KbImportConfiguration {
      */
     @Bean
     public KbImportPermissionAspect kbImportPermissionAspect(KbSpaceGuard guard,
-                                                             KbImportTaskRepository taskRepository) {
-        return new KbImportPermissionAspect(guard, taskRepository);
+                                                             KbImportTaskRepository taskRepository,
+                                                             KbRbacService rbac,
+                                                             KbSpaceProperties spaceProperties) {
+        return new KbImportPermissionAspect(guard, taskRepository, rbac, spaceProperties);
     }
 
     /**
@@ -92,8 +95,10 @@ public class KbImportConfiguration {
     @Bean
     public KbDocPermissionAspect kbDocPermissionAspect(DocumentRepository documentRepository,
                                                        KbSpaceGuard guard,
-                                                       RecycleAuditPublisher audit) {
-        return new KbDocPermissionAspect(documentRepository, guard, audit);
+                                                       RecycleAuditPublisher audit,
+                                                       KbRbacService rbac,
+                                                       KbSpaceProperties spaceProperties) {
+        return new KbDocPermissionAspect(documentRepository, guard, audit, rbac, spaceProperties);
     }
 
     /**

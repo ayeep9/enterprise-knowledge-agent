@@ -39,4 +39,14 @@ public interface KbImportTaskRepository extends JpaRepository<KbImportTaskEntity
      * @return 任务列表
      */
     java.util.List<KbImportTaskEntity> findByDocIdAndStatusIn(Long docId, Collection<ImportTaskStatus> statuses);
+
+    /**
+     * P19：空间源文件大小汇总（MinIO 不可用时的配额-存储量回退口径）。
+     *
+     * @param kbId 知识库空间 ID
+     * @return 字节数（无任务时 0）
+     */
+    @org.springframework.data.jpa.repository.Query("SELECT COALESCE(SUM(t.fileSize), 0) "
+            + "FROM KbImportTaskEntity t WHERE t.kbId = :kbId")
+    long sumFileSizeByKbId(@org.springframework.data.repository.query.Param("kbId") String kbId);
 }

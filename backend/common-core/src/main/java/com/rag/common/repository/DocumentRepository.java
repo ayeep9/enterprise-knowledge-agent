@@ -132,4 +132,34 @@ public interface DocumentRepository extends JpaRepository<DocEntity, Long> {
      * @return 数量
      */
     long countByCleanState(String cleanState);
+
+    // ==========================================================================
+    // P19：空间配额统计（文档数 / 分片数 / 空间内文档列举）
+    // ==========================================================================
+
+    /**
+     * P19：空间内「未删除」文档数（配额-文档数指标）。
+     *
+     * @param kbId 知识库空间 ID
+     * @return 文档数
+     */
+    long countByKbIdAndDeletedAtIsNull(String kbId);
+
+    /**
+     * P19：空间内「未删除」文档的分片总数（配额-分片数指标，与 Milvus 向量行一一对应）。
+     *
+     * @param kbId 知识库空间 ID
+     * @return 分片总数（无文档时 0）
+     */
+    @Query("SELECT COALESCE(SUM(d.chunkCount), 0) FROM DocEntity d "
+            + "WHERE d.kbId = :kbId AND d.deletedAt IS NULL")
+    long sumChunkCountByKbId(@Param("kbId") String kbId);
+
+    /**
+     * P19：空间内未删除文档列表（空间软删除时批量移入回收站）。
+     *
+     * @param kbId 知识库空间 ID
+     * @return 文档列表
+     */
+    List<DocEntity> findByKbIdAndDeletedAtIsNull(String kbId);
 }

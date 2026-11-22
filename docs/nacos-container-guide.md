@@ -1241,3 +1241,102 @@ docker exec rag-mysql mysql -uroot -prag_root_2026 -D rag_agent -e `
 - **代码回滚**：`git revert <P18 commit>` → 回 P17 基线 `44909cc`；V9 表与 `documents` 新增列可保留（`clean_state` 有默认值 `CLEAN`，旧代码不受影响）；
 - **索引补偿**：已硬删文档用快照对象重推 P17 导入任务（`kb_doc_snapshot.object_name`）即可恢复向量；
 - 详见 `docs/adr/ADR-11-kb-recycle-snapshot.md` §13。
+
+---
+
+## 23. P19 知识库空间 RBAC 与配额（12 键）
+
+> 适用：`KbSpaceProperties`（前缀 `ai.kb.space`）。配置优先级：环境变量 `AI_KB_SPACE_*`（addFirst 强制覆盖）> Nacos `rag-gateway.yaml` / `application.yml` > `KbSpaceEnvironmentPostProcessor` 内置默认值（addLast）。
+> 生效方式：`@ConfigurationProperties` 重绑定 + 运行期判定，除 `enabled` 的 503 判定外**全部免重启**。
+
+### 23.1 键表
+
+| 键 | 默认 | 热生效 | 说明 |
+|---|---|---|---|
+| `ai.kb.space.enabled` | `true` | ✅ | 空间模块总开关；`false` → `/api/kb/spaces/**` 全部 503（`code=9999`，message「空间模块已关闭（ai.kb.space.enabled=false）」） |
+| `ai.kb.space.rbac-enabled` | `true` | ✅ | `false` → 回退 P17/P18 旧单 owner 鉴权（`KbSpaceGuard`：owner 或平台 ADMIN） |
+| `ai.kb.space.quota-enabled` | `true` | ✅ | `false` → 上传/恢复不做配额校验（既有文档与切片不删除） |
+| `ai.kb.space.audit-enabled` | `true` | ✅ | `false` → 不再写 `tool_name=kb-space` 审计 |
+| `ai.kb.space.default-max-documents` | `1000` | ✅ | 空间默认文档数上限（0=不限；空间无 `kb_space_quota` 行时生效） |
+| `ai.kb.space.default-max-chunks` | `100000` | ✅ | 默认分片数上限（0=不限） |
+| `ai.kb.space.default-max-storage-bytes` | `1073741824` | ✅ | 默认存储上限 1 GiB（0=不限） |
+| `ai.kb.space.allow-queue-when-exceeded` | `false` | ✅ | `true` → 超限只记 `QUOTA_EXCEEDED` 审计并放行；`false` → 抛 `code=2011` |
+| `ai.kb.space.read-allowed-when-disabled` | `true` | ✅ | 停用/灰度禁用空间是否仍允许**读**；`false` → 读也 403「只读检索已关闭」 |
+| `ai.kb.space.allow-platform-admin` | `true` | ✅ | 平台管理员（`users.role=ADMIN`）是否旁路为空间 ADMIN |
+| `ai.kb.space.disabled-spaces` | `[]` | ✅ | 灰度禁用空间 ID 列表（大小写不敏感、自动 trim）；只由 Nacos/yml 提供，不在 EPP 默认值内 |
+| `ai.kb.space.max-page-size` | `100` | ✅ | 成员/空间分页上限，读取时 clamp 到 1–500 |
+
+### 23.2 发布样例（必须从 252 字节基线整块替换，不可追加第二段 `ai:`）
+
+```yaml
+rag:
+  meta:
+    config-source: rag-nacos-container
+    published-at: "2026-10-20"
+ai:
+  kb:
+    space:
+      enabled: true
+      rbac-enabled: true
+      quota-enabled: true
+      audit-enabled: true
+      default-max-documents: 1000
+      default-max-chunks: 100000
+      default-max-storage-bytes: 1073741824
+      allow-queue-when-exceeded: false
+      read-allowed-when-disabled: true
+      allow-platform-admin: true
+      max-page-size: 100
+      disabled-spaces: []
+```
+
+灰度只禁某个空间：
+
+```yaml
+ai:
+  kb:
+    space:
+      disabled-spaces:
+        - kb-alice-c019c7
+```
+
+### 23.3 生效判据
+
+1. gateway 日志出现 `Refresh keys changed: [ai.kb.space.*]`（Nacos 监听触发）；
+2. 行为变化实测 7s 内可观测（gateway pid 不变）：
+   - `disabled-spaces` 加入某 kbId → 该空间写接口 403「空间已停用，禁止写操作」，读接口 200；
+   - 再发 `read-allowed-when-disabled: false` → 同一读接口 403「知识库空间已停用，只读检索已关闭」；
+   - `rbac-enabled: false` → 非 owner 上传 403「仅空间所有者或管理员可操作该知识库」（旧逻辑文案）；
+   - `quota-enabled: false` → 超限文件上传 200 SUCCESS；
+3. 审计侧：`GET /internal/tool-audit/list?toolName=kb-space` 可见 `SPACE_DENIED`（拒绝）或 `QUOTA_EXCEEDED`（超限）。
+
+> ⚠️ **Nacos 删键不会回落默认值**：`@ConfigurationProperties` 在 EnvironmentChangeEvent 上对同一实例重绑定，环境里消失的键保留旧值。复原请**显式下发默认值**，或重启 gateway。
+
+### 23.4 PowerShell 运维命令
+
+```powershell
+$addr = if ($env:NACOS_DOCKER_ADDR) { $env:NACOS_DOCKER_ADDR } else { '127.0.0.1:18848' }
+$content = Get-Content -Raw docs/nacos-p19-sample.yaml
+Invoke-RestMethod -Method Post -Uri "http://$addr/nacos/v1/cs/configs" -Body @{
+  dataId = 'rag-gateway.yaml'; group = 'DEFAULT_GROUP'; content = $content; type = 'yaml'
+} | Out-Null
+
+# 读取当前配置
+Invoke-RestMethod -Uri "http://$addr/nacos/v1/cs/configs?dataId=rag-gateway.yaml&group=DEFAULT_GROUP"
+
+# 查询空间审计（需内部令牌 + 管理员令牌）
+$h = @{ 'X-Internal-Token' = 'rag-internal-2026'; 'X-Auth-Token' = $env:RAG_USER_TOKEN }
+Invoke-RestMethod -Headers $h -Uri 'http://127.0.0.1:18180/internal/tool-audit/list?toolName=kb-space&page=0&size=20'
+```
+
+### 23.5 回滚
+
+| 层 | 操作 | 效果 |
+|---|---|---|
+| 灰度 | `ai.kb.space.rbac-enabled=false` | 立即回旧单 owner 鉴权（免重启，已实测） |
+| 灰度 | `ai.kb.space.quota-enabled=false` | 立即放开配额（不动数据） |
+| 灰度 | `ai.kb.space.enabled=false` | 空间模块端点 503 |
+| 配置 | `scripts/rag-retrieval-mode.ps1 -Mode reset` | `rag-gateway.yaml` 回 252 字节基线（sha1 `e7b743cd35e3`） |
+| 代码 | `git revert <P19 commit>` | 回 P18 基线 `1cde06e`；V10 表保留，旧代码忽略成员表（`kb_space.status` 有默认值 `ACTIVE`） |
+
+> 详见 `docs/adr/ADR-12-kb-space-rbac-quota.md` §11。
