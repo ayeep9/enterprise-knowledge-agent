@@ -577,3 +577,27 @@ ai:
         max-backoff-ms: ${AI_KB_IMPORT_MAX_BACKOFF_MS:60000}
         dead-letter-enabled: ${AI_KB_IMPORT_DEAD_LETTER_ENABLED:true}
         max-page-size: ${AI_KB_IMPORT_MAX_PAGE_SIZE:100}
+
+      # -----------------------------------------------------------------------
+      # P18 知识库文档回收站 / 版本快照 / 双索引原子清理（ai.kb.recycle.*）
+      # 全部键经 RecycleEnvironmentPostProcessor + @ConfigurationProperties 支持 Nacos 热刷新
+      #   enabled            → 回收站总开关；false 时删除/恢复/硬删/覆盖/回滚接口返回 503
+      #   snapshot-enabled   → 覆盖上传/回滚时是否生成版本快照（false 直接覆盖，不可回滚）
+      #   ttl-seconds        → 回收站保留时长（秒），到期由定时任务硬删（min 60）
+      #   clean-enabled      → 定时 TTL/清理重试任务开关（false 只停止自动清理）
+      #   clean-fixed-delay-ms / clean-initial-delay-ms → 定时任务节奏
+      #   max-batch          → 单批清理上限（1..500），同时用作回收站分页上限
+      #   max-snapshots      → 单文档快照保留上限（1..50），超出删最旧
+      #   lock-ttl-seconds   → 清理任务分布式锁 TTL（Redis LockService）
+      # 自检入口：GET /api/kb/recycle/status
+      # -----------------------------------------------------------------------
+      recycle:
+        enabled: ${AI_KB_RECYCLE_ENABLED:true}
+        snapshot-enabled: ${AI_KB_RECYCLE_SNAPSHOT_ENABLED:true}
+        ttl-seconds: ${AI_KB_RECYCLE_TTL_SECONDS:604800}
+        clean-enabled: ${AI_KB_RECYCLE_CLEAN_ENABLED:true}
+        clean-fixed-delay-ms: ${AI_KB_RECYCLE_CLEAN_FIXED_DELAY_MS:60000}
+        clean-initial-delay-ms: ${AI_KB_RECYCLE_CLEAN_INITIAL_DELAY_MS:30000}
+        max-batch: ${AI_KB_RECYCLE_MAX_BATCH:50}
+        max-snapshots: ${AI_KB_RECYCLE_MAX_SNAPSHOTS:5}
+        lock-ttl-seconds: ${AI_KB_RECYCLE_LOCK_TTL_SECONDS:300}

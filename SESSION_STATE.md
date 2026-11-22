@@ -21,6 +21,8 @@
 
 > 2026-11-22 八追加（P17）：**知识库文档异步导入流水线 + 任务状态机 + RabbitMQ 重试死信 + 导入权限切面 + 审计埋点闭环**（新模块 `backend/rag-kb`（包根 `com.rag.kb`），上传改为「同步受理 + MQ 异步流水线」：MinIO 落盘 → `rag.kb.import.queue` → 解析/切片/向量化 → 状态机 `PENDING/UPLOADED/PARSING/CHUNKING/EMBEDDING/SUCCESS/FAILED/DEAD`；重试队列按消息 TTL 指数退避（3s→6s→12s，封顶 60s），耗尽或不可重试进死信 `rag.kb.import.dlq` 并可 `POST /api/kb/import/retry/{id}` 人工重推；`kb_space` 空间归属 + `RequireKbOwner` 切面（owner/ADMIN，越权 403）；12 键 `ai.kb.import.*` Nacos 热生效；**565 测试全绿**（513 + 52 新增），E2E 10/10），详见 docs/adr/ADR-10-kb-async-import-pipeline.md 与 docs/nacos-container-guide.md §21。
 
+> 2026-11-22 九追加（P18）：**知识库文档回收站 + 版本快照 + Milvus/BM25 双索引原子清理 + TTL 自动清理 + 删除审计闭环**（`documents` 扩 `kb_id/clean_state/clean_error/current_version` 四列 + 新表 `kb_doc_snapshot`（Flyway **V9**）；硬删改走 `DualIndexCleaner` 成对判定——Milvus/BM25 任一失败即 `clean_state=CLEAN_FAILED` + 保留元数据 + `POST /api/kb/recycle/{docId}/clean-retry` 可重试，不再留脏索引；覆盖上传自动生成 MinIO 快照并支持 `rollback`（回滚只换文件快照、复用 P17 流水线增量向量化）；`KbRecycleCleanJob` 按 `ai.kb.recycle.ttl-seconds` 定时硬删到期回收站文档（Redis 锁串行 + `max-batch` 限批）；`@RequireKbDocOwner` + `KbSpaceGuard` 做 owner/ADMIN + 跨库拦截；`ImportAuditStatus` 扩 7 事件、`tool_name=kb-recycle` 落 `agent_tool_audit`（traceId 贯穿）；9 键 `ai.kb.recycle.*` Nacos 热刷新；**610 测试全绿**（565 + 45 新增），软删/恢复/双索引/快照/回滚/TTL/权限/审计门禁①–⑦全过），详见 docs/adr/ADR-11-kb-recycle-snapshot.md 与 docs/nacos-container-guide.md §22。
+
 ---
 
 ## 最终结论
@@ -76,6 +78,7 @@
 - **P15 基线（2026-11-21）**：新增标准流式链路 `GET /internal/agent/stream/chat`（gateway `com.rag.gateway.stream`），协议在 `backend/ai-bridge/.../stream/`（`SseStreamEvent` 六事件、`SseStreamPacket` 统一 DTO、`SseAgentStreamAdapter`、`StreamThrottleHelper`、`CancelableStreamingChatModel`），会话/审计在 `agent-toolkit`（`SessionStreamWriter` 三段式、`StreamAuditStatus/StreamAuditEvent`、`ToolAuditService.publishStream`）；断连链路 `SseEmitter 回调 → SseDisconnectHandler → SseStreamHandle.cancel → 桥接模型 Disposable.dispose`，审计复用 `agent_tool_audit`（toolName=agent-stream，errorType=STREAM_*，不新增列）；开关 `ai.agent.stream.enabled`（运行期判定，false → 单条 error 6501 并提示回退 `/api/chat/stream`）与 5 个节流/超时键由 Nacos 热刷新；**旧 `/api/chat/stream` 完全未改**；测试基线 **494**（454 + 40）。详见 docs/adr/ADR-08-sse-stream-standard.md 与 docs/nacos-container-guide.md §19。
     - **P16 基线（2026-11-22）**：新旧流共存：旧 `GET /api/chat/stream`（step/delta/done）代码零改动，`ai.agent.stream.legacy-route.enabled=false` 时由 `StreamLegacyRouteFilter`（精确路径、order=MIN+20）直接 503 + `code=6501` + `data.fallback=/internal/agent/stream/chat`；新流 `GET /internal/agent/stream/chat` 走 P15 协议。前端 SDK `frontend/src/utils/agentStreamClient.ts`（纯可擦除 TS，`node --test` 直跑）解析 6 事件、`SequenceValidator` 校验 seq 跳号/重复/倒退（告警不中断）、`X-Trace-Id` 透传、空闲超时 6101、断线仅重连一次、错误码原样透传。调试面板 `com.rag.gateway.stream.StreamDebugRecorder`（最多 200 trace / 500 事件每 trace，装饰 `SseStreamSink`、异常全吞）暴露 `/internal/stream-debug/{status,list,detail,clear}`，`debug.enabled=false` 时全部 403；页面 `frontend/debug/stream-debug.html`。6 键 Nacos 热生效（legacy-route.enabled/fallback-message、debug.enabled/max-entries/list-limit、stress.max-concurrency），启动锚点 `[StreamRouteMode] legacyRoute=... debug=...`。压测 `scripts/stream-stress-test.ps1`（并发/断连/热切换，新流会话必须用 `POST /internal/session`，热切换须轮询 `/status` 最长 12s）。**附带修复**：`spring.cloud.sentinel.filter.enabled: false` 消除 P5-B `SentinelGatewayFilter` 与 `SentinelWebInterceptor` 对旧 SSE 的双重计数（否则 count=1 规则 100% 429）。**测试基线 513**（494 + 19）；前端 13 用例。详见 docs/adr/ADR-09-stream-legacy-compat.md 与 docs/nacos-container-guide.md §20。
     - **P17 基线（2026-11-22）**：新增独立模块 **backend/rag-kb**（包根 `com.rag.kb`；包名不能用 `import` 关键字，故流水线包为 `com.rag.kb.pipeline`），依赖 rag-service 的 `DocParser/TextChunker/IngestDedupService/EmbeddingClient/MilvusVectorStore/Bm25Index` 自行编排（**不调用 private 的 DocService.reindexFromMinio、不改检索链路**）。表 `kb_space`（kb_id PK / name / owner_id）与 `kb_import_task`（status/error_type/error_msg/retry_count/doc_id/chunk_total/chunk_done/trace_id，Flyway **V8** 落在 `backend/gateway-service/src/main/resources/db/migration`）。MQ：`rag.kb.import.exchange → rag.kb.import.queue`，重试 `rag.kb.import.retry.exchange/queue`（DLX 回主队列、退避用**消息级 TTL** `expiration`，改退避无需重建队列），死信 `rag.kb.import.dlx/dlq`（无消费者、消息保留、人工重推时 retryCount 归零）。gateway 全局 `exclude RabbitAutoConfiguration`，故 `KbImportMqConfiguration` 必须自建 `EnableRabbit` + `RabbitAdmin`；转换器加 `setTrustedPackages`。异常分类 `ImportExceptionClassifier` **全 cause 链扫描**（任一层 `ImportNonRetryableException` / `BizException(DOC_PARSE_FAILED|BAD_REQUEST|FILE_*)` / `IllegalArgumentException` → 不可重试），退避 `retryBackoffMs << (attempt-1)` 封顶 `maxBackoffMs`。权限：`KbSpaceGuard` + `RequireKbOwner`（参数名定位，rag-kb 单独开 `-parameters`），越权抛 `KbAccessDeniedException`，`KbImportExceptionHandler` 必须 `Order(HIGHEST_PRECEDENCE)` 才不被 `GlobalExceptionHandler` 抢走（403/1003）。审计复用 `agent_tool_audit`（tool_name=`kb-import`，errorType 为 `ImportAuditStatus` 事件名）。12 键 `ai.kb.import.*`（enabled / mq-enabled / listener-auto-startup / allowed-extensions / max-file-size-bytes / max-batch-count / max-concurrent-tasks / max-retry / retry-backoff-ms / max-backoff-ms / dead-letter-enabled / max-page-size）Nacos 热生效，其中 mq-enabled 与 listener-auto-startup 因 `ConditionalOnProperty` 需重启。**测试基线 565**（513 + 52）。详见 docs/adr/ADR-10-kb-async-import-pipeline.md、docs/nacos-container-guide.md §21。
+    - **P18 基线（2026-11-22）**：`backend/rag-kb` 新增 `recycle`（KbDocRecycleService / KbDocSnapshotService / audit.RecycleAuditPublisher / aspect.RequireKbDocOwner+KbDocPermissionAspect / dto）、`index.DualIndexCleaner`（Milvus+BM25 成对清理，`CleanResult(vectorOk,bm25Ok,error)`）、`schedule.KbRecycleCleanJob`（`@Scheduled(fixedDelayString="${ai.kb.recycle.clean-fixed-delay-ms:60000}")` + `LockService.callWithLock("rag:lock:kb:recycle:clean")`）、`config.RecycleProperties/RecycleEnvironmentPostProcessor`（order=MIN+30）、`entity.KbDocSnapshotEntity`+`repository.KbDocSnapshotRepository`；gateway `com.rag.gateway.kb.KbDocRecycleController`（`/api/kb/recycle/**`、`/api/kb/docs/{docId}/snapshots`、`/overwrite`）。V9 迁移 `backend/gateway-service/src/main/resources/db/migration/V9__kb_doc_snapshot_recycle.sql`：`documents` ADD `kb_id`/`clean_state DEFAULT 'CLEAN'`/`clean_error`/`current_version DEFAULT 1` + `idx_documents_kb`，建 `kb_doc_snapshot`。**软删语义延续 P3：软删即清 Milvus+BM25**（检索自然不命中，故「软删仅标记」口径以更强语义满足），成对判定与 `CLEAN_FAILED` 落在硬删/清理链路。`KbDocPermissionAspect` 只走 `@Bean` 装配（防双代理）。硬删顺序：`DualIndexCleaner` → `KbDocSnapshotService.purgeAll` → `DocService.purge(docId, null)` → 审计 `PURGED`；TTL 调度每轮 `purgeExpiredBatch()+retryCleanBatch()`。9 键 `ai.kb.recycle.*`（enabled / snapshot-enabled / ttl-seconds / clean-enabled / clean-fixed-delay-ms / clean-initial-delay-ms / max-batch / max-snapshots / lock-ttl-seconds），其中 `clean-initial-delay-ms` 仅启动生效。**测试基线 610**（565 + 45）。详见 docs/adr/ADR-11-kb-recycle-snapshot.md、docs/nacos-container-guide.md §22。
 3. 执行 Agent `o_000EMjKVCtT` 可唤醒复用（idle-resumable，P1–P4-2 均已闭环；如任务规模需要直接 send_message 唤醒，或 peek_task_progress 查进度）。
 4. 待命口令：P5 收尾项（Seata db 存储+集群 + mTLS、Sentinel 容器化）；Nacos 容器化已于 2026-10-20 闭环；main 分支新任务仅限 bug 修复/文档微调。
 5. 用户新指令正常处理；遇需用户决策的分叉先报告。
@@ -843,3 +846,87 @@ P15 之后新流（`/internal/agent/stream/chat`）已标准化，但缺灰度�
 3. DLQ 无自动清理与可视化面板，长时间运行需人工巡检 `rabbitmqctl list_queues`。
 4. 失败任务不自动回收 MinIO 对象（保留原文件便于重推），需按 `object_name` 定期清理策略。
 5. `max-concurrent-tasks` 为 DB ACTIVE 计数，多 gateway 实例并发下发时存在轻微竞态。
+
+## P18 知识库文档回收站 + 版本快照 + 双索引原子清理（2026-11-22）
+
+> 口令：P18 知识库文档删除、软删除回收站、文档版本快照、Milvus+BM25 分片原子清理、删除审计、权限切面、过期自动清理
+> 分支：`feature/distributed-agent`（基线 `44909cc` → 本次提交）；main 保持 `b65c475`
+> 详细设计：`docs/adr/ADR-11-kb-recycle-snapshot.md`；配置：`docs/nacos-container-guide.md` §22
+
+### 1. 交付物清单
+
+| # | 交付物 | 落点 |
+|---|---|---|
+| 1 | Flyway 迁移 | `backend/gateway-service/src/main/resources/db/migration/V9__kb_doc_snapshot_recycle.sql` |
+| 2 | 回收站/版本 Controller | `backend/gateway-service/src/main/java/com/rag/gateway/kb/KbDocRecycleController.java` |
+| 3 | 回收站主服务 + 快照服务 | `backend/rag-kb/src/main/java/com/rag/kb/recycle/{KbDocRecycleService,KbDocSnapshotService}.java` |
+| 4 | 双索引原子清理 | `backend/rag-kb/src/main/java/com/rag/kb/index/DualIndexCleaner.java` |
+| 5 | TTL 调度 | `backend/rag-kb/src/main/java/com/rag/kb/schedule/KbRecycleCleanJob.java` |
+| 6 | 权限切面 | `recycle/aspect/{RequireKbDocOwner,KbDocPermissionAspect}.java`（复用 `KbSpaceGuard`） |
+| 7 | 审计 | `ImportAuditStatus` +7 事件；`recycle/audit/RecycleAuditPublisher.java` |
+| 8 | 配置 | `config/{RecycleProperties,RecycleEnvironmentPostProcessor}.java` |
+| 9 | 单测 45 例 | `backend/rag-kb/src/test/java/com/rag/kb/{config,index,recycle,schedule}` |
+| 10 | ADR | `docs/adr/ADR-11-kb-recycle-snapshot.md` |
+| 11 | 文档 | 本文件 + `docs/nacos-container-guide.md` §22 |
+
+### 2. 关键设计
+
+- **软删**：`POST /api/kb/recycle/{docId}` → `DocService.softDelete`（P3 语义：软删即清 Milvus+BM25）→ `clean_state=CLEAN` + 审计 `RECYCLED`；失败则 `CLEAN_FAILED` + 审计 `CLEAN_FAILED` 并上抛。
+- **硬删**：`DELETE /api/kb/recycle/{docId}` → 必须先入回收站 → `DualIndexCleaner.clean`（两路都尝试、成对判定）→ 失败 `CLEAN_FAILED` 且**不删元数据**；成功 → 快照清理 → `DocService.purge(docId, null)` → 审计 `PURGED`。
+- **快照**：`capture` copyObject 到 `{kbId}/{docId}/snapshots/v{ver}-{ts}/{file}`，超 `max-snapshots` 删最旧；`rollback` 先 capture 当前版本，再 `materialize` + `pipeline.submitExisting(targetDocId)` 走 P17 增量向量化。
+- **TTL**：`KbRecycleCleanJob` 固定延迟调度 + Redis 锁串行 + `max-batch` 限批，每轮「到期硬删 + CLEAN_FAILED 修复」。
+- **权限**：`@RequireKbDocOwner` 按参数名取 `docId/kbId/userId`，owner 或 ADMIN 放行，跨库 403。
+- **导入中禁删**：`status=PROCESSING` 或 `kb_import_task` 处于 ACTIVE 状态集 → `BAD_REQUEST`。
+
+### 3. 门禁实测（2026-11-22，gateway 单进程 18180 + 真实 Ollama bge-m3）
+
+| 门禁 | 结果 | 证据 |
+|---|---|---|
+| ① 软删&回收站 | ✅ | doc 174 软删后 BM25 8→7、检索 `命中4片 docIds=[171, 168, 165]` 不再含 174；恢复后 `命中5片 docIds=[174, 171, 168, 165]`；回收站 `kb-alice total=1` / `kb-bob total=0` |
+| ② 双索引原子清理 | ✅ | 断 Milvus（`rag.milvus.uri=http://127.0.0.1:1`）→ 硬删 `code=2010`、`cleanState=CLEAN_FAILED`、文档仍在回收站；日志「Milvus 清理失败 + BM25 清理成功」成对；恢复后 `clean-retry` 成功 → 再删成功 |
+| ③ 快照&回滚 | ✅ | overwrite 生成 v1 快照 → rollback 先 capture v2 再回滚 v1，task 13 SUCCESS，Milvus 内容回到 `P18-RECYCLE-7777`；`max-snapshots=1` 热生效后旧快照被修剪 |
+| ④ TTL 自动清理 | ✅ | `ttl-seconds=604800 / max-batch=1 / clean-fixed-delay-ms=5000` 免重启生效；doc 176 到期后被 `scheduling-1` 自动硬删（DB 行 0、Milvus 0、BM25 11 行、MinIO 源对象消失、审计 `PURGED system`）；`clean-enabled=false` 后过期文档 14s 内不被清理 |
+| ⑤ 权限隔离 | ✅ | bob 对 doc 174 的软删/恢复/硬删/重试/快照列表全部 `403 code=1003`；alice 跨库 `kb-bob` 同样 403；审计 6 条 `DENIED` |
+| ⑥ 热刷新&回归 | ✅ | 6/9 键热生效（initial-delay 需重启）；`mvn -B -o test` = 111 文件 / **610 用例全绿**；导入、检索、SSE（`meta 1 / chunk 47 / completion 1`）无回归 |
+| ⑦ 审计完整 | ✅ | `kb-recycle` 事件统计 PURGED 53 / DENIED 6 / RECYCLED 4 / SNAPSHOT_CREATED 3 / RESTORED 1 / SNAPSHOT_ROLLBACK 1 / CLEAN_FAILED 1 / CLEAN_RETRY 1；traceId `kb-recycle-`/`kb-overwrite-`/`kb-rollback-`/`kb-ttl-purge-` 贯穿 |
+
+### 4. 接口一览
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/kb/recycle/{docId}?kbId=` | 移入回收站 |
+| GET | `/api/kb/recycle?kbId=&page=&size=` | 回收站分页（ADMIN 全量 / 普通用户本人） |
+| POST | `/api/kb/recycle/{docId}/restore` | 恢复 |
+| DELETE | `/api/kb/recycle/{docId}` | 彻底删除（双索引成对清理） |
+| POST | `/api/kb/recycle/{docId}/clean-retry` | 索引清理重试 |
+| GET | `/api/kb/recycle/status` | 9 键生效值 + 计数 |
+| GET | `/api/kb/docs/{docId}/snapshots` | 快照列表 |
+| POST | `/api/kb/docs/{docId}/overwrite` | 覆盖上传（先快照） |
+| POST | `/api/kb/docs/{docId}/snapshots/{snapshotId}/rollback` | 回滚到指定快照 |
+
+### 5. 踩坑
+
+1. `ToolCallRecord` 末位 `timestamp` 是 `long`，传 `LocalDateTime.now()` 编译失败；
+2. `ImportTaskVO` 是 record，取任务号用 `task.taskId()`；
+3. `mvn -pl rag-kb test` 会用旧 `common-core` jar → 必须 `-am`；
+4. `@Component + @Bean` 双装配 `@Aspect` 会双重代理 → `KbDocPermissionAspect` 只 `@Bean`；
+5. Milvus 删除有秒级可见性延迟，计数断言需重试；
+6. 断 Milvus 后 gRPC 打 `ManagedChannelOrphanWrapper` ERROR（`Previous channel … was not shutdown properly`）属噪音；
+7. 中文文件名进 MinIO 被 sanitize 成下划线（既有行为）。
+
+### 6. 回滚
+
+- 即时：`ai.kb.recycle.enabled=false`（写接口 503）+ `ai.kb.recycle.clean-enabled=false`（停止自动清理）。
+- 配置：`scripts/rag-retrieval-mode.ps1 -Mode reset` / P18 受管块 reset（`rag-gateway.yaml` 回 252 字节）。
+- 代码：`git revert <P18 commit>` → 回 P17 `44909cc`；V9 表与新增列可保留（`clean_state` 有默认值）。
+- 索引补偿：用 `kb_doc_snapshot.object_name` 重推 P17 导入任务。
+
+### 7. 遗留风险
+
+1. 软删语义延续 P3「软删即清索引」，与门禁②「软删仅标记」表述有差异（更强的清理语义，已在 ADR-11 §3 说明）。
+2. 快照只保留文件，回滚需重跑一次向量化（大文档有耗时）。
+3. TTL 首轮默认参数（7 天/50 篇）会立即清理历史过期回收站数据——首次上线需评估存量。
+4. `clean-initial-delay-ms` 仅启动生效；`clean-fixed-delay-ms` 的 `@Scheduled` 周期在启动时固定，热刷新只影响 `/status` 展示值。
+5. 回收站列表按 `deleted_at DESC` 分页，无全文搜索与批量操作。
+6. `kb_id` 对 P17 之前的历史文档为空，按 `kb-{owner}` 兜底判定归属。
+

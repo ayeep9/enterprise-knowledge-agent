@@ -238,3 +238,25 @@ CREATE TABLE IF NOT EXISTS kb_import_task (
   KEY idx_kb_task_trace (trace_id),
   KEY idx_kb_task_kb (kb_id, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='导入任务(P17)';
+
+-- -----------------------------------------------------------------------------
+-- P18：文档版本快照（kb_doc_snapshot；等价于 Flyway V9）
+-- 说明：documents 的 kb_id/clean_state/clean_error/current_version 由 Flyway V9
+--       统一 ALTER 补齐（新装与存量库同路径），此处只建快照表。
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS kb_doc_snapshot (
+  snapshot_id  BIGINT        NOT NULL AUTO_INCREMENT COMMENT '主键',
+  doc_id       BIGINT        NOT NULL COMMENT '文档ID',
+  kb_id        VARCHAR(64)   DEFAULT NULL COMMENT '知识库空间ID',
+  version      INT           NOT NULL COMMENT '版本号',
+  object_name  VARCHAR(1024) NOT NULL COMMENT '快照对象名(MinIO独立路径)',
+  filename     VARCHAR(512)  DEFAULT NULL COMMENT '原始文件名',
+  file_size    BIGINT        DEFAULT NULL COMMENT '文件大小',
+  content_type VARCHAR(128)  DEFAULT NULL COMMENT '内容类型',
+  reason       VARCHAR(32)   DEFAULT NULL COMMENT '生成原因:OVERWRITE/ROLLBACK',
+  created_by   VARCHAR(64)   DEFAULT NULL COMMENT '操作人',
+  created_at   DATETIME(3)   NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  PRIMARY KEY (snapshot_id),
+  KEY idx_kb_snapshot_doc (doc_id, version),
+  KEY idx_kb_snapshot_kb (kb_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='文档版本快照(P18)';

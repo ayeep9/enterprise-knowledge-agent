@@ -57,4 +57,79 @@ public interface DocumentRepository extends JpaRepository<DocEntity, Long> {
      * @return 过期软删文档列表
      */
     List<DocEntity> findByDeletedAtIsNotNullAndDeletedAtBefore(LocalDateTime cutoff);
+
+    // ==========================================================================
+    // P18：知识库回收站 / 版本快照 / 双索引清理状态
+    // ==========================================================================
+
+    /**
+     * P18：按知识库空间查回收站（deleted_at 非空），分页、按删除时间倒序。
+     *
+     * @param kbId     知识库空间 ID
+     * @param pageable 分页
+     * @return 回收站文档
+     */
+    List<DocEntity> findByKbIdAndDeletedAtIsNotNullOrderByDeletedAtDesc(String kbId, Pageable pageable);
+
+    /**
+     * P18：按知识库空间统计回收站数量。
+     *
+     * @param kbId 知识库空间 ID
+     * @return 数量
+     */
+    long countByKbIdAndDeletedAtIsNotNull(String kbId);
+
+    /**
+     * P18：TTL 清理——按删除时间升序取一批过期软删文档（分批硬删）。
+     *
+     * @param cutoff   截止时间
+     * @param pageable 批量上限
+     * @return 过期文档
+     */
+    List<DocEntity> findByDeletedAtIsNotNullAndDeletedAtBeforeOrderByDeletedAtAsc(LocalDateTime cutoff,
+                                                                                  Pageable pageable);
+
+    /**
+     * P18：双索引清理失败、待重试的回收站文档。
+     *
+     * @param cleanState 清理状态（CLEAN_FAILED）
+     * @param pageable   批量上限
+     * @return 待重试文档
+     */
+    List<DocEntity> findByCleanStateAndDeletedAtIsNotNull(String cleanState, Pageable pageable);
+
+    /**
+     * P18：某 owner 在指定知识库空间内的回收站文档（普通用户列表用），分页、按删除时间倒序。
+     *
+     * @param ownerId  上传者
+     * @param kbId     知识库空间 ID
+     * @param pageable 分页
+     * @return 回收站文档
+     */
+    List<DocEntity> findByOwnerIdAndKbIdAndDeletedAtIsNotNullOrderByDeletedAtDesc(String ownerId, String kbId,
+                                                                                 Pageable pageable);
+
+    /**
+     * P18：某 owner 在指定知识库空间内的回收站数量。
+     *
+     * @param ownerId 上传者
+     * @param kbId    知识库空间 ID
+     * @return 数量
+     */
+    long countByOwnerIdAndKbIdAndDeletedAtIsNotNull(String ownerId, String kbId);
+
+    /**
+     * P18：全局回收站总数（status 展示用）。
+     *
+     * @return 软删文档数
+     */
+    long countByDeletedAtIsNotNull();
+
+    /**
+     * P18：按清理状态计数（CLEAN_FAILED 监控用）。
+     *
+     * @param cleanState 清理状态
+     * @return 数量
+     */
+    long countByCleanState(String cleanState);
 }

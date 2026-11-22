@@ -30,4 +30,13 @@ public interface KbImportTaskRepository extends JpaRepository<KbImportTaskEntity
 
     /** 按 owner 分页（普通用户列表）。 */
     Page<KbImportTaskEntity> findByOwnerIdOrderByIdDesc(String ownerId, Pageable pageable);
+
+    /**
+     * P18：按文档 ID + 任务状态集合查任务（判定「文档是否正在导入中」）。
+     *
+     * @param docId    文档 ID
+     * @param statuses 状态集合
+     * @return 任务列表
+     */
+    java.util.List<KbImportTaskEntity> findByDocIdAndStatusIn(Long docId, Collection<ImportTaskStatus> statuses);
 }

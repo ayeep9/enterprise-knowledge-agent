@@ -185,13 +185,73 @@ public class KbImportPipelineService {
         return map;
     }
 
+    /**
+     * 覆盖上传：为已存在文档提交一次新的导入任务（同 docId 覆盖向量，P18 复用）。
+     *
+     * @param file        新文件
+     * @param kbId        知识库空间
+     * @param title       标题
+     * @param user        操作人
+     * @param targetDocId 目标文档 ID（处理器 ensureDoc 复用它，不会新建文档）
+     * @return 任务视图
+     */
+    public ImportTaskVO reimport(MultipartFile file, String kbId, String title, String user, Long targetDocId) {
+        ensureEnabled();
+        String resolved = guard.resolveKbId(kbId, user);
+        return accept(file, resolved, title, user, targetDocId, null);
+    }
+
+    /**
+     * 已存在于 MinIO 的源文件提交导入（P18 版本回滚复用）：
+     * 不再重复上传对象，只建任务并入队，由处理器对同 docId 做增量向量化。
+     *
+     * @param kbId        知识库空间
+     * @param objectName  MinIO 对象名（已存在的源文件/快照物化副本）
+     * @param filename    文件名
+     * @param contentType 内容类型
+     * @param fileSize    文件大小
+     * @param title       标题
+     * @param user        操作人
+     * @param targetDocId 目标文档 ID
+     * @param traceId     链路 ID（空则自动生成）
+     * @return 任务视图
+     */
+    public ImportTaskVO submitExisting(String kbId, String objectName, String filename, String contentType,
+                                       long fileSize, String title, String user, Long targetDocId, String traceId) {
+        ensureEnabled();
+        String resolved = guard.resolveKbId(kbId, user);
+        String trace = traceId == null || traceId.isBlank() ? IdGenerator.traceId() : traceId;
+        KbImportTaskEntity task = newTask(resolved, user, filename, title, trace);
+        task.setDocId(targetDocId);
+        task.setObjectName(objectName);
+        task.setContentType(contentType);
+        task.setFileSize(fileSize);
+        task.setStatus(ImportTaskStatus.UPLOADED);
+        task.setUpdatedAt(LocalDateTime.now());
+        task = taskRepository.save(task);
+        audit.publish(ImportAuditStatus.UPLOADED, user, trace, task.getId(), resolved,
+                "快照/历史源文件提交导入 objectName=" + objectName + " size=" + fileSize, 0L);
+        log.info("[KbImport] 现有对象提交导入 taskId={} kbId={} docId={} object={}",
+                task.getId(), resolved, targetDocId, objectName);
+        dispatch(new ImportTaskMessage(task.getId(), resolved, trace, 0, filename));
+        return ImportTaskVO.from(task);
+    }
+
     /** 单个文件：校验 → 建任务 → MinIO → 入队。 */
     private ImportTaskVO accept(MultipartFile file, String kbId, String title, String user) {
+        return accept(file, kbId, title, user, null, null);
+    }
+
+    /** 单个文件（可指定目标文档与 traceId，供覆盖上传复用）。 */
+    private ImportTaskVO accept(MultipartFile file, String kbId, String title, String user,
+                                Long targetDocId, String traceIdOverride) {
         String filename = file == null || file.getOriginalFilename() == null
                 ? "unnamed" : file.getOriginalFilename();
-        String traceId = IdGenerator.traceId();
+        String traceId = traceIdOverride == null || traceIdOverride.isBlank()
+                ? IdGenerator.traceId() : traceIdOverride;
         String errType = validate(file, filename);
         KbImportTaskEntity task = newTask(kbId, user, filename, title, traceId);
+        task.setDocId(targetDocId);
         if (errType != null) {
             task.setStatus(ImportTaskStatus.FAILED);
             task.setErrorType(errType);

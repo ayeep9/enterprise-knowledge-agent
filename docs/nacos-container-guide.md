@@ -1136,3 +1136,108 @@ docker exec rag-mysql mysql -uroot -proot123456 -D rag --default-character-set=u
 - 队列清理（按需）：`docker exec rag-rabbitmq rabbitmqctl purge_queue rag.kb.import.queue`（同样对 `rag.kb.import.retry.queue` / `rag.kb.import.dlq`）；
 - 代码：`git revert <P17 commit>` → 回 P16 基线 `12a4eee`（`backend/rag-kb` 为纯新增模块，V8 表可保留，不影响其他业务表）；
 - 详见 `docs/adr/ADR-10-kb-async-import-pipeline.md` §12。
+
+## 22. P18 回收站 / 版本快照配置（`ai.kb.recycle.*`，9 键，全部热刷新）
+
+> 作用域：`backend/rag-kb` 的 `KbDocRecycleService`、`KbDocSnapshotService`、`KbRecycleCleanJob`。
+> 对应接口：`/api/kb/recycle/**`、`/api/kb/docs/{docId}/snapshots`、`/api/kb/docs/{docId}/overwrite`。
+> 详细设计见 `docs/adr/ADR-11-kb-recycle-snapshot.md`。
+
+### 22.1 配置键表
+
+| 键 | 默认 | 取值范围 / 约束 | 热刷新 | 说明 |
+|---|---|---|---|---|
+| `ai.kb.recycle.enabled` | true | bool | ✅ | 回收站总开关；false 时写接口 503（code 9999），只读列表保留 |
+| `ai.kb.recycle.snapshot-enabled` | true | bool | ✅ | 版本快照子开关；false 时 `capture` 直接返回 null（覆盖上传不产快照） |
+| `ai.kb.recycle.ttl-seconds` | 604800 | ≥60（clamp） | ✅ | 回收站保留时长，调度按 `deleted_at < now - ttl` 取到期文档 |
+| `ai.kb.recycle.clean-enabled` | true | bool | ✅ | TTL 自动清理开关；false 时调度直接返回 0，不查库 |
+| `ai.kb.recycle.clean-fixed-delay-ms` | 60000 | ≥5000 | ✅ | `fixedDelay`，改后由 Nacos 刷新到 `@Scheduled` 占位符外的 status 展示；实际调度周期以启动时占位符为准，重启后完全生效 |
+| `ai.kb.recycle.clean-initial-delay-ms` | 30000 | ≥1000 | ⚠️ 重启生效 | `initialDelay`，仅在启动时读取 |
+| `ai.kb.recycle.max-batch` | 50 | 1–500（clamp） | ✅ | 单轮硬删上限，同时作为回收站列表 `size` 上限 |
+| `ai.kb.recycle.max-snapshots` | 5 | 1–50（clamp） | ✅ | 单文档快照保留数，超限删最旧（对象 + 行） |
+| `ai.kb.recycle.lock-ttl-seconds` | 300 | ≥30 | ✅ | 清理锁 `rag:lock:kb:recycle:clean` 的 TTL |
+
+环境变量同名映射（`RecycleEnvironmentPostProcessor`，order = `HIGHEST_PRECEDENCE + 30`）：
+
+```text
+AI_KB_RECYCLE_ENABLED / AI_KB_RECYCLE_SNAPSHOT_ENABLED / AI_KB_RECYCLE_TTL_SECONDS
+AI_KB_RECYCLE_CLEAN_ENABLED / AI_KB_RECYCLE_CLEAN_FIXED_DELAY_MS / AI_KB_RECYCLE_CLEAN_INITIAL_DELAY_MS
+AI_KB_RECYCLE_MAX_BATCH / AI_KB_RECYCLE_MAX_SNAPSHOTS / AI_KB_RECYCLE_LOCK_TTL_SECONDS
+```
+
+优先级：**env > Nacos / application.yml > 内置默认值**（默认值以 `addLast` 兜底，不会压住 Nacos）。
+
+### 22.2 Nacos 配置样例（`rag-gateway.yaml`）
+
+```yaml
+ai:
+  kb:
+    recycle:
+      enabled: true
+      snapshot-enabled: true
+      ttl-seconds: 604800
+      clean-enabled: true
+      clean-fixed-delay-ms: 60000
+      clean-initial-delay-ms: 30000
+      max-batch: 50
+      max-snapshots: 5
+      lock-ttl-seconds: 300
+```
+
+> 注意 YAML **不要出现重复顶层 `ai:`**，否则 Nacos 客户端解析时后段会被静默丢弃。网关单进程只 import `rag-gateway.yaml`，分布式 rag-service 独立进程才读 `rag-rag.yaml`。
+
+### 22.3 生效判据
+
+| 动作 | 判据 |
+|---|---|
+| 改任意键 | 日志 `[Nacos Config] Receive Nacos config change` + `Refresh keys changed: [ai.kb.recycle.*]`，随后 `GET /api/kb/recycle/status` 立即反映新值（无需重启） |
+| `enabled=false` | `POST /api/kb/recycle/{docId}` 返回 503 `{"code":9999,"message":"回收站功能已关闭（ai.kb.recycle.enabled=false）"}`；`/status` 中 `enabled=false` |
+| `clean-enabled=false` | 调度不再硬删；日志无 `[KbRecycleJob] 清理完成`；到期文档在回收站内保留（`deleted_at` 不变） |
+| TTL 真清理 | 日志三连：`[DualIndexCleaner] Milvus 向量清理成功 docId=N` → `BM25 索引清理成功 docId=N` → `[KbRecycle] TTL 清理一轮完成 到期=x 成功=y`，随后 `[KbRecycleJob] 清理完成 硬删=y 索引修复=z` |
+| 索引失败 | `documents.clean_state=CLEAN_FAILED` + `clean_error` 记原因；审计 `CLEAN_FAILED`；文档仍在回收站 |
+| 快照上限 | 覆盖上传后 `GET /api/kb/docs/{docId}/snapshots` 条数 ≤ `max-snapshots`（超出删最旧） |
+
+### 22.4 运维命令（PowerShell）
+
+```powershell
+$tok = (Invoke-RestMethod -Method Post -Uri http://127.0.0.1:18180/api/auth/login `
+  -ContentType "application/json" -Headers @{ "X-Device-Fingerprint" = "ops-fp-001" } `
+  -Body (@{ userId = "alice"; password = "rag123456" } | ConvertTo-Json)).data.token
+$h = @{ "X-Auth-Token" = $tok; "X-Device-Fingerprint" = "ops-fp-001" }
+
+# 回收站状态（9 键生效值 + 计数）
+Invoke-RestMethod http://127.0.0.1:18180/api/kb/recycle/status -Headers $h | ConvertTo-Json -Depth 5
+
+# 回收站列表（按知识库空间隔离；ADMIN 可看全量）
+Invoke-RestMethod "http://127.0.0.1:18180/api/kb/recycle?kbId=kb-alice&page=0&size=20" -Headers $h | ConvertTo-Json -Depth 5
+
+# 软删 / 恢复 / 硬删 / 清理重试
+Invoke-RestMethod -Method Post "http://127.0.0.1:18180/api/kb/recycle/174?kbId=kb-alice" -Headers $h | ConvertTo-Json -Depth 5
+Invoke-RestMethod -Method Post "http://127.0.0.1:18180/api/kb/recycle/174/restore?kbId=kb-alice" -Headers $h | ConvertTo-Json -Depth 5
+Invoke-RestMethod -Method Delete "http://127.0.0.1:18180/api/kb/recycle/174?kbId=kb-alice" -Headers $h | ConvertTo-Json -Depth 5
+Invoke-RestMethod -Method Post "http://127.0.0.1:18180/api/kb/recycle/174/clean-retry?kbId=kb-alice" -Headers $h | ConvertTo-Json -Depth 5
+
+# 版本快照 / 覆盖上传 / 回滚
+Invoke-RestMethod "http://127.0.0.1:18180/api/kb/docs/174/snapshots" -Headers $h | ConvertTo-Json -Depth 5
+curl.exe -s -X POST "http://127.0.0.1:18180/api/kb/docs/174/overwrite?kbId=kb-alice" -H "X-Auth-Token: $tok" `
+  -H "X-Device-Fingerprint: ops-fp-001" -F "file=@D:\docs\员工手册-v2.txt"
+Invoke-RestMethod -Method Post "http://127.0.0.1:18180/api/kb/docs/174/snapshots/1/rollback?kbId=kb-alice" -Headers $h | ConvertTo-Json -Depth 5
+
+# 审计（tool_name=kb-recycle，8 类事件）
+docker exec rag-mysql mysql -uroot -prag_root_2026 -D rag_agent --default-character-set=utf8mb4 -e `
+ "SELECT error_type, COUNT(*) FROM agent_tool_audit WHERE tool_name='kb-recycle' GROUP BY error_type;"
+docker exec rag-mysql mysql -uroot -prag_root_2026 -D rag_agent --default-character-set=utf8mb4 -e `
+ "SELECT id, trace_id, user_id, error_type, input_summary, create_time FROM agent_tool_audit WHERE tool_name='kb-recycle' ORDER BY id DESC LIMIT 10;"
+
+# 回收站计数 / 清理失败残留
+docker exec rag-mysql mysql -uroot -prag_root_2026 -D rag_agent -e `
+ "SELECT clean_state, COUNT(*) FROM documents WHERE deleted_at IS NOT NULL GROUP BY clean_state;"
+```
+
+### 22.5 回滚
+
+- **运行期即时**：`ai.kb.recycle.enabled=false`（写接口 503）+ `ai.kb.recycle.clean-enabled=false`（停止自动清理），无需重启；
+- **配置复原**：`scripts/rag-retrieval-mode.ps1 -Mode reset`，或 P18 受管块 reset（`rag-gateway.yaml` 回 252 字节基线，sha1 `e7b743cd35e3`）；
+- **代码回滚**：`git revert <P18 commit>` → 回 P17 基线 `44909cc`；V9 表与 `documents` 新增列可保留（`clean_state` 有默认值 `CLEAN`，旧代码不受影响）；
+- **索引补偿**：已硬删文档用快照对象重推 P17 导入任务（`kb_doc_snapshot.object_name`）即可恢复向量；
+- 详见 `docs/adr/ADR-11-kb-recycle-snapshot.md` §13。

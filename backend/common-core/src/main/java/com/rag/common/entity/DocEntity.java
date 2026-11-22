@@ -69,4 +69,22 @@ public class DocEntity {
     /** 软删除原因（可选备注） */
     @Column(name = "deleted_reason", length = 255)
     private String deletedReason;
+
+    // ===== P18：知识库归属 / 双索引清理状态 / 版本快照 =====
+
+    /** 所属知识库空间（P17 导入链路写入；NULL=历史 P3 文档，业务侧按 kb-{ownerId} 兜底） */
+    @Column(name = "kb_id", length = 64)
+    private String kbId;
+
+    /** 双索引清理状态：CLEAN（Milvus+BM25 无残留）/ CLEAN_FAILED（清理失败，待重试） */
+    @Column(name = "clean_state", length = 16)
+    private String cleanState = "CLEAN";
+
+    /** 清理失败原因（截断，便于运维定位与后台重试） */
+    @Column(name = "clean_error", length = 500)
+    private String cleanError;
+
+    /** 当前版本号（P18 快照/覆盖上传/回滚递增；初始 1） */
+    @Column(name = "current_version")
+    private Integer currentVersion = 1;
 }

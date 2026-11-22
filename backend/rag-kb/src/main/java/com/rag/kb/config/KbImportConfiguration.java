@@ -1,9 +1,12 @@
 package com.rag.kb.config;
 
 import com.rag.kb.pipeline.ImportExceptionClassifier;
+import com.rag.kb.recycle.aspect.KbDocPermissionAspect;
+import com.rag.kb.recycle.audit.RecycleAuditPublisher;
 import com.rag.kb.pipeline.ImportRetryPolicy;
 import com.rag.kb.pipeline.aspect.KbImportPermissionAspect;
 import com.rag.kb.pipeline.aspect.KbSpaceGuard;
+import com.rag.common.repository.DocumentRepository;
 import com.rag.kb.mq.KbImportMqConstants;
 import com.rag.kb.repository.KbImportTaskRepository;
 import org.springframework.amqp.core.Binding;
@@ -41,7 +44,7 @@ import org.springframework.context.annotation.Configuration;
  * ============================================================================
  */
 @Configuration
-@EnableConfigurationProperties(ImportProperties.class)
+@EnableConfigurationProperties({ImportProperties.class, RecycleProperties.class})
 public class KbImportConfiguration {
 
     /**
@@ -76,6 +79,21 @@ public class KbImportConfiguration {
     public KbImportPermissionAspect kbImportPermissionAspect(KbSpaceGuard guard,
                                                              KbImportTaskRepository taskRepository) {
         return new KbImportPermissionAspect(guard, taskRepository);
+    }
+
+    /**
+     * 文档级权限切面（P18：回收站/快照/回滚按 docId 校验 owner/ADMIN 与空间归属）。
+     *
+     * @param documentRepository 文档仓库
+     * @param guard              空间守卫
+     * @param audit              回收站审计
+     * @return 切面
+     */
+    @Bean
+    public KbDocPermissionAspect kbDocPermissionAspect(DocumentRepository documentRepository,
+                                                       KbSpaceGuard guard,
+                                                       RecycleAuditPublisher audit) {
+        return new KbDocPermissionAspect(documentRepository, guard, audit);
     }
 
     /**

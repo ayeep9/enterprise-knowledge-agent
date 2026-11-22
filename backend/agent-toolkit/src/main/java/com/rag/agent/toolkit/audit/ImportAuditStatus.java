@@ -30,7 +30,24 @@ public enum ImportAuditStatus {
     /** 不可重试失败。 */
     FAILED(false),
     /** 越权访问被切面拦截。 */
-    DENIED(false);
+    DENIED(false),
+
+    // ===== P18：知识库回收站 / 版本快照 / 双索引清理（tool_name=kb-recycle） =====
+
+    /** 文档移入回收站（软删）。 */
+    RECYCLED(true),
+    /** 从回收站恢复（含重新向量化）。 */
+    RESTORED(true),
+    /** 彻底删除（元数据+MinIO+向量+BM25 全清）。 */
+    PURGED(true),
+    /** 生成版本快照。 */
+    SNAPSHOT_CREATED(true),
+    /** 回滚到历史版本（触发增量向量化）。 */
+    SNAPSHOT_ROLLBACK(true),
+    /** 双索引清理失败（Milvus/BM25 部分失败，文档标记 CLEAN_FAILED）。 */
+    CLEAN_FAILED(false),
+    /** 双索引清理重试成功。 */
+    CLEAN_RETRY(true);
 
     private final boolean ok;
 

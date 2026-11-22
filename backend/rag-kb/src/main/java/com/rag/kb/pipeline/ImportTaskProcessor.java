@@ -325,6 +325,19 @@ public class ImportTaskProcessor {
             DocEntity existing = documentRepository.findById(task.getDocId()).orElse(null);
             if (existing != null) {
                 existing.setStatus("PROCESSING");
+                // P18：覆盖上传/回滚时源对象可能被替换（如快照物化路径），以任务对象为准
+                if (task.getObjectName() != null) {
+                    existing.setFilePath(task.getObjectName());
+                }
+                if (existing.getKbId() == null || existing.getKbId().isBlank()) {
+                    existing.setKbId(task.getKbId());
+                }
+                if (existing.getCurrentVersion() == null) {
+                    existing.setCurrentVersion(1);
+                }
+                if (existing.getCleanState() == null) {
+                    existing.setCleanState("CLEAN");
+                }
                 return documentRepository.save(existing);
             }
         }
@@ -333,6 +346,9 @@ public class ImportTaskProcessor {
         doc.setFilename(task.getFilename());
         doc.setFilePath(task.getObjectName());
         doc.setOwnerId(task.getOwnerId());
+        doc.setKbId(task.getKbId());
+        doc.setCleanState("CLEAN");
+        doc.setCurrentVersion(1);
         doc.setStatus("PROCESSING");
         doc.setChunkCount(0);
         doc.setCreatedAt(LocalDateTime.now());
