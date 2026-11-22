@@ -1340,3 +1340,118 @@ Invoke-RestMethod -Headers $h -Uri 'http://127.0.0.1:18180/internal/tool-audit/l
 | 代码 | `git revert <P19 commit>` | 回 P18 基线 `1cde06e`；V10 表保留，旧代码忽略成员表（`kb_space.status` 有默认值 `ACTIVE`） |
 
 > 详见 `docs/adr/ADR-12-kb-space-rbac-quota.md` §11。
+---
+
+## 24. P20 混合检索多级缓存（18 键）
+
+> 适用：`RetrievalCacheProperties`（前缀 `ai.kb.retrieval.cache`）。配置优先级：环境变量 `AI_KB_RETRIEVAL_CACHE_*`（addFirst 强制覆盖）> Nacos `rag-gateway.yaml` / `application.yml` > `RetrievalCacheEnvironmentPostProcessor` 内置默认值（addLast）。
+> 生效方式：`@ConfigurationProperties` 重绑定 + 运行期判定，**除 key 前缀/预热线程外全部免重启**（已实测 4~7s 生效）。
+
+### 24.1 键表
+
+| 键 | 默认 | 热生效 | 说明 |
+|---|---|---|---|
+| `ai.kb.retrieval.cache.enabled` | `true` | ✅ | 缓存总开关；`false` → 装饰器 bypass，检索回退 P19；管理接口 503（`code=9999`「检索缓存已关闭」） |
+| `ai.kb.retrieval.cache.l1-enabled` | `true` | ✅ | 本地 Caffeine 层开关 |
+| `ai.kb.retrieval.cache.l2-enabled` | `true` | ✅ | Redis 分布式层开关 |
+| `ai.kb.retrieval.cache.cache-reranked` | `true` | ✅ | 是否缓存「重排后」结果；`false` 且 P8 `rerank-enabled=true` 时装饰器直接跳过（不缓存） |
+| `ai.kb.retrieval.cache.l1-ttl-seconds` | `30` | ✅ | L1 TTL（clamp 1–3600）；变更即重建 Caffeine 实例 |
+| `ai.kb.retrieval.cache.l1-max-entries` | `2000` | ✅ | L1 容量（clamp 16–100000） |
+| `ai.kb.retrieval.cache.l2-ttl-seconds` | `300` | ✅ | L2 TTL（clamp 1–86400） |
+| `ai.kb.retrieval.cache.key-prefix` | `kb:retrieval:` | ⚠️ 需重启 | Redis key 前缀（改后旧缓存不可见，等同清空） |
+| `ai.kb.retrieval.cache.max-result-size` | `20` | ✅ | 结果片数超过该值不写缓存（clamp 1–500） |
+| `ai.kb.retrieval.cache.long-query-max-chars` | `200` | ✅ | 超长 query 不缓存（clamp 8–100000） |
+| `ai.kb.retrieval.cache.blacklist-queries` | `[]` | ✅ | 问句黑名单（**完全匹配**、大小写不敏感、自动 trim）；命中即跳过缓存 |
+| `ai.kb.retrieval.cache.mq-enabled` | `true` | ⚠️ 需重启 | 失效事件走 RabbitMQ 异步；`false` 时同步本地失效（装配期条件） |
+| `ai.kb.retrieval.cache.preheat-enabled` | `true` | ✅ | 预热开关；`false` → `/preheat` 抛「预热能力已关闭」 |
+| `ai.kb.retrieval.cache.preheat-max-queries` | `50` | ✅ | 单次预热 query 上限（clamp 1–500） |
+| `ai.kb.retrieval.cache.preheat-timeout-seconds` | `120` | ✅ | 预热整体超时（clamp 5–3600），超时任务置 FAILED |
+| `ai.kb.retrieval.cache.metrics-enabled` | `true` | ✅ | `false` → 不再向 Micrometer 累加（status 计数仍可读历史值） |
+| `ai.kb.retrieval.cache.audit-enabled` | `true` | ✅ | `false` → 不写 `tool_name=kb-retrieval-cache` 审计 |
+| `ai.kb.retrieval.cache.mq`（拓扑名） | — | — | 交换机 `rag.kb.cache.invalid.exchange` / 队列 `rag.kb.cache.invalid.queue` / rk `cache.invalid`，复用 `kbConnectionFactory` |
+
+### 24.2 发布样例（从 252 字节基线整块替换，不可追加第二段 `ai:`）
+
+```yaml
+rag:
+  meta:
+    config-source: rag-nacos-container
+    published-at: "2026-10-20"
+ai:
+  kb:
+    retrieval:
+      cache:
+        enabled: true
+        l1-enabled: true
+        l2-enabled: true
+        cache-reranked: true
+        l1-ttl-seconds: 30
+        l2-ttl-seconds: 300
+        max-result-size: 20
+        long-query-max-chars: 200
+        blacklist-queries: []
+```
+
+只关 L2 / 加黑名单：
+
+```yaml
+ai:
+  kb:
+    retrieval:
+      cache:
+        l2-enabled: false
+        blacklist-queries:
+          - "报销标准是什么？"
+```
+
+> ⚠️ PowerShell / curl 传中文容易踩编码坑：**先写 UTF-8 文件再整块 publish**，publish 后回读校验 `MATCH`（中文用 `'报销' in content` 判断，控制台显示乱码不代表存储乱码）。
+
+### 24.3 生效判据
+
+1. gateway 日志出现 `Refresh keys changed: [ai.kb.retrieval.cache.*]`；
+2. 行为变化 4~7s 内可观测（pid 不变）：
+   - 同问句第二次 → `[RetrievalCache] L1 命中 ... 耗时Nms`；参数变更 → 新 key 且 `未命中已回源并写缓存 ... paramSig 变化`；
+   - `l1-enabled=false` → 只出现 `L2 命中`；`l1-enabled=false + l2-enabled=false` → `未命中已回源（L1/L2 均已关闭，未写缓存）`；
+   - `max-result-size=1` + 结果 5 片 → status `misses` 与 `skipped` 同步增长、`writes` 不变；
+   - 长 query（> `long-query-max-chars`）或黑名单问句 → `skipped` 增长、无缓存日志；
+   - `enabled=false` → 无任何 `[RetrievalCache]` 日志、计数不增长、写接口 503；
+3. 失效侧：`grep '\[RetrievalCache\] (文档级失效|空间级失效|失效执行)'` 可见
+   `文档级失效 scope=.. docId=.. L1=1 L2=1` 与 `失效执行 origin=mq`；
+4. 审计：`GET /internal/tool-audit/list?toolName=kb-retrieval-cache` 可见
+   `INVALIDATE_SPACE` / `INVALIDATE_ALL` / `PREHEAT_SUBMIT` / `PREHEAT_FAILED`（含 kbId + traceId）。
+
+### 24.4 PowerShell 运维命令
+
+```powershell
+$addr = if ($env:NACOS_DOCKER_ADDR) { $env:NACOS_DOCKER_ADDR } else { '127.0.0.1:18848' }
+$h = @{ 'X-Auth-Token' = $env:RAG_USER_TOKEN; 'X-Device-Fingerprint' = 'ops-1' }
+
+# 缓存状态与命中率
+Invoke-RestMethod -Headers $h -Uri 'http://127.0.0.1:18180/api/kb/retrieval-cache/status'
+
+# 清空单空间 / 全局（需空间 ADMIN/OWNER / 平台管理员）
+Invoke-RestMethod -Method Post -Headers $h -Uri 'http://127.0.0.1:18180/api/kb/retrieval-cache/invalidate?kbId=kb-alice&reason=manual'
+Invoke-RestMethod -Method Post -Headers $h -Uri 'http://127.0.0.1:18180/api/kb/retrieval-cache/invalidate-all'
+
+# 预热（body = query 数组）
+Invoke-RestMethod -Method Post -Headers $h -ContentType 'application/json' -Body '["请假的流程是什么？"]' `
+  -Uri 'http://127.0.0.1:18180/api/kb/retrieval-cache/preheat?kbId=kb-alice'
+Invoke-RestMethod -Headers $h -Uri 'http://127.0.0.1:18180/api/kb/retrieval-cache/preheat/ph-xxxxxxx'
+
+# Redis 侧核对
+docker exec rag-redis redis-cli -a ragredis2026 --no-auth-warning --scan --pattern 'kb:retrieval:v1:*'
+docker exec rag-redis redis-cli -a ragredis2026 --no-auth-warning ZCARD 'kb:retrieval:docidx:157'
+```
+
+### 24.5 回滚
+
+| 层 | 操作 | 效果 |
+|---|---|---|
+| 灰度（优先） | `ai.kb.retrieval.cache.enabled=false` | 装饰器 bypass，检索回 P19（免重启，已实测） |
+| 灰度 | `cache-reranked=false` | 重排开启时不缓存（保留代码，退化为「不缓存重排结果」） |
+| 灰度 | `l1-enabled=false` / `l2-enabled=false` | 单层下线 |
+| 配置 | `scripts/rag-retrieval-mode.ps1 -Mode reset` | `rag-gateway.yaml` 回 252 字节基线（sha1 `e7b743cd35e3`） |
+| 代码 | `git revert <P20 commit>` | 回 P19 基线 `4dfba8d`；无新增 DB 表，无需数据清理 |
+| 缓存清理 | `/invalidate-all` 或 Redis SCAN+DEL | 清空 `kb:retrieval:*` |
+
+> 详见 `docs/adr/ADR-13-kb-retrieval-cache.md` §10。

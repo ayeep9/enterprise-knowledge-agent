@@ -15,6 +15,7 @@ import com.rag.kb.recycle.audit.RecycleAuditPublisher;
 import com.rag.kb.recycle.dto.RecycleItemVO;
 import com.rag.kb.repository.KbImportTaskRepository;
 import com.rag.kb.repository.KbDocSnapshotRepository;
+import com.rag.kb.retrieval.cache.event.CacheInvalidationPublisher;
 import com.rag.kb.space.KbQuotaService;
 import com.rag.kb.space.aspect.RequireKbRole;
 import com.rag.kb.space.rbac.KbRole;
@@ -74,6 +75,9 @@ public class KbDocRecycleService {
 
     /** P19：空间配额服务（可选注入，缺失时不做配额校验，保持 P18 行为）。 */
     private KbQuotaService quotaService;
+
+    /** P20：检索缓存失效发布器（可选注入，缺失时跳过失效，不阻断业务）。 */
+    private CacheInvalidationPublisher cacheInvalidationPublisher;
 
     private final AtomicLong purgedTotal = new AtomicLong();
     private final AtomicLong cleanRetryTotal = new AtomicLong();
@@ -167,6 +171,34 @@ public class KbDocRecycleService {
     }
 
     /**
+     * P20：缓存失效发布器 setter 注入（保持 P18/P19 构造器签名与既有单测不变）。
+     *
+     * @param publisher 缓存失效发布器
+     */
+    @Autowired(required = false)
+    public void setCacheInvalidationPublisher(CacheInvalidationPublisher publisher) {
+        this.cacheInvalidationPublisher = publisher;
+    }
+
+    /**
+     * P20：文档级检索缓存失效（软删/恢复/硬删/覆盖/回滚 → 该文档关联 key 全部失效）。
+     *
+     * @param kbId   知识库空间
+     * @param docId  文档 ID
+     * @param reason 失效原因（进日志与 MQ 事件）
+     */
+    private void invalidateCache(String kbId, long docId, String reason) {
+        if (cacheInvalidationPublisher == null || kbId == null || kbId.isBlank()) {
+            return;
+        }
+        try {
+            cacheInvalidationPublisher.publishDoc(kbId, docId, reason, "kb-recycle");
+        } catch (Exception e) {
+            log.warn("[RetrievalCache] 文档级失效发布失败（不影响业务） docId={} err={}", docId, e.getMessage());
+        }
+    }
+
+    /**
      * 软删除：文档移入回收站（同时清理 Milvus/BM25，检索立即不命中）。
      *
      * @param docId  文档 ID
@@ -204,6 +236,7 @@ public class KbDocRecycleService {
                 "title=" + latest.getTitle() + ",chunks=" + latest.getChunkCount(),
                 System.currentTimeMillis() - start);
         log.info("[KbRecycle] 文档已移入回收站 docId={} kbId={} operator={}", docId, space, userId);
+        invalidateCache(space, docId, "DOC_RECYCLED");
         return RecycleItemVO.from(latest);
     }
 
@@ -245,6 +278,7 @@ public class KbDocRecycleService {
                 "title=" + latest.getTitle() + ",chunks=" + latest.getChunkCount(),
                 System.currentTimeMillis() - start);
         log.info("[KbRecycle] 文档已从回收站恢复 docId={} kbId={} operator={}", docId, space, userId);
+        invalidateCache(space, docId, "DOC_RESTORED");
         return RecycleItemVO.from(latest);
     }
 
@@ -348,6 +382,7 @@ public class KbDocRecycleService {
         result.put("traceId", traceId);
         log.info("[KbRecycle] 覆盖上传已提交 docId={} snapshotId={} taskId={}",
                 docId, snapshot == null ? null : snapshot.getSnapshotId(), task == null ? null : task.taskId());
+        invalidateCache(space, docId, "DOC_OVERWRITE");
         return result;
     }
 
@@ -405,6 +440,7 @@ public class KbDocRecycleService {
         result.put("traceId", traceId);
         log.info("[KbRecycle] 版本回滚已提交 docId={} snapshotId={} version={} taskId={}",
                 docId, snapshotId, materialized.version(), task == null ? null : task.taskId());
+        invalidateCache(space, docId, "DOC_ROLLBACK");
         return result;
     }
 
@@ -530,6 +566,7 @@ public class KbDocRecycleService {
                 System.currentTimeMillis() - start);
         log.info("[KbRecycle] 文档已彻底删除 docId={} kbId={} snapshots={} operator={}",
                 docId, kbId, snapshots, user);
+        invalidateCache(kbId, docId, "DOC_PURGED");
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("docId", docId);
         result.put("kbId", kbId);

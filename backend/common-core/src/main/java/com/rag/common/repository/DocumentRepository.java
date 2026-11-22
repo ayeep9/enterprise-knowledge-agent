@@ -162,4 +162,29 @@ public interface DocumentRepository extends JpaRepository<DocEntity, Long> {
      * @return 文档列表
      */
     List<DocEntity> findByKbIdAndDeletedAtIsNull(String kbId);
+
+    // ==========================================================================
+    // P20：检索缓存（空间归属反查 / 预热可见集）
+    // ==========================================================================
+
+    /**
+     * P20：反查一组 doc_id 所属的知识库空间（去重）。
+     * <p>检索入口只有 visibleDocIds、没有 kbId，缓存 key 的「空间段」由本查询推导：
+     * 单空间 → 直接用该 kbId；多空间 → 合成 multi-&lt;sha8&gt;。不区分是否软删，
+     * 因为软删文档在命中水合阶段会被丢弃，且 key 里另有可见集哈希兜底。</p>
+     *
+     * @param docIds 可见 doc_id 集合
+     * @return 去重后的 kbId 列表
+     */
+    @Query("SELECT DISTINCT d.kbId FROM DocEntity d WHERE d.docId IN :docIds")
+    List<String> findDistinctKbIdsByDocIdIn(@Param("docIds") Collection<Long> docIds);
+
+    /**
+     * P20：某知识库空间内全部「未删除」文档 ID（预热任务的可见集来源）。
+     *
+     * @param kbId 知识库空间 ID
+     * @return doc_id 列表
+     */
+    @Query("SELECT d.docId FROM DocEntity d WHERE d.kbId = :kbId AND d.deletedAt IS NULL")
+    List<Long> findDocIdsByKbIdAndDeletedAtIsNull(@Param("kbId") String kbId);
 }

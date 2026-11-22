@@ -43,6 +43,9 @@ public class MilvusVectorStore {
     /** 配置 */
     private final MilvusProperties props;
 
+    /** P20 缓存水合：单次批量反查的 docId 上限（防超长 filter 表达式）。 */
+    private static final int HYDRATE_MAX_DOC_IDS = 256;
+
     /**
      * Spring 构造注入。
      *
@@ -166,6 +169,54 @@ public class MilvusVectorStore {
         List<ChunkRow> out = new ArrayList<>(uniq.values());
         log.info("[MilvusVectorStore] 反查全部切片 {} 片（去重后，用于 BM25 重建）", out.size());
         return out;
+    }
+
+    /**
+     * P20：按 doc_id 集合批量反查切片正文（缓存命中水合的第二来源）。
+     * <p>仅当 BM25 内存索引里缺该片（持久化关闭 / 重启后未加载 / 索引未覆盖）时才调用，
+     * 属于兜底路径，不做分页（单次上限 {@link #HYDRATE_MAX_DOC_IDS} 个 docId）。</p>
+     *
+     * @param docIds 文档 ID 集合
+     * @return 切片行（vector=null）
+     */
+    public List<ChunkRow> queryChunksByDocIds(java.util.Collection<Long> docIds) {
+        if (docIds == null || docIds.isEmpty()) {
+            return List.of();
+        }
+        List<Long> ids = new ArrayList<>(docIds).stream().distinct().limit(HYDRATE_MAX_DOC_IDS).toList();
+        StringBuilder filter = new StringBuilder("doc_id in [");
+        for (int i = 0; i < ids.size(); i++) {
+            if (i > 0) {
+                filter.append(',');
+            }
+            filter.append(ids.get(i));
+        }
+        filter.append(']');
+        Map<String, ChunkRow> uniq = new LinkedHashMap<>();
+        QueryResp resp = client.query(QueryReq.builder()
+                .databaseName(props.getDatabase())
+                .collectionName(props.getCollection())
+                .filter(filter.toString())
+                .outputFields(List.of("doc_id", "chunk_index", "content", "title"))
+                .limit(16384L)
+                .build());
+        List<QueryResp.QueryResult> results = resp == null ? null : resp.getQueryResults();
+        if (results == null) {
+            return List.of();
+        }
+        for (QueryResp.QueryResult qr : results) {
+            Map<String, Object> e = qr.getEntity();
+            if (e == null) {
+                continue;
+            }
+            long docId = asLong(e.get("doc_id"));
+            int idx = asInt(e.get("chunk_index"));
+            uniq.putIfAbsent(docId + ":" + idx, new ChunkRow(docId, idx,
+                    String.valueOf(e.getOrDefault("content", "")),
+                    String.valueOf(e.getOrDefault("title", "")), null));
+        }
+        log.info("[MilvusVectorStore] 缓存水合反查 docIds={} 命中{}片", ids.size(), uniq.size());
+        return new ArrayList<>(uniq.values());
     }
 
     /**

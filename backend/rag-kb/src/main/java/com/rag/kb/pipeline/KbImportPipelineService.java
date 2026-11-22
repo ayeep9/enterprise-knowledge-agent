@@ -25,6 +25,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -91,6 +92,7 @@ public class KbImportPipelineService {
     public KbImportPipelineService(ImportProperties props, KbSpaceGuard guard,
                                    KbImportTaskRepository taskRepository, MinioClient minioClient,
                                    MinioProperties minioProperties,
+                                   @Qualifier("kbImportRabbitTemplate")
                                    ObjectProvider<RabbitTemplate> rabbitTemplateProvider,
                                    ImportTaskProcessor processor, ImportAuditPublisher audit) {
         this.props = props;

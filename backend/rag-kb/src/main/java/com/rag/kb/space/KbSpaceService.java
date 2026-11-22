@@ -8,6 +8,7 @@ import com.rag.kb.entity.KbSpaceEntity;
 import com.rag.kb.entity.KbSpaceMemberEntity;
 import com.rag.kb.repository.KbSpaceMemberRepository;
 import com.rag.kb.repository.KbSpaceRepository;
+import com.rag.kb.retrieval.cache.event.CacheInvalidationPublisher;
 import com.rag.kb.space.aspect.RequireKbRole;
 import com.rag.kb.space.audit.SpaceAuditEvent;
 import com.rag.kb.space.audit.SpaceAuditPublisher;
@@ -15,6 +16,7 @@ import com.rag.kb.space.rbac.KbRbacService;
 import com.rag.kb.space.rbac.KbRole;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -55,6 +57,36 @@ public class KbSpaceService {
     private final SpaceAuditPublisher audit;
 
     private final DocumentRepository documentRepository;
+
+    /** P20：检索缓存失效发布器（可选注入；停用/删除空间时批量清空该空间缓存）。 */
+    private CacheInvalidationPublisher cacheInvalidationPublisher;
+
+    /**
+     * P20：缓存失效发布器 setter 注入（保持 P19 构造器签名与既有单测不变）。
+     *
+     * @param publisher 缓存失效发布器
+     */
+    @Autowired(required = false)
+    public void setCacheInvalidationPublisher(CacheInvalidationPublisher publisher) {
+        this.cacheInvalidationPublisher = publisher;
+    }
+
+    /**
+     * P20：空间级缓存失效（停用/软删空间 → 该空间全部检索缓存失效）。
+     *
+     * @param kbId   空间 ID
+     * @param reason 失效原因
+     */
+    private void invalidateSpaceCache(String kbId, String reason) {
+        if (cacheInvalidationPublisher == null || kbId == null || kbId.isBlank()) {
+            return;
+        }
+        try {
+            cacheInvalidationPublisher.publishScope(kbId, reason, "kb-space");
+        } catch (Exception e) {
+            log.warn("[RetrievalCache] 空间级失效发布失败（不影响业务） kbId={} err={}", kbId, e.getMessage());
+        }
+    }
 
     /**
      * Spring 构造注入。
@@ -198,6 +230,7 @@ public class KbSpaceService {
         audit.publish(SpaceAuditEvent.SPACE_DISABLED, userId, traceId, space.getKbId(),
                 rbac.roleOf(space.getKbId(), userId).name(), space.getName(), "状态 " + previous + " -> DISABLED");
         log.info("[KbSpace] 空间停用 kbId={} by={}", space.getKbId(), userId);
+        invalidateSpaceCache(space.getKbId(), "SPACE_DISABLED");
         return view(space, rbac.roleOf(space.getKbId(), userId));
     }
 
@@ -250,6 +283,7 @@ public class KbSpaceService {
         audit.publish(SpaceAuditEvent.SPACE_DELETED, userId, traceId, space.getKbId(), KbRole.OWNER.name(),
                 space.getName(), "空间软删除，回收站文档保留待 TTL 清理");
         log.info("[KbSpace] 空间软删除 kbId={} by={}", space.getKbId(), userId);
+        invalidateSpaceCache(space.getKbId(), "SPACE_DELETED");
         return view(space, KbRole.OWNER);
     }
 

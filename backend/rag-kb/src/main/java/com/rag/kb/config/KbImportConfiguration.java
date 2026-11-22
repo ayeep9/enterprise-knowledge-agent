@@ -277,7 +277,7 @@ public class KbImportConfiguration {
         @Bean
         public RabbitTemplate kbImportRabbitTemplate(
                 @Qualifier("kbConnectionFactory") ConnectionFactory connectionFactory,
-                Jackson2JsonMessageConverter converter) {
+                @Qualifier("kbImportMessageConverter") Jackson2JsonMessageConverter converter) {
             RabbitTemplate template = new RabbitTemplate(connectionFactory);
             template.setMessageConverter(converter);
             return template;
@@ -293,7 +293,7 @@ public class KbImportConfiguration {
         @Bean
         public SimpleRabbitListenerContainerFactory kbImportListenerContainerFactory(
                 @Qualifier("kbConnectionFactory") ConnectionFactory connectionFactory,
-                Jackson2JsonMessageConverter converter) {
+                @Qualifier("kbImportMessageConverter") Jackson2JsonMessageConverter converter) {
             SimpleRabbitListenerContainerFactory factory = new SimpleRabbitListenerContainerFactory();
             factory.setConnectionFactory(connectionFactory);
             factory.setMessageConverter(converter);

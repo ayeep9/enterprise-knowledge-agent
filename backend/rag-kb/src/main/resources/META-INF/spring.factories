@@ -1,2 +1,3 @@
 org.springframework.boot.env.EnvironmentPostProcessor=\
-com.rag.kb.config.ImportEnvironmentPostProcessor
+com.rag.kb.config.ImportEnvironmentPostProcessor,\
+com.rag.kb.config.RetrievalCacheEnvironmentPostProcessor

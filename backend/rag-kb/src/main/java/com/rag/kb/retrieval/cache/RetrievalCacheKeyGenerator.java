@@ -1,0 +1,196 @@
+package com.rag.kb.retrieval.cache;
+
+import com.rag.kb.config.RetrievalCacheProperties;
+import com.rag.rag.retrieve.RetrievalParams;
+import org.springframework.stereotype.Component;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+/**
+ * ============================================================================
+ * 检索缓存 Key 生成器 RetrievalCacheKeyGenerator（P20）
+ * ----------------------------------------------------------------------------
+ * key 结构（硬约束 2：跨空间、跨参数、跨权限不串缓存）：
+ *
+ *   {prefix}v1:{kbScope}:{paramSig}:{queryHash}:{visibleHash}
+ *
+ *   - kbScope     ：知识库空间（单空间=kbId；多空间=multi-<sha8>；无可见文档=none）
+ *   - paramSig    ：检索参数指纹（hybrid / 双路 topK / 融合策略与权重 / RRF k / 重排开关与模型）
+ *   - queryHash   ：query 归一化（去首尾空白、连续空白折叠、小写）后的 sha256-16
+ *   - visibleHash ：可见 doc_id 集合排序后 sha256-12
+ *
+ * 为什么 key 里必须带 visibleHash：本项目的权限过滤发生在「检索过程中」
+ * （向量 filter 下推 + BM25 内存过滤），而不是检索后二次过滤，因此不同可见集
+ * 若共用 key 会把 A 可见的片段返回给 B —— 这是权限泄漏，必须隔离。
+ * 同一用户/同一权限快照的重复问句仍然命中；权限变化自然换 key。
+ * ============================================================================
+ */
+@Component
+public class RetrievalCacheKeyGenerator {
+
+    /** key 版本段（结构变更时提升，老缓存自然失效）。 */
+    public static final String KEY_VERSION = "v1";
+
+    /** 空间标识：无可见文档。 */
+    public static final String SCOPE_NONE = "none";
+
+    private final RetrievalCacheProperties properties;
+
+    /**
+     * 构造注入。
+     *
+     * @param properties 缓存配置
+     */
+    public RetrievalCacheKeyGenerator(RetrievalCacheProperties properties) {
+        this.properties = properties;
+    }
+
+    /**
+     * 生成缓存 key。
+     *
+     * @param kbScope       知识库空间标识（见 {@link #scopeOf(String, Collection)}）
+     * @param query         用户问题
+     * @param visibleDocIds 当前可见 doc_id 集合
+     * @param params        检索参数快照
+     * @return 完整 key
+     */
+    public String generate(String kbScope, String query, Set<Long> visibleDocIds, RetrievalParams params) {
+        return properties.effectiveKeyPrefix() + KEY_VERSION + ":"
+                + normalizeScope(kbScope) + ":"
+                + paramSignature(params) + ":"
+                + queryHash(query) + ":"
+                + visibleHash(visibleDocIds);
+    }
+
+    /**
+     * 空间标识计算：单空间=kbId；多空间=multi-<sha8>；空集合=none。
+     *
+     * @param kbId  单空间时已知的 kbId（可为 null）
+     * @param kbIds 可见文档所属空间集合
+     * @return 空间标识
+     */
+    public String scopeOf(String kbId, Collection<String> kbIds) {
+        List<String> cleaned = new ArrayList<>();
+        if (kbIds != null) {
+            for (String k : kbIds) {
+                if (k != null && !k.isBlank()) {
+                    String v = k.trim();
+                    if (!cleaned.contains(v)) {
+                        cleaned.add(v);
+                    }
+                }
+            }
+        }
+        if (cleaned.isEmpty()) {
+            return kbId == null || kbId.isBlank() ? SCOPE_NONE : kbId.trim();
+        }
+        if (cleaned.size() == 1) {
+            return cleaned.get(0);
+        }
+        cleaned.sort(String::compareTo);
+        return "multi-" + sha(String.join(",", cleaned), 8);
+    }
+
+    /**
+     * 检索参数指纹（门禁①：topN / RRF 权重改动 → key 变化）。
+     *
+     * @param params 参数快照（null 视为空指纹）
+     * @return sha256-12
+     */
+    public String paramSignature(RetrievalParams params) {
+        if (params == null) {
+            return sha("null", 12);
+        }
+        String canonical = "h" + params.hybridEnabled()
+                + "|v" + params.vectorTopK()
+                + "|b" + params.bm25TopK()
+                + "|f" + params.fusionStrategy()
+                + "|k" + params.rrfK()
+                + "|a" + params.alpha()
+                + "|e" + params.beta()
+                + "|r" + params.rerankEnabled()
+                + "|m" + params.rerankModel()
+                + "|n" + params.rerankTopN()
+                + "|c" + params.rerankMaxCandidates();
+        return sha(canonical, 12);
+    }
+
+    /**
+     * query 归一化哈希（去首尾空白、连续空白折叠、小写）。
+     *
+     * @param query 原始问题
+     * @return sha256-16
+     */
+    public String queryHash(String query) {
+        String q = query == null ? "" : query.trim().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+        return sha(q, 16);
+    }
+
+    /**
+     * 可见集哈希（排序后拼接，集合顺序无关）。
+     *
+     * @param visibleDocIds 可见 doc_id 集合
+     * @return sha256-12
+     */
+    public String visibleHash(Set<Long> visibleDocIds) {
+        if (visibleDocIds == null || visibleDocIds.isEmpty()) {
+            return sha("empty", 12);
+        }
+        List<Long> ids = new ArrayList<>(visibleDocIds);
+        ids.sort(Long::compareTo);
+        StringBuilder sb = new StringBuilder(ids.size() * 8);
+        for (Long id : ids) {
+            sb.append(id).append(',');
+        }
+        return sha(sb.toString(), 12);
+    }
+
+    /**
+     * 是否属于某空间前缀（空间级失效用）。
+     *
+     * @param key   缓存 key
+     * @param scope 空间标识
+     * @return true=属于该空间
+     */
+    public boolean belongsToScope(String key, String scope) {
+        if (key == null || scope == null || scope.isBlank()) {
+            return false;
+        }
+        return key.startsWith(properties.effectiveKeyPrefix() + KEY_VERSION + ":" + normalizeScope(scope) + ":");
+    }
+
+    /**
+     * 空间级前缀（SCAN MATCH 用）。
+     *
+     * @param scope 空间标识
+     * @return 前缀
+     */
+    public String scopePrefix(String scope) {
+        return properties.effectiveKeyPrefix() + KEY_VERSION + ":" + normalizeScope(scope) + ":";
+    }
+
+    /** 空/null 空间标识归一。 */
+    private String normalizeScope(String scope) {
+        return scope == null || scope.isBlank() ? SCOPE_NONE : scope.trim();
+    }
+
+    /** sha256 截断十六进制。 */
+    static String sha(String raw, int len) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest((raw == null ? "" : raw).getBytes(StandardCharsets.UTF_8));
+            String hex = HexFormat.of().formatHex(digest);
+            return hex.length() <= len ? hex : hex.substring(0, len);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 不可用", e);
+        }
+    }
+}

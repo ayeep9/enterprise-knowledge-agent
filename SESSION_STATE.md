@@ -24,6 +24,7 @@
 > 2026-11-22 九追加（P18）：**知识库文档回收站 + 版本快照 + Milvus/BM25 双索引原子清理 + TTL 自动清理 + 删除审计闭环**（`documents` 扩 `kb_id/clean_state/clean_error/current_version` 四列 + 新表 `kb_doc_snapshot`（Flyway **V9**）；硬删改走 `DualIndexCleaner` 成对判定——Milvus/BM25 任一失败即 `clean_state=CLEAN_FAILED` + 保留元数据 + `POST /api/kb/recycle/{docId}/clean-retry` 可重试，不再留脏索引；覆盖上传自动生成 MinIO 快照并支持 `rollback`（回滚只换文件快照、复用 P17 流水线增量向量化）；`KbRecycleCleanJob` 按 `ai.kb.recycle.ttl-seconds` 定时硬删到期回收站文档（Redis 锁串行 + `max-batch` 限批）；`@RequireKbDocOwner` + `KbSpaceGuard` 做 owner/ADMIN + 跨库拦截；`ImportAuditStatus` 扩 7 事件、`tool_name=kb-recycle` 落 `agent_tool_audit`（traceId 贯穿）；9 键 `ai.kb.recycle.*` Nacos 热刷新；**610 测试全绿**（565 + 45 新增），软删/恢复/双索引/快照/回滚/TTL/权限/审计门禁①–⑦全过），详见 docs/adr/ADR-11-kb-recycle-snapshot.md 与 docs/nacos-container-guide.md §22。
 
 > 2026-11-22 十追加（P19）：**知识库空间管理 + 成员权限 RBAC + 空间配额 + 空间审计闭环**（`kb_space` 扩 status/description/updated_at/deleted_at/deleted_by + 新表 `kb_space_member`/`kb_space_quota`（Flyway **V10**，存量 owner 自动迁移为 OWNER 成员）；四角色 OWNER/ADMIN/EDITOR/READER 层级判定 + `@RequireKbRole` 注解与 `KbRbacAspect`，P17/P18 旧切面在 `rbac-enabled=true` 时内部委派 RBAC、false 时回退旧 owner 逻辑；空间生命周期 创建/编辑/停用/启用/软删（有未删文档拒删 `code=2015`），停用空间写 403、读按 `read-allowed-when-disabled`；配额三指标（文档数/切片数/存储字节）在上传与恢复入口拦截（超限 `code=2011`），指标由 MySQL+Milvus+MinIO 聚合（`storageSource=minio/task-fallback/none`）；12 键 `ai.kb.space.*` Nacos 热生效（含 `disabled-spaces` 灰度禁用）；空间事件统一 `tool_name=kb-space` 落 `agent_tool_audit`；**681 测试全绿**（610 + 71 新增），E2E 10/10、SSE/工具/检索零回归），详见 docs/adr/ADR-12-kb-space-rbac-quota.md 与 docs/nacos-container-guide.md §23。
+> 2026-11-22 十一追加（P20）：**混合检索链路多级缓存（L1 Caffeine + L2 Redis）+ 文档/空间粒度精准失效 + 后台预热 + 命中率指标埋点 + 灰度开关闭环**（`backend/rag-kb` 新增 `retrieval/cache` 包：`RetrievalCacheAspect` 以 `@Around` 切 `HybridRetriever#retrieve`，装饰器包装 L1→L2→回源，检索业务代码零改动；key = `kb:retrieval:v1:{scope}:{paramSig}:{queryHash}:{visibleHash}`，绑定空间、15 个检索参数与**权限可见集**（同问句不同权限不串缓存，避免越权）；缓存只存分片元数据，命中后按 (docId,chunkIndex) 从 BM25/Milvus 重新水合正文；失效走 `rag.kb.cache.invalid.*` MQ 异步（导入成功/覆盖上传/快照回滚/回收站/恢复/硬删/空间停用删除/手动），倒排按全局 docId 建（修正初版按 (scope,docId) 分片导致失效命中 0 条）；预热状态存 Redis 不建表；Micrometer `kb.retrieval.cache.*` 指标 + `/api/kb/retrieval-cache/{status,invalidate,invalidate-all,preheat,preheat/{taskId}}`（RBAC ADMIN/OWNER，READER 403）；18 键 `ai.kb.retrieval.cache.*` Nacos 热生效；**728 测试全绿**（681 + 47 新增），E2E 10/10），详见 docs/adr/ADR-13-kb-retrieval-cache.md 与 docs/nacos-container-guide.md §24。
 
 ---
 
@@ -82,6 +83,7 @@
     - **P17 基线（2026-11-22）**：新增独立模块 **backend/rag-kb**（包根 `com.rag.kb`；包名不能用 `import` 关键字，故流水线包为 `com.rag.kb.pipeline`），依赖 rag-service 的 `DocParser/TextChunker/IngestDedupService/EmbeddingClient/MilvusVectorStore/Bm25Index` 自行编排（**不调用 private 的 DocService.reindexFromMinio、不改检索链路**）。表 `kb_space`（kb_id PK / name / owner_id）与 `kb_import_task`（status/error_type/error_msg/retry_count/doc_id/chunk_total/chunk_done/trace_id，Flyway **V8** 落在 `backend/gateway-service/src/main/resources/db/migration`）。MQ：`rag.kb.import.exchange → rag.kb.import.queue`，重试 `rag.kb.import.retry.exchange/queue`（DLX 回主队列、退避用**消息级 TTL** `expiration`，改退避无需重建队列），死信 `rag.kb.import.dlx/dlq`（无消费者、消息保留、人工重推时 retryCount 归零）。gateway 全局 `exclude RabbitAutoConfiguration`，故 `KbImportMqConfiguration` 必须自建 `EnableRabbit` + `RabbitAdmin`；转换器加 `setTrustedPackages`。异常分类 `ImportExceptionClassifier` **全 cause 链扫描**（任一层 `ImportNonRetryableException` / `BizException(DOC_PARSE_FAILED|BAD_REQUEST|FILE_*)` / `IllegalArgumentException` → 不可重试），退避 `retryBackoffMs << (attempt-1)` 封顶 `maxBackoffMs`。权限：`KbSpaceGuard` + `RequireKbOwner`（参数名定位，rag-kb 单独开 `-parameters`），越权抛 `KbAccessDeniedException`，`KbImportExceptionHandler` 必须 `Order(HIGHEST_PRECEDENCE)` 才不被 `GlobalExceptionHandler` 抢走（403/1003）。审计复用 `agent_tool_audit`（tool_name=`kb-import`，errorType 为 `ImportAuditStatus` 事件名）。12 键 `ai.kb.import.*`（enabled / mq-enabled / listener-auto-startup / allowed-extensions / max-file-size-bytes / max-batch-count / max-concurrent-tasks / max-retry / retry-backoff-ms / max-backoff-ms / dead-letter-enabled / max-page-size）Nacos 热生效，其中 mq-enabled 与 listener-auto-startup 因 `ConditionalOnProperty` 需重启。**测试基线 565**（513 + 52）。详见 docs/adr/ADR-10-kb-async-import-pipeline.md、docs/nacos-container-guide.md §21。
     - **P18 基线（2026-11-22）**：`backend/rag-kb` 新增 `recycle`（KbDocRecycleService / KbDocSnapshotService / audit.RecycleAuditPublisher / aspect.RequireKbDocOwner+KbDocPermissionAspect / dto）、`index.DualIndexCleaner`（Milvus+BM25 成对清理，`CleanResult(vectorOk,bm25Ok,error)`）、`schedule.KbRecycleCleanJob`（`@Scheduled(fixedDelayString="${ai.kb.recycle.clean-fixed-delay-ms:60000}")` + `LockService.callWithLock("rag:lock:kb:recycle:clean")`）、`config.RecycleProperties/RecycleEnvironmentPostProcessor`（order=MIN+30）、`entity.KbDocSnapshotEntity`+`repository.KbDocSnapshotRepository`；gateway `com.rag.gateway.kb.KbDocRecycleController`（`/api/kb/recycle/**`、`/api/kb/docs/{docId}/snapshots`、`/overwrite`）。V9 迁移 `backend/gateway-service/src/main/resources/db/migration/V9__kb_doc_snapshot_recycle.sql`：`documents` ADD `kb_id`/`clean_state DEFAULT 'CLEAN'`/`clean_error`/`current_version DEFAULT 1` + `idx_documents_kb`，建 `kb_doc_snapshot`。**软删语义延续 P3：软删即清 Milvus+BM25**（检索自然不命中，故「软删仅标记」口径以更强语义满足），成对判定与 `CLEAN_FAILED` 落在硬删/清理链路。`KbDocPermissionAspect` 只走 `@Bean` 装配（防双代理）。硬删顺序：`DualIndexCleaner` → `KbDocSnapshotService.purgeAll` → `DocService.purge(docId, null)` → 审计 `PURGED`；TTL 调度每轮 `purgeExpiredBatch()+retryCleanBatch()`。9 键 `ai.kb.recycle.*`（enabled / snapshot-enabled / ttl-seconds / clean-enabled / clean-fixed-delay-ms / clean-initial-delay-ms / max-batch / max-snapshots / lock-ttl-seconds），其中 `clean-initial-delay-ms` 仅启动生效。**测试基线 610**（565 + 45）。详见 docs/adr/ADR-11-kb-recycle-snapshot.md、docs/nacos-container-guide.md §22。
     - **P19 基线（2026-11-22）**：`backend/rag-kb` 新增 `space` 包（`rbac.{KbRole,KbRbacService}`、`KbSpaceService`、`KbQuotaService`、`metric.{KbSpaceUsage,KbSpaceMetricCollector}`、`aspect.{RequireKbRole,KbRbacAspect}`、`audit.{SpaceAuditEvent,SpaceAuditPublisher}`）、`config.{KbSpaceProperties,KbSpaceEnvironmentPostProcessor(order=MIN+32),KbSpaceConfiguration}`、`entity.{KbSpaceMemberEntity,KbSpaceQuotaEntity}`、`repository.{KbSpaceMemberRepository,KbSpaceQuotaRepository}`；gateway `com.rag.gateway.kb.KbSpaceMemberController`（`/api/kb/spaces/**`）。V10 迁移 `backend/gateway-service/src/main/resources/db/migration/V10__kb_space_member_rbac.sql`：`kb_space` ADD `status VARCHAR(16) DEFAULT 'ACTIVE'`/`description`/`updated_at`/`deleted_at`/`deleted_by` + `idx_kb_space_status`，建 `kb_space_member`（`uk_kb_member(kb_id,user_id)`）与 `kb_space_quota`（三列 0=不限），并把存量 `owner_id` INSERT 为 OWNER 成员（`KbSpaceConfiguration#kbSpaceOwnerMigrationRunner` 再幂等补一次）。鉴权链：`@RequireKbRole(required=KbRole, write, kbId/docId/taskId/userId)` → `KbRbacAspect`（docId/taskId 反查 kbId；同时带旧注解时短路）→ `KbRbacService.require()`（DELETED 拒 → DISABLED 或 `disabled-spaces` 写拒/读按开关 → 成员表角色 → owner 行懒迁移 → 平台 ADMIN 旁路）。角色映射：读=READER、写文档=EDITOR、回收站管理=ADMIN、空间管理=ADMIN、删空间=OWNER；授予 ADMIN 仅 OWNER。配额：三指标任一 `当前+增量 > 限额`（0=不限）→ 审计 `QUOTA_EXCEEDED` 并抛 `SPACE_QUOTA_EXCEEDED(2011)`，`allow-queue-when-exceeded=true` 仅告警放行；调用点为 `KbImportPipelineService.uploadBatch` 与 `KbDocRecycleService.restore`（均 setter 注入保持旧构造器）。12 键 `ai.kb.space.*` 全部 Nacos 热生效（enabled/rbac-enabled/quota-enabled/audit-enabled/default-max-documents/chunks/storage-bytes/allow-queue-when-exceeded/read-allowed-when-disabled/allow-platform-admin/disabled-spaces/max-page-size），**注意 Nacos 删键不回落默认值，复原必须显式下发默认值**。**测试基线 681**（610 + 71）。详见 docs/adr/ADR-12-kb-space-rbac-quota.md、docs/nacos-container-guide.md §23。
+    - **P20 基线（2026-11-22）**：`backend/rag-kb` 新增 `retrieval/cache` 包（`RetrievalCacheDecorator`、`RetrievalCacheKeyGenerator`、`RetrievalCacheAspect`、`RetrievalCacheEntry/Codec`、`ChunkContentHydrator`、`store/{CacheStringStore,RedisStringStore,InMemoryCacheStringStore}`、`impl/{CaffeineLocalCache,RedisDistributedCache}`、`event/{RetrievalCacheInvalidEvent,CacheInvalidationPublisher}`、`consumer/CacheInvalidConsumer`、`preheat/RetrievalPreheatService`、`metric/RetrievalCacheMetrics`、`audit/CacheAuditPublisher`）与 `config/{RetrievalCacheProperties,RetrievalCacheEnvironmentPostProcessor(order=MIN+34),RetrievalCacheConfiguration}`；gateway `com.rag.gateway.kb.KbRetrievalCacheController`（`/api/kb/retrieval-cache/**`）。装饰器经 Spring AOP 切 `com.rag.rag.retrieve.HybridRetriever#retrieve`，**只在含 rag-kb 的进程生效**（gateway 单进程 OK；`rag.call-mode=remote` 时 rag-service 独立进程无缓存）。key 段：`prefix(默认 kb:retrieval:) + v1 + scope(单空间 kbId / 多空间 multi-sha8 / 空 none) + paramSig(RetrievalParams 15 字段 sha256-12) + queryHash(归一化 sha256-16) + visibleHash(可见集 sha256-12)`。**与口令偏差（已登记 ADR-13 §3）**：口令要求「不同角色共用同 key」，本项目权限过滤在检索过程中（Milvus filter + BM25 visible）完成，共用 key 会越权，故 key 绑定 visibleHash。缓存只存元数据 `(docId,chunkIndex,title,vector/bm25/rrfScore,source,rank)`，命中后 `ChunkContentHydrator` 先 `Bm25Index.chunkOf(docId,chunkIndex)` 再 `MilvusVectorStore.queryChunksByDocIds(docIds)` 水合正文，水合不全按未命中回源。失效事件交换 `rag.kb.cache.invalid.exchange`/队列 `.queue`/rk `cache.invalid`，`mq-enabled=false` 或 MQ 异常时同步本地失效；L1 倒排 `docIndex: Map<docId,Set<key>>`、L2 倒排 `{prefix}docidx:{docId}`（**全局按 docId，不分 scope**，否则空间级事件查不到多空间 key），空间级失效额外按 `findDocIdsByKbIdAndDeletedAtIsNull` 逐文档补清。预热状态存 Redis `{prefix}preheat:task:{taskId}`（TTL 1h，不建表），逐 query 调 HybridRetriever（经切面写缓存），线程复用 `approvalExecutor`。指标 `kb.retrieval.cache.{hits{layer},misses,skipped,invalidations,writes,preheat{result}}`。审计 `tool_name=kb-retrieval-cache`（INVALIDATE_SPACE/INVALIDATE_ALL/PREHEAT_SUBMIT/PREHEAT_FAILED，带 kbId + traceId）。18 键 `ai.kb.retrieval.cache.*` 除 `key-prefix`/`mq-enabled` 外全部热生效；**默认 `cache-reranked=true`**（初版 yml 误写 false，导致 P8 默认 rerank=true 时装饰器一律跳过、缓存形同关闭，已修正）。**测试基线 728**（681 + 47）。详见 docs/adr/ADR-13-kb-retrieval-cache.md、docs/nacos-container-guide.md §24。
 3. 执行 Agent `o_000EMjKVCtT` 可唤醒复用（idle-resumable，P1–P4-2 均已闭环；如任务规模需要直接 send_message 唤醒，或 peek_task_progress 查进度）。
 4. 待命口令：P5 收尾项（Seata db 存储+集群 + mTLS、Sentinel 容器化）；Nacos 容器化已于 2026-10-20 闭环；main 分支新任务仅限 bug 修复/文档微调。
 5. 用户新指令正常处理；遇需用户决策的分叉先报告。
@@ -987,3 +989,62 @@ P15 之后新流（`/internal/agent/stream/chat`）已标准化，但缺灰度�
 4. `allow-platform-admin=false` 后运维需先把自己加为成员；
 5. 被移除成员的在跑导入任务不会中断；
 6. V10 建表在 gateway-service 迁移目录（单进程口径）。
+---
+
+## P20 混合检索多级缓存（L1 Caffeine + L2 Redis）+ 精准失效 + 预热 + 命中率观测（2026-11-22）
+
+> 分支 feature/distributed-agent；基线 P19 `4dfba8d`；main 保持 `b65c475` 未动。
+
+### 落点
+
+| 层 | 落点 |
+|---|---|
+| 装饰器/切面 | `backend/rag-kb/src/main/java/com/rag/kb/retrieval/cache/{RetrievalCacheDecorator,RetrievalCacheAspect,RetrievalCacheKeyGenerator,RetrievalCacheEntry,RetrievalCacheCodec,ChunkContentHydrator}.java` |
+| L1/L2 | `.../cache/impl/{CaffeineLocalCache,RedisDistributedCache}.java`、`.../cache/store/{CacheStringStore,RedisStringStore,InMemoryCacheStringStore}.java` |
+| 失效 | `.../cache/event/{RetrievalCacheInvalidEvent,CacheInvalidationPublisher}.java`、`.../cache/consumer/CacheInvalidConsumer.java`、`.../cache/RetrievalCacheMqConstants.java` |
+| 预热 | `.../cache/preheat/RetrievalPreheatService.java` |
+| 指标/审计 | `.../cache/metric/RetrievalCacheMetrics.java`、`.../cache/audit/CacheAuditPublisher.java` |
+| 配置 | `backend/rag-kb/src/main/java/com/rag/kb/config/{RetrievalCacheProperties,RetrievalCacheEnvironmentPostProcessor,RetrievalCacheConfiguration}.java`（18 键，order=MIN+34） |
+| 端点 | `backend/gateway-service/src/main/java/com/rag/gateway/kb/KbRetrievalCacheController.java`（`/api/kb/retrieval-cache/**`） |
+| 存量 API 扩展 | `Bm25Index.chunkOf`、`MilvusVectorStore.queryChunksByDocIds`、`DocumentRepository.findDistinctKbIdsByDocIdIn/findDocIdsByKbIdAndDeletedAtIsNull` |
+| 失效埋点 | `KbDocRecycleService`（覆盖/回滚/软删/恢复/硬删）、`ImportTaskProcessor`（导入成功）、`KbSpaceService`（停用/删除空间） |
+| 测试 | 8 类 47 例：`rag-kb/src/test/java/com/rag/kb/retrieval/cache/{RetrievalCacheKeyGeneratorTest,CaffeineLocalCacheTest,RedisDistributedCacheTest,RetrievalCacheDecoratorTest,RetrievalPreheatServiceTest,CacheInvalidationPublisherTest,RetrievalCacheCodecTest}` |
+| 文档 | `docs/adr/ADR-13-kb-retrieval-cache.md`、`docs/nacos-container-guide.md` §24 |
+
+### 门禁实测（gateway 18180 单进程 + 真实 Ollama bge-m3，2026-11-22）
+
+- ① 命中隔离：首次 `未命中已回源并写缓存 key=kb:retrieval:v1:multi-72ea2c6e:f76bc54f8303:8f768df0b5e7e950:a25b01934fac 片数=5 检索6038ms` → 二次 `L1 命中 ... 耗时88ms`；Nacos `rag.retrieval.vector.top-k` 20→6 → paramSig `f76bc54f8303`→`2e66176ddd21`（换 key 不命中）；bob 同问句 key 为 `...:kb-alice-c019c7:...:e41c48127340`，未复用 alice 缓存。
+- ② 自动失效：覆盖上传 `失效事件已入队 reason=DOC_OVERWRITE` → `文档级失效 scope=kb-alice docId=157 L1=1 L2=1` → 再查 `未命中已回源 ... 检索490ms`；回收站 `DOC_RECYCLED L1=1 L2=1`、恢复 `DOC_RESTORED`、快照回滚 `DOC_ROLLBACK`、导入成功 `IMPORT_SUCCESS`、空间停用 `SPACE_DISABLED → 空间级失效 ... 文档级补充 L1=1 L2=1（空间文档 2 篇）`。
+- ③ 多级联动：L1 TTL 过期后 `L2 命中 41ms`；重启进程后先 `L2 命中 90ms` 再 `L1 命中 11ms`；`l1-enabled=false` → `L2 命中 2ms`；`l1-enabled=false + l2-enabled=false` → `未命中已回源（L1/L2 均已关闭，未写缓存） 检索379ms`。
+- ④ 预热：`POST /preheat?kbId=kb-alice` body 2 问句 → `taskId=ph-c20b15f2 total=2 visibleDocs=2` → `state=DONE done=2 ok=2 fail=0`；metrics `preheatSuccess=2`；重复预热同空间同问句 → `L1 命中 ... 耗时1ms`。
+- ⑤ 指标/管理：`/status` 返回 `l1Hits/l2Hits/misses/skipped/writes/invalidations/hitRate`（实测 0.3 → 1.0）；`/invalidate?kbId=kb-alice-c019c7` → `removedKeys=2`；`/invalidate-all` → `removedKeys=14` 且 Redis 剩余 `kb:retrieval:v1:*` = 0；READER 调 invalidate/preheat → `code=1003 需要 ADMIN，当前 READER`，非平台管理员调 invalidate-all → `1003 清空全局检索缓存需要平台管理员权限`。
+- ⑥ 灰度/回归：热生效 `skipped 0→2`（长 query > `long-query-max-chars=10` + 黑名单「报销标准是什么？」）；`max-result-size=1` 时同 query 两次 `misses 1→3`、`skipped 2→4`、`writes` 不变（超大结果不缓存）；`enabled=false` → 管理接口 503 code 9999、chat 200 且无任何 `[RetrievalCache]` 日志、计数不变；`mvn -B -o test` FILES 126 / TESTS **728** / FAIL 0；E2E 10/10（首轮天气用例因 Open-Meteo 外部服务瞬时不可达 FAIL，重跑 10/10）。
+- ⑦ 审计：`/internal/tool-audit/list?toolName=kb-retrieval-cache` total=6：INVALIDATE_ALL（`清空全局缓存 removedKeys=14`）、INVALIDATE_SPACE（`removedKeys=2`）、PREHEAT_SUBMIT×3、PREHEAT_FAILED（空空间 kb-bob），均含 kbId + traceId。
+
+### 踩坑
+
+1. **倒排按 (scope,docId) 分片 → 失效永远 0 条**：缓存 key 的 scope 是多空间 `multi-xxxx`，事件带的是文档所属空间 `kb-alice`；改成全局 `docId` 倒排 + 空间级逐文档补清后才生效（`L1=1 L2=1`）。
+2. **RabbitTemplate / MessageConverter 二义**：P20 新增 `kbCacheRabbitTemplate`、`kbCacheMessageConverter` 后，P17 `ImportDocumentConsumer` 与 `KbImportPipelineService` 按类型注入失败；必须给 P17/P20 各自的模板与转换器加 `@Qualifier`。
+3. **预热线程池二义**：注入 `AsyncTaskExecutor` 若不加 `@Qualifier("approvalExecutor")` 会报 `found 2: approvalExecutor,taskScheduler`。
+4. **默认 `cache-reranked` 写成 false** → P8 默认 rerank=true 时装饰器一律跳过，缓存形同关闭；yml 默认必须为 true 与属性默认一致。
+5. **预热 key 与多空间用户不匹配**：预热用「空间全部未删文档」做可见集，多空间用户可见集不同 → 不同 key；命中只对单空间用户成立（实测 bob 的 visibleHash 与全集不同）。
+6. **`@Aspect` 只能 `@Bean` 装配**（`RetrievalCacheConfiguration.retrievalCacheAspect`），`@Component`+`@Bean` 会双代理。
+7. **Nacos 传中文**：命令行 argv 编码会坏，必须「UTF-8 文件整块 publish + 回读校验」；控制台显示乱码不代表存储乱码（`'报销' in content` 判定）。
+8. **P17/P18 yml 缩进缺陷**：`ai:` 下 `kb:` 写成 4 空格导致 `ai.kb.*` 从未从 yml 生效（此前全靠 EPP 默认值兜住），P20 一并修正为 2 空格。
+9. **gateway fat jar 需先 `install` rag-kb**：否则内嵌旧 rag-kb 缺新类；重打包前先杀占用 target jar 的 java。
+
+### 回滚
+
+- 灰度（优先）：`ai.kb.retrieval.cache.enabled=false` → 装饰器 bypass，检索回 P19（免重启，已实测）；
+- 单层：`l1-enabled=false` / `l2-enabled=false` / `cache-reranked=false`；
+- 配置：`scripts/rag-retrieval-mode.ps1 -Mode reset`（rag-gateway.yaml 回 252 字节基线 sha1 `e7b743cd35e3`）；
+- 代码：`git revert <P20 commit>` → 回 P19 基线 `4dfba8d`；无新增 DB 表；
+- 缓存清理：`/invalidate-all` 或 Redis SCAN+DEL `kb:retrieval:*`。
+
+### 遗留
+
+1. `rag.call-mode=remote` 时 rag-service 独立进程无缓存（切面所在 rag-kb 不在该进程）；
+2. 预热只覆盖「空间全集可见集」的 key，多空间用户不会命中预热结果；
+3. 直接改库（绕过服务层）不会触发失效，旧缓存最长存活 `l2-ttl-seconds`；
+4. L2 倒排集合与 key 的清理依赖 TTL（`keys:`/`docidx:` 集合随 TTL 过期，非即时删除），status 的 `l2Keys` 含倒排 key；
+5. `key-prefix`、`mq-enabled` 变更需重启（其余 16 键热生效）。

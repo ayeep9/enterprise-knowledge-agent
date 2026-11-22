@@ -206,6 +206,25 @@ public class Bm25Index {
     }
 
     /**
+     * P20：按 (docId, chunkIndex) 从内存索引取回切片正文（缓存命中后的水合来源）。
+     * <p>硬约束 4 要求缓存不落地大文本，因此命中缓存后必须回到真实分片存储取正文。
+     * BM25 索引里同时持有 title/content，绝大多数命中可直接在此完成水合；
+     * 未命中（如 BM25 持久化关闭且进程刚重启）再由调用方回落 Milvus 反查。</p>
+     *
+     * @param docId      文档 ID
+     * @param chunkIndex 片段序号
+     * @return 切片行（vector=null）；未命中返回 null
+     */
+    public synchronized MilvusVectorStore.ChunkRow chunkOf(long docId, int chunkIndex) {
+        for (Doc d : docs) {
+            if (d.docId == docId && d.chunkIndex == chunkIndex) {
+                return new MilvusVectorStore.ChunkRow(d.docId, d.chunkIndex, d.content, d.title, null);
+            }
+        }
+        return null;
+    }
+
+    /**
      * BM25 检索（内存计算 + 权限过滤）。
      *
      * @param query          用户问题

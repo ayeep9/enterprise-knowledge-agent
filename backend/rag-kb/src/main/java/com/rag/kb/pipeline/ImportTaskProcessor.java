@@ -11,6 +11,7 @@ import com.rag.kb.entity.ImportTaskStatus;
 import com.rag.kb.entity.KbImportTaskEntity;
 import com.rag.kb.mq.ImportTaskMessage;
 import com.rag.kb.repository.KbImportTaskRepository;
+import com.rag.kb.retrieval.cache.event.CacheInvalidationPublisher;
 import com.rag.rag.embedding.EmbeddingClient;
 import com.rag.rag.ingest.IngestDedupService;
 import com.rag.rag.parser.DocParser;
@@ -22,6 +23,7 @@ import io.minio.MinioClient;
 import com.rag.rag.config.MinioProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.io.InputStream;
@@ -74,6 +76,19 @@ public class ImportTaskProcessor {
     private final Bm25Index bm25Index;
 
     private final ImportAuditPublisher audit;
+
+    /** P20：检索缓存失效发布器（可选注入，缺失时跳过，不阻断导入）。 */
+    private CacheInvalidationPublisher cacheInvalidationPublisher;
+
+    /**
+     * P20：缓存失效发布器 setter 注入（保持 P17 构造器签名与既有单测不变）。
+     *
+     * @param publisher 缓存失效发布器
+     */
+    @Autowired(required = false)
+    public void setCacheInvalidationPublisher(CacheInvalidationPublisher publisher) {
+        this.cacheInvalidationPublisher = publisher;
+    }
 
     /**
      * Spring 构造注入（复用 rag-service 现有解析/分片/向量化组件，不重复造轮子）。
@@ -220,7 +235,25 @@ public class ImportTaskProcessor {
                 System.currentTimeMillis() - start);
         log.info("[KbImport] 导入成功 taskId={} docId={} chunks={} 折叠={} 耗时={}ms",
                 taskId, doc.getDocId(), kept.size(), folded, System.currentTimeMillis() - start);
+        invalidateCache(task.getKbId(), doc.getDocId());
         return ImportResult.success();
+    }
+
+    /**
+     * P20：导入成功 → 该文档关联的检索缓存全部失效（门禁②）。
+     *
+     * @param kbId  知识库空间
+     * @param docId 文档 ID
+     */
+    private void invalidateCache(String kbId, long docId) {
+        if (cacheInvalidationPublisher == null || kbId == null || kbId.isBlank()) {
+            return;
+        }
+        try {
+            cacheInvalidationPublisher.publishDoc(kbId, docId, "IMPORT_SUCCESS", "kb-import");
+        } catch (Exception e) {
+            log.warn("[RetrievalCache] 导入成功失效发布失败（不影响导入） docId={} err={}", docId, e.getMessage());
+        }
     }
 
     /** 失败分流：重试 / 死信 / 直接失败。 */

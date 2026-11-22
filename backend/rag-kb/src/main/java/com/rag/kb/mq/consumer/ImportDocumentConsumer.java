@@ -9,6 +9,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
@@ -40,10 +41,10 @@ public class ImportDocumentConsumer {
      *
      * @param processor     任务处理器
      * @param props         导入配置
-     * @param rabbitTemplate 导入专用 MQ 模板
+     * @param rabbitTemplate 导入专用 MQ 模板（按名注入，避免与 P20 缓存失效模板混淆）
      */
     public ImportDocumentConsumer(ImportTaskProcessor processor, ImportProperties props,
-                                  RabbitTemplate rabbitTemplate) {
+                                  @Qualifier("kbImportRabbitTemplate") RabbitTemplate rabbitTemplate) {
         this.processor = processor;
         this.props = props;
         this.rabbitTemplate = rabbitTemplate;
