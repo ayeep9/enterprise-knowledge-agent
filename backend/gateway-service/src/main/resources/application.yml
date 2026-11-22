@@ -36,6 +36,13 @@ spring:
         # 允许在 Nacos 缺失 dataId 或不可达时继续（配合 optional:）
         import-check:
           enabled: false
+    sentinel:
+      # P16：关闭 spring-cloud-alibaba 自带的 MVC 拦截器，避免与 P5-B SentinelGatewayFilter 对同一
+      # 资源（如 /api/chat/stream，count=1 QPS）重复 SphU 计数 —— 一次请求被计两次，导致旧流式接口
+      # 在 legacy-route.enabled=true 时 100% 返回 "Blocked by Sentinel (flow limiting)" 的 429 纯文本。
+      # 关闭后仍由 SentinelGatewayFilter 统一限流，并按链路返回规范报文（SSE error / code 4299 JSON）。
+      filter:
+        enabled: false
   # P4c：关键陷阱——仅引入 spring-boot-starter-amqp 就会触发 RabbitAutoConfiguration
   # 自动创建 ConnectionFactory/RabbitTemplate 并尝试连 broker。这里全局排除，
   # MQ 全部 Bean 改由 config/RabbitMqConfig 在 rag.approval.executor=mq 时条件提供；
@@ -526,3 +533,18 @@ ai:
       throttle-enabled: ${AI_AGENT_STREAM_THROTTLE_ENABLED:true}
       sse-timeout-seconds: ${AI_AGENT_STREAM_SSE_TIMEOUT_SECONDS:120}
       tool-events-enabled: ${AI_AGENT_STREAM_TOOL_EVENTS_ENABLED:true}
+      # -----------------------------------------------------------------------
+      # P16 新旧流双路由 + 调试面板 + 压测参数（Nacos 可热刷新）
+      #   legacy-route.enabled=false → 旧 /api/chat/stream 返回 503 降级提示（不进入旧 Controller）
+      #   debug.enabled=false        → /internal/stream-debug/** 全部 403（生产可一键关闭）
+      #   新流式接口 /internal/agent/stream/chat 始终独立，与旧路由开关无关
+      # -----------------------------------------------------------------------
+      legacy-route:
+        enabled: ${AI_AGENT_STREAM_LEGACY_ROUTE_ENABLED:true}
+        fallback-message: ${AI_AGENT_STREAM_LEGACY_FALLBACK_MESSAGE:旧流式接口已关闭，请改用 /internal/agent/stream/chat}
+      debug:
+        enabled: ${AI_AGENT_STREAM_DEBUG_ENABLED:true}
+        max-entries: ${AI_AGENT_STREAM_DEBUG_MAX_ENTRIES:200}
+        list-limit: ${AI_AGENT_STREAM_DEBUG_LIST_LIMIT:50}
+      stress:
+        max-concurrency: ${AI_AGENT_STREAM_STRESS_MAX_CONCURRENCY:8}

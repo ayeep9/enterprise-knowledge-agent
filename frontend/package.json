@@ -1,0 +1,9 @@
+{
+  "name": "rag-agent-frontend",
+  "private": true,
+  "type": "module",
+  "description": "P16 前端 SSE 订阅 SDK 与流式调试面板（无构建依赖，可直接被浏览器/Node 加载）",
+  "scripts": {
+    "test": "node --test test/"
+  }
+}

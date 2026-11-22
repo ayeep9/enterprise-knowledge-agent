@@ -20,7 +20,7 @@ import org.springframework.context.annotation.Configuration;
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnProperty(name = StreamEnvironmentPostProcessor.ENABLED_PROPERTY, havingValue = "true",
         matchIfMissing = true)
-@EnableConfigurationProperties(StreamProperties.class)
+@EnableConfigurationProperties({StreamProperties.class, StreamRouteProperties.class})
 public class StreamConfiguration {
 
     /**

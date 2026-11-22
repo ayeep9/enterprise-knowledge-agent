@@ -17,6 +17,8 @@
 
 > 2026-11-21 六追加（P15）：**Agent SSE 流式输出标准化 + 断连兜底 + 流式会话审计闭环**（固定 6 事件协议 meta/chunk/tool_call/tool_result/completion/error；分片节流 chunk-size/min-interval-ms；断连自动取消桥接模型 Disposable 并审计 STREAM_INTERRUPTED；仅 completion 写 AI 消息保证会话一致性；异常走 P14 统一码（6105 等）；6 键 Nacos 热生效；**494 测试全绿**（454 + 40 新增）），详见 docs/adr/ADR-08-sse-stream-standard.md 与 docs/nacos-container-guide.md §19。
 
+> 2026-11-22 七追加（P16）：**新旧流双路由灰度 + 前端 SSE 订阅 SDK + 流式调试观测面板 + 压测脚本闭环**（旧 `/api/chat/stream` 零改动，`ai.agent.stream.legacy-route.enabled=false` 时旧接口 503+6501 并提示走新流；前端 `frontend/src/utils/agentStreamClient.ts` 解析 meta/chunk/tool_call/tool_result/completion/error、seq 校验、traceId 透传、断线一次重连；`/internal/stream-debug/{status,list,detail,clear}` 按 traceId 复盘事件序列/节流间隔/审计状态，关闭开关 403；`scripts/stream-stress-test.ps1` 并发/断连/热切换 7/7 PASS；顺带修复 P5-B Sentinel 对旧 SSE 双重计数导致的 429（`spring.cloud.sentinel.filter.enabled=false`）；**513 测试全绿**（494 + 19 后端）+ 前端 13 用例），详见 docs/adr/ADR-09-stream-legacy-compat.md 与 docs/nacos-container-guide.md §20。
+
 ---
 
 ## 最终结论
@@ -70,6 +72,7 @@
    - **P13 基线（2026-11-21）**：会话持久化在 `backend/agent-toolkit` 的 `com.rag.agent.toolkit.session` 包（不新增模块）；表 `agent_session`（id BIGINT 自增，对齐 P12 审计 `session_id`；status ACTIVE/ARCHIVED/EXPIRED/DELETED；expire_at 滑动过期）与 `agent_session_message`（role/seq/content MEDIUMTEXT/compressed，`@Lob` 兼容 H2 与 MySQL）；消息体是 LangChain4j `ChatMessageSerializer` JSON（System/User/Ai/Tool 无损）；压缩触发=有效消息 > keep-recent+1 且字符和 > compress-threshold，折叠=标记 `compressed=1` + 插入 `role=SUMMARY` 且 `seq=min(seq)-1` 的系统消息，超时/异常降级为「不压缩 + 按 max-message-count 截断」，超时键 `compress-timeout-ms`（默认 8000）；开关 `ai.agent.toolkit.session.enabled` 关闭时接口 503、`SessionChatMemoryProvider` 退回 `MessageWindowChatMemory`；异步写入复用 `approvalExecutor`，失败只计 `writeFailures`；审计新增 `sessionId` 过滤，`ToolAgentDemo` 与 `RegistryToolExecutor` 把会话 ID 写入 MDC `toolSessionId`；**测试基线 427**（377 + 50）。详见 docs/adr/ADR-06-agent-session-persistence.md、docs/nacos-container-guide.md §17。
     - **P14 基线（2026-11-21）**：桥接 URL 兼容层 `OpenAiCompatibleUrlResolver.resolve(rawBaseUrl, compatEnabled)` → `ResolvedUrl(originalBaseUrl, baseUrl, completionsPath, embeddingsPath, compatApplied, v1Stripped, note)`，规则=去尾斜杠/补 scheme/末段版本段剥离/完整 completions 路径剥离，风格 A `.../v1` 与风格 B 根地址最终都得到单 `/v1/chat/completions`；开关 `ai.bridge.url-compat.enabled`（false 回旧拼接复现双 `/v1` 404）。模型健康探针 `GET /internal/bridge/health/model?timeoutMs=`（`X-Internal-Token` + `X-Auth-Token`），单线程 daemon executor + `Future.get(timeout)` clamp 100–60000ms，超时 cancel，返回 `ModelProbeResult{code,type,category,retryable,alertLevel,latencyMs,finalUrl,counters}`；开关 `ai.bridge.probe.enabled/timeout-ms/prompt/max-echo-chars`。统一异常码在 `backend/common-core` 的 `com.rag.common.error`（`AiErrorCodeEnum` 21 码、`AiErrorCodeException`、`AiErrorCodeMapper.classify`），工具审计 `error_type` 与枚举 `type` 同名可零改表聚合。**注意 Nacos 覆盖不了命令行参数**：以 `--ai.bridge.model.base-url=` 启动时改 baseUrl 需重启，热刷新验证用 `probe.timeout-ms`/`url-compat.enabled`。测试基线 **454**（427 + 27）。详见 docs/adr/ADR-07-bridge-url-fix-and-error-code.md 与 docs/nacos-container-guide.md §18。
 - **P15 基线（2026-11-21）**：新增标准流式链路 `GET /internal/agent/stream/chat`（gateway `com.rag.gateway.stream`），协议在 `backend/ai-bridge/.../stream/`（`SseStreamEvent` 六事件、`SseStreamPacket` 统一 DTO、`SseAgentStreamAdapter`、`StreamThrottleHelper`、`CancelableStreamingChatModel`），会话/审计在 `agent-toolkit`（`SessionStreamWriter` 三段式、`StreamAuditStatus/StreamAuditEvent`、`ToolAuditService.publishStream`）；断连链路 `SseEmitter 回调 → SseDisconnectHandler → SseStreamHandle.cancel → 桥接模型 Disposable.dispose`，审计复用 `agent_tool_audit`（toolName=agent-stream，errorType=STREAM_*，不新增列）；开关 `ai.agent.stream.enabled`（运行期判定，false → 单条 error 6501 并提示回退 `/api/chat/stream`）与 5 个节流/超时键由 Nacos 热刷新；**旧 `/api/chat/stream` 完全未改**；测试基线 **494**（454 + 40）。详见 docs/adr/ADR-08-sse-stream-standard.md 与 docs/nacos-container-guide.md §19。
+    - **P16 基线（2026-11-22）**：新旧流共存：旧 `GET /api/chat/stream`（step/delta/done）代码零改动，`ai.agent.stream.legacy-route.enabled=false` 时由 `StreamLegacyRouteFilter`（精确路径、order=MIN+20）直接 503 + `code=6501` + `data.fallback=/internal/agent/stream/chat`；新流 `GET /internal/agent/stream/chat` 走 P15 协议。前端 SDK `frontend/src/utils/agentStreamClient.ts`（纯可擦除 TS，`node --test` 直跑）解析 6 事件、`SequenceValidator` 校验 seq 跳号/重复/倒退（告警不中断）、`X-Trace-Id` 透传、空闲超时 6101、断线仅重连一次、错误码原样透传。调试面板 `com.rag.gateway.stream.StreamDebugRecorder`（最多 200 trace / 500 事件每 trace，装饰 `SseStreamSink`、异常全吞）暴露 `/internal/stream-debug/{status,list,detail,clear}`，`debug.enabled=false` 时全部 403；页面 `frontend/debug/stream-debug.html`。6 键 Nacos 热生效（legacy-route.enabled/fallback-message、debug.enabled/max-entries/list-limit、stress.max-concurrency），启动锚点 `[StreamRouteMode] legacyRoute=... debug=...`。压测 `scripts/stream-stress-test.ps1`（并发/断连/热切换，新流会话必须用 `POST /internal/session`，热切换须轮询 `/status` 最长 12s）。**附带修复**：`spring.cloud.sentinel.filter.enabled: false` 消除 P5-B `SentinelGatewayFilter` 与 `SentinelWebInterceptor` 对旧 SSE 的双重计数（否则 count=1 规则 100% 429）。**测试基线 513**（494 + 19）；前端 13 用例。详见 docs/adr/ADR-09-stream-legacy-compat.md 与 docs/nacos-container-guide.md §20。
 3. 执行 Agent `o_000EMjKVCtT` 可唤醒复用（idle-resumable，P1–P4-2 均已闭环；如任务规模需要直接 send_message 唤醒，或 peek_task_progress 查进度）。
 4. 待命口令：P5 收尾项（Seata db 存储+集群 + mTLS、Sentinel 容器化）；Nacos 容器化已于 2026-10-20 闭环；main 分支新任务仅限 bug 修复/文档微调。
 5. 用户新指令正常处理；遇需用户决策的分叉先报告。
@@ -717,3 +720,60 @@ P10 桥接层把 `baseUrl` 原样交给 Spring AI 1.1.2 的 `OpenAiApi.Builder`�
 
 - 提交：P15: SSE流式输出标准化+断连自动取消+流式审计(6事件协议/分片节流/Mock单测/6键Nacos热刷新)
 - 分支：feature/distributed-agent；main 保持 `b65c475` 未动；测试基线 **494**（454 + 40）。
+
+## P16 新旧流双路由灰度 + 前端 SSE SDK + 调试面板 + 压测（2026-11-22）
+
+> 口令：P16 SSE新流式协议前端适配、新旧流双路由兼容、trace链路可视化调试面板、流式压测脚本
+> 分支：feature/distributed-agent（基线 `8705307` → 本次提交）；main 锁定 `b65c475` 未动。
+
+### 目标与落地
+
+P15 之后新流（`/internal/agent/stream/chat`）已标准化，但缺灰度、缺前端适配、缺观测、缺压测。P16 补齐「最后一公里」，且不动 P15 桥接核心、不动旧接口代码：
+
+1. **双路由灰度**：`StreamLegacyRouteFilter`（`@Order(MIN+20)`，精确匹配 `/api/chat/stream`）在 `ai.agent.stream.legacy-route.enabled=false` 时直接 503 + `code=6501` + `data.fallback`；新流不受影响，两路互不干扰。
+2. **前端 SDK**：`frontend/src/utils/agentStreamClient.ts`——6 事件解析、seq 校验、traceId 透传、空闲超时、断线一次重连、错误码原样透传，`start()` 永不抛终态异常。
+3. **调试面板**：`StreamDebugRecorder` 以装饰器方式挂在 `SseStreamSink` 上做旁路采样，暴露 `/internal/stream-debug/{status,list,detail,clear}`；页面 `frontend/debug/stream-debug.html` 用 `fetch` 流式读（`EventSource` 带不了鉴权头）。
+4. **压测脚本**：`scripts/stream-stress-test.ps1` 覆盖并发 / 主动断连 / Nacos 热切换，`-Mode all` 7/7 PASS。
+5. **附带修复**：P5-B `SentinelGatewayFilter` 与 spring-cloud-alibaba `SentinelWebInterceptor` 对旧 SSE **双重计数**，导致 `count=1` 规则 100% 429；`spring.cloud.sentinel.filter.enabled: false` 后恢复。
+
+### 交付物
+
+| # | 交付物 | 落点 |
+|---|---|---|
+| 1 | 双路由兼容过滤器 | `backend/gateway-service/src/main/java/com/rag/gateway/stream/StreamLegacyRouteFilter.java` |
+| 2 | 调试录制器 / 控制器 | 同包 `StreamDebugRecorder.java`、`StreamDebugController.java` |
+| 3 | 前端 SSE SDK + 用例 | `frontend/src/utils/agentStreamClient.ts`、`frontend/test/agentStreamClient.test.mjs` |
+| 4 | 调试页面 | `frontend/debug/stream-debug.html` |
+| 5 | 压测脚本 | `scripts/stream-stress-test.ps1` |
+| 6 | 配置类 + PostProcessor | ai-bridge `StreamRouteProperties.java`、`StreamEnvironmentPostProcessor.java`（+6 键） |
+| 7 | ADR-09 | `docs/adr/ADR-09-stream-legacy-compat.md` |
+| 8 | 文档 | ADR-09 + `docs/nacos-container-guide.md` §20 + 本文件 |
+
+### 门禁核验（2026-11-22，Ollama 真实模型 qwen3-8b + gateway 18180）
+
+| 门禁 | 结果 | 证据 |
+|---|---|---|
+| ① 双路由共存 | 通过 | `legacy-route=false` → 旧接口 503 body code=6501 + fallback；恢复 true → 200 text/event-stream（同 pid，未重启）；新流全程正常 |
+| ② 前端 SDK | 通过 | `cd frontend && node --test` → 13 pass / 0 fail；真实链路连跑 3 次 completed、chunks 10/12/5、seqAnomalies 0、retries 0、firstEventMs 37–39ms |
+| ③ 调试面板 | 通过 | `/list`、`/detail/{traceId}` 返回事件序列/节流间隔/审计状态；断连 trace `auditStatus=INTERRUPTED`；`debug.enabled=false` → 端点全 403 code=6501 |
+| ④ Nacos 热刷新 | 通过 | legacy-route 503↔200、debug 403↔200、stress.max-concurrency 3↔8 全部免重启（2–3s 生效） |
+| ⑤ Ollama 真实 E2E | 通过 | `meta seq1 → chunk seq2..12 → completion seq13`（reply 51 字），会话 USER+AI 两条；断连会话仅 USER 一条，审计 INTERRUPTED |
+| ⑥ 全量回归 | 通过 | `mvn -B -o test` FILES=94 TESTS=**513** FAIL=0 ERR=0（494 + 19）；前端 13 用例全绿 |
+| ⑦ 异常对齐 | 通过 | 不存在会话 → error `6401/SESSION_NOT_FOUND`，SDK 透传 code/retryable/alertLevel/category |
+
+压测 `-Mode all` 终态 7/7 PASS（69s）：并发 3/3 completed、断连 811ms 且审计 INTERRUPTED、热切换 503↔200、Nacos 复原 252 字节 sha1 一致。
+
+### 踩坑
+
+1. **新流会话来源**：必须 `POST /internal/session`（P13 `agent_session`）；旧 `POST /api/sessions` 建的是 chat 会话表，拿去请求新流直接 `error:会话不存在`。
+2. **热切换判据**：必须轮询 `/internal/stream-debug/status`（最长 12s），固定 sleep 1.5s 读到旧值会误判「开关失效」。
+3. **断连审计时点**：服务端只在「下一次向已断连接写分片」时回调 `onCancelled`，冷启动首片 4–5s，断言需轮询最长 20s。
+4. **Sentinel 双重计数**：`sentinel.filter.enabled=false` 改的是 yml，必须重打包 gateway 才进 fat jar；重打包前先杀占用 `target/*.jar` 的 java。
+5. **旧接口契约**：`GET /api/chat/stream?sessionId=&message=`，且同步跑完 RAG+模型才回头，客户端超时 ≥90s。
+6. **常驻进程**：`ops_bash` 里 `nohup ... &` 会随 run_code 结束被回收，用 Python `subprocess.Popen(DETACHED_PROCESS|CREATE_NEW_PROCESS_GROUP)`。
+7. **SDK 偶发传输中断**：首轮实跑出现一次 status=transport（2 分片后中断 + 一次重连，服务端同 trace 两条流），后续 3 次未复现，已登记遗留风险。
+
+### Git
+
+- 提交：P16: SSE新旧流双路由灰度+前端订阅SDK+流式调试面板+压测脚本(Sentinel双计数修复)
+- 分支：feature/distributed-agent；main 保持 `b65c475` 未动；测试基线 **513**（494 + 19）+ 前端 13 用例。

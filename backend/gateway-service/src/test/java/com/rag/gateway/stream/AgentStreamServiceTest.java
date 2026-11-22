@@ -8,6 +8,7 @@ import com.rag.agent.toolkit.session.SessionStreamWriter;
 import com.rag.bridge.langchain4j.config.BridgeProperties;
 import com.rag.bridge.langchain4j.stream.SseAgentStreamAdapter;
 import com.rag.bridge.langchain4j.stream.StreamProperties;
+import com.rag.bridge.langchain4j.stream.StreamRouteProperties;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.model.chat.StreamingChatModel;
@@ -43,6 +44,7 @@ class AgentStreamServiceTest {
     private SessionStreamWriter writer;
     private ToolAuditService audit;
     private StreamProperties streamProperties;
+    private StreamDebugRecorder debugRecorder;
     private SseAgentStreamAdapter adapter;
 
     @BeforeEach
@@ -51,6 +53,7 @@ class AgentStreamServiceTest {
         writer = mock(SessionStreamWriter.class);
         audit = mock(ToolAuditService.class);
         streamProperties = new StreamProperties();
+        debugRecorder = new StreamDebugRecorder(new StreamRouteProperties());
         streamProperties.setThrottleEnabled(false);
         adapter = new SseAgentStreamAdapter(streamProperties);
         lenient().when(sessions.loadChatMessages(anyLong(), anyString(), anyBoolean())).thenReturn(List.of());
@@ -65,7 +68,7 @@ class AgentStreamServiceTest {
 
     private AgentStreamService service(StreamingChatModel model) {
         return new AgentStreamService(provider(adapter), provider(model), provider((BridgeProperties) null),
-                sessions, writer, provider(audit), streamProperties);
+                sessions, writer, provider(audit), streamProperties, debugRecorder);
     }
 
     private static StreamingChatModel completingModel() {
@@ -150,7 +153,7 @@ class AgentStreamServiceTest {
     void adapterMissingEmitsModelUnavailableWithoutSessionWrite() {
         AgentStreamService service = new AgentStreamService(provider((SseAgentStreamAdapter) null),
                 provider((StreamingChatModel) null), provider((BridgeProperties) null), sessions, writer,
-                provider(audit), streamProperties);
+                provider(audit), streamProperties, debugRecorder);
 
         service.open("alice", 9L, "你好");
 

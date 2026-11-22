@@ -961,3 +961,85 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:18848/nacos/v1/cs/configs -
 - 配置：`\scripts\rag-retrieval-mode.ps1 -Mode reset` 复原 `rag-gateway.yaml` 252 字节基线；
 - 代码：`git revert <P15 commit>` → 回 P14 `4783cff`（无表结构变更，无 Flyway 清理）；
 - 详见 `docs/adr/ADR-08-sse-stream-standard.md` §10。
+
+## 20. P16 新旧流双路由灰度与调试面板配置（2026-11-22）
+
+P16 在 P15 标准流之上加「灰度 + 观测」两类配置：**路由开关**决定旧 `/api/chat/stream` 是否放行，**调试开关**决定 `/internal/stream-debug/**` 是否可用。共 6 键，全部 Nacos 热刷新；P15 的 6 个 `ai.agent.stream.*` 键语义不变。
+
+### 20.1 键表
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `ai.agent.stream.legacy-route.enabled` | true | 旧流式接口总开关。false → `GET /api/chat/stream` 立即 503 + code 6501（body.data.fallback 指向新流），新流不受影响 |
+| `ai.agent.stream.legacy-route.fallback-message` | 旧流式接口已关闭，请改用 /internal/agent/stream/chat | 503 响应 message 文案 |
+| `ai.agent.stream.debug.enabled` | true | 调试记录与面板总开关。false → 不录制，`/internal/stream-debug/{status,list,detail,clear}` 一律 403 code 6501 |
+| `ai.agent.stream.debug.max-entries` | 200 | 内存保留 trace 条数（clamp 10–2000），超出淘汰最旧 |
+| `ai.agent.stream.debug.list-limit` | 50 | 列表默认返回条数（clamp 1–200） |
+| `ai.agent.stream.stress.max-concurrency` | 8 | 压测脚本读取的默认并发上限（clamp 1–64），服务端不做强制 |
+
+环境变量兜底：`AI_AGENT_STREAM_LEGACY_ROUTE_ENABLED`、`AI_AGENT_STREAM_LEGACY_FALLBACK_MESSAGE`、`AI_AGENT_STREAM_DEBUG_ENABLED`、`AI_AGENT_STREAM_DEBUG_MAX_ENTRIES`、`AI_AGENT_STREAM_DEBUG_LIST_LIMIT`、`AI_AGENT_STREAM_STRESS_MAX_CONCURRENCY`（由 `StreamEnvironmentPostProcessor` 注入，order=HIGHEST_PRECEDENCE+26）。
+
+> 启动日志锚点：`[StreamRouteMode] legacyRoute=true debug=true maxEntries=200 listLimit=50 stressMaxConcurrency=8`。
+
+### 20.2 Nacos 样例（发布到 `rag-gateway.yaml`）
+
+```yaml
+rag:
+  meta:
+    config-source: rag-nacos-container
+ai:
+  agent:
+    stream:
+      legacy-route:
+        enabled: true          # 灰度：false 关闭旧 /api/chat/stream
+      debug:
+        enabled: true          # false 关闭 /internal/stream-debug/**（403）
+        max-entries: 200
+        list-limit: 50
+      stress:
+        max-concurrency: 8
+```
+
+> 注意：若文件里已有 `ai:` 顶层节点（P14 `ai.bridge`、P15 `ai.agent.stream`），**必须合并进同一个 `ai:`**；重复顶层键会被 Spring YAML 静默丢弃（P15 踩过）。
+
+### 20.3 生效判据
+
+1. 日志：`Refresh keys changed: [ai.agent.stream.legacy-route.enabled]`（gateway）；
+2. 路由：关闭后 `curl -i http://127.0.0.1:18180/api/chat/stream?...` → `HTTP/1.1 503` + `{"code":6501,...,"fallback":"/internal/agent/stream/chat"}`；恢复 true → `200 text/event-stream`；
+3. 面板：`GET /internal/stream-debug/status` 的 `legacyRouteEnabled/debugEnabled/maxEntries/listLimit/stressMaxConcurrency` 即新值；
+4. 面板关闭：三个读端点 + clear 全部 `403 {"code":6501,"message":"流式调试面板已关闭（ai.agent.stream.debug.enabled=false）"}`；
+5. 实测（2026-11-22）：`legacy-route` 关闭后 2–3s 生效（503），恢复 true 后同一 pid 回 200；`debug.enabled=false` 后 403，恢复后 200；`stress.max-concurrency=3` 在 `/status` 即时可见。
+
+### 20.4 运维命令（PowerShell）
+
+```powershell
+$tok = (Invoke-RestMethod -Method Post -Uri http://127.0.0.1:18180/api/auth/login `
+  -ContentType "application/json" -Headers @{ "X-Device-Fingerprint" = "ops-fp-001" } `
+  -Body (@{ userId = "alice"; password = "rag123456" } | ConvertTo-Json)).data.token
+
+$h = @{ "X-Internal-Token" = "rag-internal-2026"; "X-Auth-Token" = $tok; "X-Device-Fingerprint" = "ops-fp-001" }
+
+# 灰度状态（含 legacyRouteEnabled / debugEnabled / 丢弃计数）
+Invoke-RestMethod http://127.0.0.1:18180/internal/stream-debug/status -Headers $h | ConvertTo-Json -Depth 6
+
+# 按会话看最近 10 条流
+Invoke-RestMethod "http://127.0.0.1:18180/internal/stream-debug/list?sessionId=25&limit=10" -Headers $h | ConvertTo-Json -Depth 8
+
+# 按 traceId 复盘事件序列 + 审计状态
+Invoke-RestMethod "http://127.0.0.1:18180/internal/stream-debug/detail/sse-1a2019b284b" -Headers $h | ConvertTo-Json -Depth 10
+
+# 关闭旧流（灰度切新流），免重启
+$body = @{ dataId = "rag-gateway.yaml"; group = "DEFAULT_GROUP"; type = "yaml"
+  content = "ai:`n  agent:`n    stream:`n      legacy-route:`n        enabled: false`n" }
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:18848/nacos/v1/cs/configs -Body $body
+
+# 一键压测（并发 + 断连 + 热切换 + 复原）
+pwsh -File .\scripts\stream-stress-test.ps1 -Mode all -Concurrency 3
+```
+
+### 20.5 回滚
+
+- 运行期（即时）：`ai.agent.stream.legacy-route.enabled=true` 恢复旧流；`ai.agent.stream.debug.enabled=false` 关面板；
+- 配置：`\scripts\rag-retrieval-mode.ps1 -Mode reset`（移除受管块，`rag-gateway.yaml` 回 252 字节基线）；
+- 代码：`git revert <P16 commit>` → 回 P15 `8705307`（无 Flyway / 表结构变更）；
+- 详见 `docs/adr/ADR-09-stream-legacy-compat.md` §10。

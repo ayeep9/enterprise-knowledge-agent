@@ -31,6 +31,21 @@ public class StreamEnvironmentPostProcessor implements EnvironmentPostProcessor,
     public static final String SSE_TIMEOUT_SECONDS_PROPERTY = "ai.agent.stream.sse-timeout-seconds";
     public static final String TOOL_EVENTS_ENABLED_PROPERTY = "ai.agent.stream.tool-events-enabled";
 
+    /** P16：旧 /api/chat/stream 路由开关（false=返回降级提示）。 */
+    public static final String LEGACY_ROUTE_ENABLED_PROPERTY = "ai.agent.stream.legacy-route.enabled";
+
+    /** P16：调试面板总开关（false=接口 403）。 */
+    public static final String DEBUG_ENABLED_PROPERTY = "ai.agent.stream.debug.enabled";
+
+    /** P16：调试记录保留条数。 */
+    public static final String DEBUG_MAX_ENTRIES_PROPERTY = "ai.agent.stream.debug.max-entries";
+
+    /** P16：调试列表单次上限。 */
+    public static final String DEBUG_LIST_LIMIT_PROPERTY = "ai.agent.stream.debug.list-limit";
+
+    /** P16：压测并发提示值（脚本读取）。 */
+    public static final String STRESS_MAX_CONCURRENCY_PROPERTY = "ai.agent.stream.stress.max-concurrency";
+
     static final String EXPLICIT_SOURCE = "streamModeExplicitProperties";
     static final String DEFAULT_SOURCE = "streamModeDefaultProperties";
 
@@ -47,6 +62,11 @@ public class StreamEnvironmentPostProcessor implements EnvironmentPostProcessor,
         ENV_MAPPING.put("AI_AGENT_STREAM_THROTTLE_ENABLED", THROTTLE_ENABLED_PROPERTY);
         ENV_MAPPING.put("AI_AGENT_STREAM_SSE_TIMEOUT_SECONDS", SSE_TIMEOUT_SECONDS_PROPERTY);
         ENV_MAPPING.put("AI_AGENT_STREAM_TOOL_EVENTS_ENABLED", TOOL_EVENTS_ENABLED_PROPERTY);
+        ENV_MAPPING.put("AI_AGENT_STREAM_LEGACY_ROUTE_ENABLED", LEGACY_ROUTE_ENABLED_PROPERTY);
+        ENV_MAPPING.put("AI_AGENT_STREAM_DEBUG_ENABLED", DEBUG_ENABLED_PROPERTY);
+        ENV_MAPPING.put("AI_AGENT_STREAM_DEBUG_MAX_ENTRIES", DEBUG_MAX_ENTRIES_PROPERTY);
+        ENV_MAPPING.put("AI_AGENT_STREAM_DEBUG_LIST_LIMIT", DEBUG_LIST_LIMIT_PROPERTY);
+        ENV_MAPPING.put("AI_AGENT_STREAM_STRESS_MAX_CONCURRENCY", STRESS_MAX_CONCURRENCY_PROPERTY);
 
         DEFAULTS.put(ENABLED_PROPERTY, "true");
         DEFAULTS.put(CHUNK_SIZE_PROPERTY, "24");
@@ -54,6 +74,11 @@ public class StreamEnvironmentPostProcessor implements EnvironmentPostProcessor,
         DEFAULTS.put(THROTTLE_ENABLED_PROPERTY, "true");
         DEFAULTS.put(SSE_TIMEOUT_SECONDS_PROPERTY, "120");
         DEFAULTS.put(TOOL_EVENTS_ENABLED_PROPERTY, "true");
+        DEFAULTS.put(LEGACY_ROUTE_ENABLED_PROPERTY, "true");
+        DEFAULTS.put(DEBUG_ENABLED_PROPERTY, "true");
+        DEFAULTS.put(DEBUG_MAX_ENTRIES_PROPERTY, "200");
+        DEFAULTS.put(DEBUG_LIST_LIMIT_PROPERTY, "50");
+        DEFAULTS.put(STRESS_MAX_CONCURRENCY_PROPERTY, "8");
     }
 
     @Override
@@ -86,6 +111,11 @@ public class StreamEnvironmentPostProcessor implements EnvironmentPostProcessor,
                 + " sseTimeoutSeconds=" + environment.getProperty(SSE_TIMEOUT_SECONDS_PROPERTY)
                 + " toolEvents=" + environment.getProperty(TOOL_EVENTS_ENABLED_PROPERTY)
                 + (explicit.isEmpty() ? "" : " (显式环境变量覆盖 " + explicit.keySet() + ")"));
+        System.out.println("[StreamRouteMode] legacyRoute=" + environment.getProperty(LEGACY_ROUTE_ENABLED_PROPERTY)
+                + " debug=" + environment.getProperty(DEBUG_ENABLED_PROPERTY)
+                + " maxEntries=" + environment.getProperty(DEBUG_MAX_ENTRIES_PROPERTY)
+                + " listLimit=" + environment.getProperty(DEBUG_LIST_LIMIT_PROPERTY)
+                + " stressMaxConcurrency=" + environment.getProperty(STRESS_MAX_CONCURRENCY_PROPERTY));
     }
 
     private static String trimToNull(String value) {

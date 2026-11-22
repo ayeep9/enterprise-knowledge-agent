@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>P16 流式调试观测面板 · RAG Agent</title>
+<style>
+  :root {
+    --bg: #0f172a; --panel: #16213a; --panel-2: #1d2a45; --line: #2b3a58;
+    --text: #e6edf7; --muted: #93a4c1; --accent: #4da3ff; --ok: #3ddc97;
+    --warn: #ffc857; --err: #ff6b6b; --chip: #23324f;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 13px/1.5 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px; padding: 12px 18px;
+    border-bottom: 1px solid var(--line); background: var(--panel);
+    position: sticky; top: 0; z-index: 5;
+  }
+  header h1 { margin: 0; font-size: 16px; font-weight: 600; }
+  header .tag { color: var(--muted); font-size: 12px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; }
+  .dot.on { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .dot.off { background: var(--err); }
+  main { padding: 14px 18px 40px; display: grid; gap: 14px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+  section h2 { margin: 0 0 10px; font-size: 13px; color: var(--muted); font-weight: 600; letter-spacing: .04em; }
+  .grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); align-items: end; }
+  label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+  input[type=text], input[type=password], input[type=number], select {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 7px 9px; font: inherit; min-width: 0;
+  }
+  input:focus, select:focus { outline: 1px solid var(--accent); }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; align-items: center; }
+  button {
+    background: var(--chip); color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 7px 12px; font: inherit; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); color: #fff; }
+  button.primary { background: #1f5fae; border-color: #2f78cf; }
+  button.danger { background: #5a2330; border-color: #7d3040; }
+  .cards { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+  .card { background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 9px 11px; }
+  .card .k { color: var(--muted); font-size: 11px; }
+  .card .v { font-size: 17px; font-weight: 600; margin-top: 2px; word-break: break-all; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-size: 11px; font-weight: 600; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover { background: var(--panel-2); }
+  tbody tr.active { background: #1b2f4f; }
+  .chip { display: inline-block; padding: 1px 7px; border-radius: 10px; background: var(--chip); font-size: 11px; }
+  .chip.ok { color: var(--ok); } .chip.err { color: var(--err); } .chip.warn { color: var(--warn); }
+  .mono { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; }
+  .muted { color: var(--muted); }
+  .err { color: var(--err); } .ok { color: var(--ok); } .warn { color: var(--warn); }
+  .bar { height: 6px; background: var(--accent); border-radius: 3px; opacity: .75; min-width: 2px; }
+  .timeline { display: grid; gap: 6px; max-height: 420px; overflow: auto; padding-right: 4px; }
+  .ev { display: grid; grid-template-columns: 52px 84px 1fr 90px 120px; gap: 8px; align-items: center;
+        padding: 6px 8px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; }
+  .ev .seq { color: var(--muted); }
+  .ev .txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ev.error { border-color: #7d3040; }
+  .ev.completion { border-color: #2c6b52; }
+  .empty { color: var(--muted); padding: 14px 4px; }
+  .hint { color: var(--muted); font-size: 11px; margin-top: 6px; }
+  .split { display: grid; gap: 14px; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); }
+  @media (max-width: 1080px) { .split { grid-template-columns: 1fr; } }
+  .toast { position: fixed; right: 18px; bottom: 18px; background: #24344f; border: 1px solid var(--line);
+           border-radius: 8px; padding: 10px 14px; box-shadow: 0 10px 30px #0006; opacity: 0; transition: opacity .2s; }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<header>
+  <span id="healthDot" class="dot"></span>
+  <h1>P16 流式调试观测面板</h1>
+  <span class="tag">/internal/stream-debug · 仅内部使用 · 开关 <span class="mono">ai.agent.stream.debug.enabled</span></span>
+</header>
+
+<main>
+  <section>
+    <h2>连接与鉴权</h2>
+    <div class="grid">
+      <label>网关地址 <input id="baseUrl" type="text" value="http://127.0.0.1:18180" /></label>
+      <label>X-Internal-Token <input id="internalToken" type="password" value="rag-internal-2026" /></label>
+      <label>X-Auth-Token（登录后获得） <input id="authToken" type="password" placeholder="登录 /api/auth/login 后填入" /></label>
+      <label>X-Device-Fingerprint <input id="fingerprint" type="text" value="p16-debug-panel" /></label>
+    </div>
+    <div class="actions">
+      <button id="btnLogin" class="primary">登录（alice）</button>
+      <button id="btnStatus">读取状态</button>
+      <button id="btnList">刷新列表</button>
+      <button id="btnClear" class="danger">清空记录</button>
+      <label style="display:flex;align-items:center;gap:6px;flex-direction:row;color:var(--muted)">
+        <input id="autoRefresh" type="checkbox" /> 详情自动刷新（1s）
+      </label>
+    </div>
+    <div class="hint">面板为纯静态页：可直接双击打开，或用 <span class="mono">python -m http.server 18090</span> 在 frontend/debug 下起静态服务后访问。所有请求均带内部 token；用户态接口还需 X-Auth-Token。</div>
+  </section>
+
+  <section>
+    <h2>运行态 <span id="statusAt" class="muted"></span></h2>
+    <div id="statusCards" class="cards"><div class="empty">点击「读取状态」拉取 /internal/stream-debug/status</div></div>
+  </section>
+
+  <div class="split">
+    <section>
+      <h2>流记录列表</h2>
+      <div class="grid" style="grid-template-columns: 1fr 120px;">
+        <label>按 sessionId 筛选（留空=全部） <input id="filterSession" type="text" placeholder="例如 9" /></label>
+        <label>条数 <input id="limit" type="number" value="50" min="1" max="200" /></label>
+      </div>
+      <div class="actions">
+        <input id="detailTrace" type="text" placeholder="traceId（可手填或点列表行）" style="flex:1;min-width:220px" />
+        <button id="btnDetail">查看详情</button>
+      </div>
+      <div id="listWrap" style="margin-top:10px"><div class="empty">尚无数据。先通过新流式接口产生一次对话：<span class="mono">/internal/agent/stream/chat</span></div></div>
+    </section>
+
+    <section>
+      <h2>Trace 详情</h2>
+      <div id="detailWrap"><div class="empty">点击左侧列表行查看事件序列、分片时序、节流间隔、审计状态与断连原因。</div></div>
+    </section>
+  </div>
+</main>
+
+<div id="toast" class="toast"></div>
+
+<script>
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+const state = { traceId: null, timer: null, cache: [] };
+
+function toast(text, kind) {
+  const el = $('toast');
+  el.textContent = text;
+  el.style.borderColor = kind === 'err' ? '#7d3040' : (kind === 'ok' ? '#2c6b52' : '#2b3a58');
+  el.classList.add('show');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+function esc(v) {
+  return String(v == null ? '' : v)
+    .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
+
+function headers(extra) {
+  const h = {
+    'X-Internal-Token': $('internalToken').value.trim(),
+    'X-Device-Fingerprint': $('fingerprint').value.trim() || 'p16-debug-panel',
+  };
+  const auth = $('authToken').value.trim();
+  if (auth) h['X-Auth-Token'] = auth;
+  return Object.assign(h, extra || {});
+}
+
+function base() { return $('baseUrl').value.trim().replace(/\/+$/, ''); }
+
+async function call(path, options) {
+  const res = await fetch(base() + path, Object.assign({ headers: headers() }, options || {}));
+  let body = null;
+  const text = await res.text();
+  try { body = text ? JSON.parse(text) : null; } catch (e) { body = { raw: text }; }
+  return { status: res.status, ok: res.ok, body };
+}
+
+function cards(items) {
+  $('statusCards').innerHTML = items.map((it) =>
+    '<div class="card"><div class="k">' + esc(it.k) + '</div><div class="v ' + (it.cls || '') + '">' +
+    esc(it.v) + '</div></div>').join('');
+}
+
+async function login() {
+  try {
+    const res = await call('/api/auth/login', {
+      method: 'POST',
+      headers: headers({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ userId: 'alice', password: 'rag123456' }),
+    });
+    const token = res.body && res.body.data && res.body.data.token;
+    if (res.ok && token) {
+      $('authToken').value = token;
+      toast('登录成功：alice', 'ok');
+      $('healthDot').className = 'dot on';
+    } else {
+      toast('登录失败 HTTP ' + res.status + '：' + JSON.stringify(res.body).slice(0, 160), 'err');
+      $('healthDot').className = 'dot off';
+    }
+  } catch (e) { toast('登录异常：' + e.message, 'err'); }
+}
+
+async function loadStatus() {
+  try {
+    const res = await call('/internal/stream-debug/status');
+    if (res.status === 403) {
+      cards([{ k: '调试面板', v: '已关闭（403）', cls: 'err' },
+             { k: '开关', v: 'ai.agent.stream.debug.enabled=false' }]);
+      toast('调试面板已关闭：' + JSON.stringify(res.body).slice(0, 120), 'err');
+      return;
+    }
+    if (!res.ok || !res.body || res.body.code !== 0) {
+      cards([{ k: '状态读取失败', v: 'HTTP ' + res.status, cls: 'err' }]);
+      return;
+    }
+    const d = res.body.data || {};
+    cards([
+      { k: '调试记录开关', v: d.enabled ? 'ON' : 'OFF', cls: d.enabled ? 'ok' : 'err' },
+      { k: '已记录 trace', v: d.traces },
+      { k: '容量 / 列表上限', v: d.maxEntries + ' / ' + d.listLimit },
+      { k: '淘汰 trace / 事件', v: d.droppedTraces + ' / ' + d.droppedEvents },
+      { k: '最近 traceId', v: d.lastTraceId || '-' },
+      { k: '旧流式路由', v: d.legacyRouteEnabled ? '开启' : '已关闭（503/6501）', cls: d.legacyRouteEnabled ? 'ok' : 'warn' },
+      { k: '旧路由拒绝次数', v: d.legacyRejected },
+      { k: '压测并发上限', v: d.stressMaxConcurrency },
+    ]);
+    $('statusAt').textContent = '· ' + new Date().toLocaleTimeString();
+    $('healthDot').className = 'dot on';
+  } catch (e) { toast('状态读取异常：' + e.message, 'err'); }
+}
+
+async function loadList() {
+  const sid = $('filterSession').value.trim();
+  const limit = $('limit').value.trim() || '50';
+  const qs = '/internal/stream-debug/list?limit=' + encodeURIComponent(limit) + (sid ? '&sessionId=' + encodeURIComponent(sid) : '');
+  try {
+    const res = await call(qs);
+    if (res.status === 403) { $('listWrap').innerHTML = '<div class="empty err">调试面板已关闭（403）</div>'; return; }
+    if (!res.ok || !res.body || res.body.code !== 0) {
+      $('listWrap').innerHTML = '<div class="empty err">列表读取失败 HTTP ' + res.status + '</div>';
+      return;
+    }
+    const d = res.body.data || {};
+    state.cache = d.traces || [];
+    if (!state.cache.length) {
+      $('listWrap').innerHTML = '<div class="empty">暂无记录（sessionId=' + esc(sid || '全部') + '）。</div>';
+      return;
+    }
+    const rows = state.cache.map((t) =>
+      '<tr data-trace="' + esc(t.traceId) + '" class="' + (t.traceId === state.traceId ? 'active' : '') + '">' +
+      '<td class="mono">' + esc(t.traceId) + '</td>' +
+      '<td>' + esc(t.sessionId == null ? '-' : t.sessionId) + '</td>' +
+      '<td>' + esc(t.user || '-') + '</td>' +
+      '<td>' + esc((t.query || '').slice(0, 28)) + '</td>' +
+      '<td>' + esc(t.events) + '</td>' +
+      '<td>' + esc(t.chars) + '</td>' +
+      '<td><span class="chip ' + (t.status === 'COMPLETED' ? 'ok' : (t.status === 'FAILED' ? 'err' : 'warn')) + '">' +
+      esc(t.status) + '</span></td>' +
+      '<td class="muted mono">' + esc(t.durationMs) + 'ms</td>' +
+      '</tr>').join('');
+    $('listWrap').innerHTML =
+      '<table><thead><tr><th>traceId</th><th>session</th><th>user</th><th>query</th><th>events</th>' +
+      '<th>chars</th><th>status</th><th>耗时</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+      '<div class="hint">共 ' + esc(d.total) + ' 条（按开始时间倒序）。点击任意行查看详情。</div>';
+    document.querySelectorAll('#listWrap tbody tr').forEach((tr) => {
+      tr.addEventListener('click', () => { $('detailTrace').value = tr.dataset.trace; loadDetail(); });
+    });
+  } catch (e) { $('listWrap').innerHTML = '<div class="empty err">列表异常：' + esc(e.message) + '</div>'; }
+}
+
+function fmtTime(ts) {
+  if (!ts) return '-';
+  const d = new Date(ts);
+  return d.toLocaleTimeString() + '.' + String(d.getMilliseconds()).padStart(3, '0');
+}
+
+function renderDetail(d) {
+  const evs = d.events || [];
+  const maxDelta = Math.max(1, ...evs.map((e) => e.deltaMs || 0));
+  const anomalies = d.seqAnomalies || [];
+  const head = [
+    { k: 'traceId', v: d.traceId },
+    { k: 'session / user', v: (d.sessionId == null ? '-' : d.sessionId) + ' / ' + (d.user || '-') },
+    { k: '状态', v: d.status, cls: d.status === 'COMPLETED' ? 'ok' : (d.status === 'FAILED' ? 'err' : 'warn') },
+    { k: '事件数 / 字数', v: evs.length + ' / ' + (d.totalChars || 0) },
+    { k: '耗时 / 首分片', v: (d.durationMs || 0) + 'ms / ' + (d.firstChunkMs == null ? '-' : d.firstChunkMs + 'ms') },
+    { k: 'seq 单调', v: d.seqMonotonic ? '是' : '否（' + anomalies.length + ' 处异常）', cls: d.seqMonotonic ? 'ok' : 'warn' },
+    { k: '审计状态', v: d.auditStatus || '-（未上报）' },
+    { k: '审计明细', v: d.auditDetail || '-' },
+  ];
+  if (d.errorCode != null) {
+    head.push({ k: '错误码', v: d.errorCode + ' / ' + (d.errorType || ''), cls: 'err' });
+    head.push({ k: '错误信息', v: d.errorMessage || '-' });
+  }
+  const evRows = evs.map((e) => {
+    const cls = e.event === 'error' ? 'ev error' : (e.event === 'completion' ? 'ev completion' : 'ev');
+    const w = Math.max(2, Math.round(((e.deltaMs || 0) / maxDelta) * 80));
+    return '<div class="' + cls + '">' +
+      '<div class="seq mono">#' + esc(e.seq) + '</div>' +
+      '<div><span class="chip">' + esc(e.event) + '</span></div>' +
+      '<div class="txt mono" title="' + esc(e.text || '') + '">' + esc(e.text || '') +
+        (e.code ? ' <span class="err">[' + esc(e.code) + ' ' + esc(e.type || '') + '] ' + esc(e.message || '') + '</span>' : '') +
+        (e.tool ? ' <span class="chip">tool=' + esc(e.tool) + '</span>' : '') + '</div>' +
+      '<div class="muted mono">+' + esc(e.deltaMs) + 'ms</div>' +
+      '<div><div class="bar" style="width:' + w + 'px"></div><span class="muted mono">' + esc(e.chars || 0) + ' 字</span></div>' +
+      '</div>';
+  }).join('') || '<div class="empty">该 trace 暂无事件（可能刚建立或已被淘汰）。</div>';
+  const anomalyHtml = anomalies.length
+    ? '<div class="hint warn">seq 异常：' + anomalies.map((a) =>
+        a.kind + '（期望 ' + a.expected + '，收到 ' + a.received + '）').join('；') + '</div>'
+    : '<div class="hint ok">seq 连续，无乱序/重复/回退。</div>';
+  $('detailWrap').innerHTML =
+    '<div class="cards">' + head.map((it) =>
+      '<div class="card"><div class="k">' + esc(it.k) + '</div><div class="v ' + (it.cls || '') +
+      '" style="font-size:13px">' + esc(it.v) + '</div></div>').join('') + '</div>' +
+    anomalyHtml +
+    '<div class="hint">每个事件右侧为相对上一事件的间隔（节流观测）与本次分片字数；error/completion 事件有独立描边。</div>' +
+    '<div class="timeline">' + evRows + '</div>';
+}
+
+async function loadDetail() {
+  const traceId = $('detailTrace').value.trim() || state.traceId;
+  if (!traceId) { toast('请先输入或选择 traceId', 'err'); return; }
+  state.traceId = traceId;
+  try {
+    const res = await call('/internal/stream-debug/detail/' + encodeURIComponent(traceId));
+    if (res.status === 403) { $('detailWrap').innerHTML = '<div class="empty err">调试面板已关闭（403）</div>'; stopAuto(); return; }
+    if (res.status === 404) {
+      $('detailWrap').innerHTML = '<div class="empty err">未找到该 traceId：' + esc(traceId) + '（可能已淘汰或未经过新流式接口）</div>';
+      stopAuto(); return;
+    }
+    if (!res.ok || !res.body || res.body.code !== 0) {
+      $('detailWrap').innerHTML = '<div class="empty err">详情读取失败 HTTP ' + res.status + '</div>';
+      return;
+    }
+    renderDetail(res.body.data || {});
+    document.querySelectorAll('#listWrap tbody tr').forEach((tr) =>
+      tr.classList.toggle('active', tr.dataset.trace === traceId));
+  } catch (e) { $('detailWrap').innerHTML = '<div class="empty err">详情异常：' + esc(e.message) + '</div>'; }
+}
+
+function startAuto() {
+  stopAuto();
+  state.timer = setInterval(() => { if (state.traceId) loadDetail(); }, 1000);
+}
+function stopAuto() { if (state.timer) { clearInterval(state.timer); state.timer = null; } }
+
+async function clearAll() {
+  if (!confirm('确认清空调试记录？该操作仅影响内存旁路，不影响会话与审计。')) return;
+  try {
+    const res = await call('/internal/stream-debug/clear', { method: 'POST' });
+    if (res.status === 403) { toast('调试面板已关闭（403）', 'err'); return; }
+    const n = res.body && res.body.data ? res.body.data.cleared : '?';
+    toast('已清空 ' + n + ' 条 trace', 'ok');
+    state.cache = []; $('listWrap').innerHTML = '<div class="empty">已清空。</div>';
+    $('detailWrap').innerHTML = '<div class="empty">已清空。</div>';
+  } catch (e) { toast('清空异常：' + e.message, 'err'); }
+}
+
+$('btnLogin').addEventListener('click', login);
+$('btnStatus').addEventListener('click', loadStatus);
+$('btnList').addEventListener('click', loadList);
+$('btnDetail').addEventListener('click', loadDetail);
+$('btnClear').addEventListener('click', clearAll);
+$('autoRefresh').addEventListener('change', (e) => { e.target.checked ? startAuto() : stopAuto(); });
+$('detailTrace').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadDetail(); });
+
+// 首次进入：读取状态 + 列表（失败不阻塞页面）
+loadStatus();
+loadList();
+</script>
+</body>
+</html>

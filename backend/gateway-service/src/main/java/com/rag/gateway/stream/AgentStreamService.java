@@ -10,6 +10,7 @@ import com.rag.bridge.langchain4j.stream.SseStreamHandle;
 import com.rag.bridge.langchain4j.stream.SseStreamListener;
 import com.rag.bridge.langchain4j.stream.SseStreamPacket;
 import com.rag.bridge.langchain4j.stream.SseStreamRequest;
+import com.rag.bridge.langchain4j.stream.SseStreamSink;
 import com.rag.bridge.langchain4j.stream.StreamProperties;
 import com.rag.common.error.AiErrorCodeEnum;
 import com.rag.common.error.AiErrorCodeMapper;
@@ -66,6 +67,9 @@ public class AgentStreamService {
 
     private final StreamProperties streamProperties;
 
+    /** P16 调试观测记录器（内存旁路，关闭时 wrap 原样返回）。 */
+    private final StreamDebugRecorder debugRecorder;
+
     /**
      * 构造服务。
      *
@@ -76,12 +80,14 @@ public class AgentStreamService {
      * @param writer          P15 流式写入策略
      * @param audits          P12 审计服务
      * @param streamProperties 流式配置
+     * @param debugRecorder   P16 调试观测记录器
      */
     public AgentStreamService(ObjectProvider<SseAgentStreamAdapter> adapters,
                               ObjectProvider<StreamingChatModel> streamingModels,
                               ObjectProvider<BridgeProperties> bridgeProperties,
                               SessionManager sessions, SessionStreamWriter writer,
-                              ObjectProvider<ToolAuditService> audits, StreamProperties streamProperties) {
+                              ObjectProvider<ToolAuditService> audits, StreamProperties streamProperties,
+                              StreamDebugRecorder debugRecorder) {
         this.adapters = adapters;
         this.streamingModels = streamingModels;
         this.bridgeProperties = bridgeProperties;
@@ -89,6 +95,7 @@ public class AgentStreamService {
         this.writer = writer;
         this.audits = audits;
         this.streamProperties = streamProperties;
+        this.debugRecorder = debugRecorder;
     }
 
     /**
@@ -124,6 +131,8 @@ public class AgentStreamService {
         SseAgentStreamAdapter adapter = adapters.getIfAvailable();
         SseEmitterSink sink = new SseEmitterSink(emitter);
         String traceId = traceId();
+        // P16：调试面板开启时以装饰器记录每条报文的 seq/间隔/字数（关闭时原样返回，零开销）
+        SseStreamSink out = debugRecorder.wrap(traceId, sessionId, userId, query, sink);
         AtomicReference<SseStreamHandle> handleRef = new AtomicReference<>();
         AtomicBoolean earlyCancel = new AtomicBoolean(false);
         disconnectHandler.attach(emitter, () -> {
@@ -135,7 +144,7 @@ public class AgentStreamService {
             return handle;
         });
         if (adapter == null) {
-            emitPreflightError(sink, traceId, sessionId, AiErrorCodeEnum.MODEL_UNAVAILABLE,
+            emitPreflightError(out, traceId, sessionId, AiErrorCodeEnum.MODEL_UNAVAILABLE,
                     "标准化流式已关闭（ai.agent.stream.enabled=false）");
             emitter.complete();
             return emitter;
@@ -148,14 +157,14 @@ public class AgentStreamService {
             AiErrorCodeEnum code = preflightCode(ex);
             log.warn("[SseStream] 流式前置校验失败 traceId={} session={} user={} code={} err={}: {}", traceId,
                     sessionId, userId, code.getCode(), ex.getClass().getSimpleName(), ex.getMessage());
-            emitPreflightError(sink, traceId, sessionId, code, ex.getMessage());
+            emitPreflightError(out, traceId, sessionId, code, ex.getMessage());
             emitter.complete();
             return emitter;
         }
         messages.add(UserMessage.from(query == null ? "" : query));
         publish(StreamAuditEvent.started(traceId, sessionId, userId, query));
         SseStreamHandle handle = adapter.start(new SseStreamRequest(traceId, sessionId, messages, meta()),
-                streamingModels.getIfAvailable(), listener(userId, sessionId, query, traceId, emitter), sink);
+                streamingModels.getIfAvailable(), listener(userId, sessionId, query, traceId, emitter), out);
         handleRef.set(handle);
         if (earlyCancel.get()) {
             handle.cancel("客户端提前断开");
@@ -185,6 +194,7 @@ public class AgentStreamService {
             @Override
             public void onCompleted(SseStreamHandle handle, String reply, Map<String, Object> usage, long duration) {
                 writer.commit(sessionId, userId, reply);
+                debugRecorder.noteAudit(traceId, "COMPLETED", "replyChars=" + (reply == null ? 0 : reply.length()));
                 publish(StreamAuditEvent.completed(traceId, sessionId, userId, query, reply, duration));
                 completeQuietly(emitter, "completed");
             }
@@ -192,6 +202,7 @@ public class AgentStreamService {
             @Override
             public void onFailed(SseStreamHandle handle, AiErrorCodeEnum code, Throwable error) {
                 writer.abort(sessionId, "流失败: " + code.getType());
+                debugRecorder.noteAudit(traceId, "FAILED", code.getCode() + "/" + code.getType());
                 publish(StreamAuditEvent.failed(traceId, sessionId, userId, query, null, code.getCode(),
                         code.getMessage() + (error == null ? "" : " (" + error.getMessage() + ")"), elapsed(handle)));
                 completeQuietly(emitter, "failed");
@@ -200,6 +211,7 @@ public class AgentStreamService {
             @Override
             public void onCancelled(SseStreamHandle handle, String reason) {
                 writer.abort(sessionId, "客户端中断: " + reason);
+                debugRecorder.noteAudit(traceId, "INTERRUPTED", reason);
                 publish(StreamAuditEvent.interrupted(traceId, sessionId, userId, query, null, reason,
                         elapsed(handle)));
                 completeQuietly(emitter, "cancelled");
@@ -220,7 +232,7 @@ public class AgentStreamService {
         return meta;
     }
 
-    private void emitPreflightError(SseEmitterSink sink, String traceId, Long sessionId, AiErrorCodeEnum code,
+    private void emitPreflightError(SseStreamSink sink, String traceId, Long sessionId, AiErrorCodeEnum code,
                                     String detail) {
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("category", code.getCategory());

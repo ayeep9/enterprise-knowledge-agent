@@ -78,4 +78,44 @@ class StreamEnvironmentPostProcessorTest {
         assertThat(postProcessor.getOrder()).isGreaterThan(ConfigDataEnvironmentPostProcessor.ORDER);
         assertThat(postProcessor.getOrder()).isEqualTo(Ordered.HIGHEST_PRECEDENCE + 26);
     }
+
+    @Test
+    void fillsP16RouteDefaults() {
+        MockEnvironment environment = new MockEnvironment();
+        process(environment);
+
+        assertThat(environment.getProperty(StreamEnvironmentPostProcessor.LEGACY_ROUTE_ENABLED_PROPERTY))
+                .isEqualTo("true");
+        assertThat(environment.getProperty(StreamEnvironmentPostProcessor.DEBUG_ENABLED_PROPERTY)).isEqualTo("true");
+        assertThat(environment.getProperty(StreamEnvironmentPostProcessor.DEBUG_MAX_ENTRIES_PROPERTY)).isEqualTo("200");
+        assertThat(environment.getProperty(StreamEnvironmentPostProcessor.DEBUG_LIST_LIMIT_PROPERTY)).isEqualTo("50");
+        assertThat(environment.getProperty(StreamEnvironmentPostProcessor.STRESS_MAX_CONCURRENCY_PROPERTY))
+                .isEqualTo("8");
+    }
+
+    @Test
+    void p16EnvironmentVariablesOverrideAndNacosStillWins() {
+        MockEnvironment environment = new MockEnvironment();
+        environment.setProperty(StreamEnvironmentPostProcessor.LEGACY_ROUTE_ENABLED_PROPERTY, "false");
+        environment.setProperty("AI_AGENT_STREAM_LEGACY_ROUTE_ENABLED", "true");
+        environment.setProperty("AI_AGENT_STREAM_DEBUG_ENABLED", "false");
+        process(environment);
+
+        // 环境变量显式覆盖优先于 yml/Nacos（与 P15 一致）
+        assertThat(environment.getProperty(StreamEnvironmentPostProcessor.LEGACY_ROUTE_ENABLED_PROPERTY))
+                .isEqualTo("true");
+        assertThat(environment.getProperty(StreamEnvironmentPostProcessor.DEBUG_ENABLED_PROPERTY)).isEqualTo("false");
+    }
+
+    @Test
+    void p16ExplicitValuesAreNotOverwrittenByDefaults() {
+        MockEnvironment environment = new MockEnvironment();
+        environment.setProperty(StreamEnvironmentPostProcessor.DEBUG_MAX_ENTRIES_PROPERTY, "64");
+        environment.setProperty(StreamEnvironmentPostProcessor.DEBUG_ENABLED_PROPERTY, "false");
+        process(environment);
+
+        assertThat(environment.getProperty(StreamEnvironmentPostProcessor.DEBUG_MAX_ENTRIES_PROPERTY))
+                .isEqualTo("64");
+        assertThat(environment.getProperty(StreamEnvironmentPostProcessor.DEBUG_ENABLED_PROPERTY)).isEqualTo("false");
+    }
 }
