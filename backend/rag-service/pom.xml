@@ -30,6 +30,11 @@
             <groupId>com.alibaba.cloud</groupId>
             <artifactId>spring-cloud-starter-alibaba-nacos-config</artifactId>
         </dependency>
+        <!-- P22：检索 A/B 实验染色切面需要 AOP（本模块此前无 aop 依赖） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-aop</artifactId>
+        </dependency>
         <!-- Milvus / MinIO / Tika / 分词 -->
         <dependency>
             <groupId>io.milvus</groupId>

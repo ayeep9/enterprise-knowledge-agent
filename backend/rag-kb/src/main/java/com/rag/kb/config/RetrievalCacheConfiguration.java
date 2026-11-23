@@ -17,6 +17,7 @@ import com.rag.kb.retrieval.cache.store.InMemoryCacheStringStore;
 import com.rag.kb.retrieval.cache.store.RedisStringStore;
 import com.rag.rag.retrieve.HybridRetriever;
 import com.rag.rag.retrieve.RetrievalSettings;
+import com.rag.rag.retrieve.experiment.ExperimentMetrics;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.core.Binding;
@@ -131,6 +132,7 @@ public class RetrievalCacheConfiguration {
      * @param metrics            指标
      * @param documentRepository 文档仓库
      * @param settings           检索参数
+     * @param experimentMetrics  P22 实验指标（可缺省）
      * @return 装饰器
      */
     @Bean
@@ -142,9 +144,13 @@ public class RetrievalCacheConfiguration {
                                                            ChunkContentHydrator hydrator,
                                                            RetrievalCacheMetrics metrics,
                                                            DocumentRepository documentRepository,
-                                                           RetrievalSettings settings) {
-        return new RetrievalCacheDecorator(properties, keyGenerator, l1, l2, hydrator, metrics,
-                documentRepository, settings);
+                                                           RetrievalSettings settings,
+                                                           ObjectProvider<ExperimentMetrics> experimentMetrics) {
+        RetrievalCacheDecorator decorator = new RetrievalCacheDecorator(properties, keyGenerator, l1, l2,
+                hydrator, metrics, documentRepository, settings);
+        // P22：命中/未命中按实验组计数（Bean 缺失时保持 null，装饰器内 no-op）
+        decorator.setExperimentMetrics(experimentMetrics.getIfAvailable());
+        return decorator;
     }
 
     /**

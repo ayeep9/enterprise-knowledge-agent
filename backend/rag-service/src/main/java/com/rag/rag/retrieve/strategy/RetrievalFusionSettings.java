@@ -1,5 +1,6 @@
 package com.rag.rag.retrieve.strategy;
 
+import com.rag.rag.retrieve.experiment.ExperimentContext;
 import com.rag.rag.retrieve.strategy.config.RetrievalFusionProperties;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.env.Environment;
@@ -113,7 +114,8 @@ public class RetrievalFusionSettings {
                 defaultBm25Weight(), 0.0d, 10.0d, KEY_BM25_WEIGHT);
         boolean normalize = readBoolean(KEY_NORMALIZE, defaultNormalize());
         List<String> enabled = readList(KEY_ENABLED);
-        return new FusionParam(name, rrfK, vw, bw, normalize, enabled);
+        // P22：命中实验组时按组配置覆盖策略名/权重/k/归一化（基线时原样返回）
+        return ExperimentContext.applyToFusion(new FusionParam(name, rrfK, vw, bw, normalize, enabled));
     }
 
     /**

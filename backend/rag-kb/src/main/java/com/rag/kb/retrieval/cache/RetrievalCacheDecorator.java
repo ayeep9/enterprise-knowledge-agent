@@ -8,7 +8,10 @@ import com.rag.kb.retrieval.cache.metric.RetrievalCacheMetrics;
 import com.rag.rag.retrieve.HybridChunk;
 import com.rag.rag.retrieve.RetrievalParams;
 import com.rag.rag.retrieve.RetrievalSettings;
+import com.rag.rag.retrieve.experiment.ExperimentContext;
+import com.rag.rag.retrieve.experiment.ExperimentMetrics;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -59,6 +62,18 @@ public class RetrievalCacheDecorator {
     private final DocumentRepository documentRepository;
 
     private final RetrievalSettings retrievalSettings;
+
+    /**
+     * P22 实验指标（可缺失：未启用 A/B 框架、或既有单测用 8 参构造器）。
+     * 用 setter 注入而不是改构造器签名，保证 P20 的 8 参构造器与其 12 个单测零改动。
+     */
+    private ExperimentMetrics experimentMetrics;
+
+    /** P22 实验指标注入（可选）。 */
+    @Autowired(required = false)
+    public void setExperimentMetrics(ExperimentMetrics experimentMetrics) {
+        this.experimentMetrics = experimentMetrics;
+    }
 
     /**
      * 构造注入（由 RetrievalCacheConfiguration 装配）。
@@ -135,6 +150,7 @@ public class RetrievalCacheDecorator {
             List<HybridChunk> hit = readAndHydrate(l1Cache.get(key));
             if (hit != null) {
                 metrics.onL1Hit();
+                experimentHit();
                 log.info("[RetrievalCache] L1 命中 key={} 片数={} 耗时{}ms", key, hit.size(),
                         System.currentTimeMillis() - t0);
                 return hit;
@@ -146,6 +162,7 @@ public class RetrievalCacheDecorator {
             List<HybridChunk> hit = readAndHydrate(l2Cache.get(key));
             if (hit != null) {
                 metrics.onL2Hit();
+                experimentHit();
                 if (properties.isL1Enabled()) {
                     List<RetrievalCacheEntry> entries = toEntries(hit);
                     l1Cache.put(key, RetrievalCacheCodec.encode(entries), scope, entries);
@@ -158,6 +175,7 @@ public class RetrievalCacheDecorator {
 
         // ---- 5) 真实检索 ----
         metrics.onMiss();
+        experimentMiss();
         long missStart = System.currentTimeMillis();
         List<HybridChunk> result = loader.get();
         long retrieveMs = System.currentTimeMillis() - missStart;
@@ -191,6 +209,30 @@ public class RetrievalCacheDecorator {
         log.info("[RetrievalCache] 未命中已回源{} key={} 片数={} 检索{}ms scope={}",
                 wrote ? "并写缓存" : "（L1/L2 均已关闭，未写缓存）", key, entries.size(), retrieveMs, scope);
         return result;
+    }
+
+    /** P22：缓存命中按实验组计数（无实验/无指标时 no-op）。 */
+    private void experimentHit() {
+        if (experimentMetrics == null) {
+            return;
+        }
+        try {
+            experimentMetrics.onHit(ExperimentContext.current());
+        } catch (Exception e) {
+            log.debug("[RetrievalCache] 实验命中指标失败：{}", e.getMessage());
+        }
+    }
+
+    /** P22：缓存未命中按实验组计数（无实验/无指标时 no-op）。 */
+    private void experimentMiss() {
+        if (experimentMetrics == null) {
+            return;
+        }
+        try {
+            experimentMetrics.onMiss(ExperimentContext.current());
+        } catch (Exception e) {
+            log.debug("[RetrievalCache] 实验未命中指标失败：{}", e.getMessage());
+        }
     }
 
     /**

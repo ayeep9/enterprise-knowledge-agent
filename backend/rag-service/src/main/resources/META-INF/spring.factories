@@ -5,5 +5,7 @@ org.springframework.boot.autoconfigure.EnableAutoConfiguration=\
 com.rag.rag.retrieve.RetrievalRefreshAutoConfiguration
 
 # P21：融合策略环境变量映射（RAG_RETRIEVAL_FUSION_* → rag.retrieval.fusion.*，order=MIN+36）
+# P22：检索实验环境变量映射（RAG_RETRIEVAL_EXPERIMENT_* → rag.retrieval.experiment.*，order=MIN+38）
 org.springframework.boot.env.EnvironmentPostProcessor=\
-com.rag.rag.retrieve.strategy.config.RetrievalFusionEnvironmentPostProcessor
+com.rag.rag.retrieve.strategy.config.RetrievalFusionEnvironmentPostProcessor,\
+com.rag.rag.retrieve.experiment.config.ExperimentEnvironmentPostProcessor

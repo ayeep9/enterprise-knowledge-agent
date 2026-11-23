@@ -243,6 +243,20 @@ rag:
     fallback:
       # 混合链路异常时是否自动回落纯向量（默认 true：检索优化绝不阻断问答）
       vector-only: ${RAG_RETRIEVAL_FALLBACK_VECTOR_ONLY:true}
+    # ---------- P22 检索 A/B 实验框架（默认关闭；关闭时检索链路与 P21 完全一致） ----------
+    experiment:
+      # 总开关：false=全部检索走基线（缓存 key 回到 P21 的 8 段结构）
+      enabled: ${RAG_RETRIEVAL_EXPERIMENT_ENABLED:false}
+      # 分桶维度：query=同一问句稳定同组 | user=同一用户稳定同组 | kb=整个空间同组
+      bucket-by: ${RAG_RETRIEVAL_EXPERIMENT_BUCKET_BY:query}
+      # 指标：kb.retrieval.experiment.{group,cost,hit,miss}（标签 expId+version）
+      metrics-enabled: ${RAG_RETRIEVAL_EXPERIMENT_METRICS_ENABLED:true}
+      # 审计：实验创建/切量/启停/参数变更写入 agent_tool_audit(tool_name=kb-experiment)
+      audit-enabled: ${RAG_RETRIEVAL_EXPERIMENT_AUDIT_ENABLED:true}
+      # 单实验最大版本数（超出拒绝加载）
+      max-variants: ${RAG_RETRIEVAL_EXPERIMENT_MAX_VARIANTS:5}
+      # 实验列表由 Nacos 下发（rag-gateway.yaml 同名键覆盖）；这里留空=不启用任何实验
+      experiments: []
   # ---------- Agent 状态机（P2：自研 ReAct 循环） ----------
   agent:
     # ReAct 最大循环步数（防死循环）

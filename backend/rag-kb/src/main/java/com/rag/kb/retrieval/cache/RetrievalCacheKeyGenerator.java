@@ -2,6 +2,7 @@ package com.rag.kb.retrieval.cache;
 
 import com.rag.kb.config.RetrievalCacheProperties;
 import com.rag.rag.retrieve.RetrievalParams;
+import com.rag.rag.retrieve.experiment.ExperimentSignatureProvider;
 import com.rag.rag.retrieve.strategy.FusionSignatureProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -22,7 +23,7 @@ import java.util.Set;
  * ----------------------------------------------------------------------------
  * key 结构（硬约束 2：跨空间、跨参数、跨权限不串缓存）：
  *
- *   {prefix}v1:{kbScope}:{paramSig}:{strategySig}:{queryHash}:{visibleHash}
+ *   {prefix}v1:{kbScope}:{paramSig}:{strategySig}:{queryHash}:{visibleHash}[:{experimentSig}]
  *
  *   - kbScope     ：知识库空间（单空间=kbId；多空间=multi-<sha8>；无可见文档=none）
  *   - paramSig    ：检索参数指纹（hybrid / 双路 topK / 融合策略与权重 / RRF k / 重排开关与模型）
@@ -60,25 +61,45 @@ public class RetrievalCacheKeyGenerator {
     private final FusionSignatureProvider fusionSignatureProvider;
 
     /**
+     * P22 实验分组签名提供者（可缺失：未启用 A/B 框架的部署）。
+     * 非空时在 key 末尾追加第 9 段 experimentSig；为空时 key 与 P21 完全一致（8 段）。
+     */
+    private final ExperimentSignatureProvider experimentSignatureProvider;
+
+    /**
      * 兼容构造器（P20 单测 `new RetrievalCacheKeyGenerator(properties)` 使用）。
      *
      * @param properties 缓存配置
      */
     public RetrievalCacheKeyGenerator(RetrievalCacheProperties properties) {
-        this(properties, null);
+        this(properties, null, null);
     }
 
     /**
-     * 构造注入（Spring 主构造器，P21）。
+     * 兼容构造器（P21 单测 `new RetrievalCacheKeyGenerator(properties, fusionProvider)` 使用）。
      *
-     * @param properties             缓存配置
-     * @param fusionSignatureProvider 融合策略签名提供者（null=不区分策略，固定 base 段）
+     * @param properties              缓存配置
+     * @param fusionSignatureProvider 融合策略签名提供者
+     */
+    public RetrievalCacheKeyGenerator(RetrievalCacheProperties properties,
+                                      FusionSignatureProvider fusionSignatureProvider) {
+        this(properties, fusionSignatureProvider, null);
+    }
+
+    /**
+     * 构造注入（Spring 主构造器，P22）。
+     *
+     * @param properties                缓存配置
+     * @param fusionSignatureProvider   融合策略签名提供者（null=不区分策略，固定 base 段）
+     * @param experimentSignatureProvider 实验分组签名提供者（null/空=不追加实验段）
      */
     @Autowired
     public RetrievalCacheKeyGenerator(RetrievalCacheProperties properties,
-                                      FusionSignatureProvider fusionSignatureProvider) {
+                                      FusionSignatureProvider fusionSignatureProvider,
+                                      ExperimentSignatureProvider experimentSignatureProvider) {
         this.properties = properties;
         this.fusionSignatureProvider = fusionSignatureProvider;
+        this.experimentSignatureProvider = experimentSignatureProvider;
     }
 
     /**
@@ -91,12 +112,15 @@ public class RetrievalCacheKeyGenerator {
      * @return 完整 key
      */
     public String generate(String kbScope, String query, Set<Long> visibleDocIds, RetrievalParams params) {
-        return properties.effectiveKeyPrefix() + KEY_VERSION + ":"
+        String key = properties.effectiveKeyPrefix() + KEY_VERSION + ":"
                 + normalizeScope(kbScope) + ":"
                 + paramSignature(params) + ":"
                 + strategySignature() + ":"
                 + queryHash(query) + ":"
                 + visibleHash(visibleDocIds);
+        // P22：仅在命中实验版本时追加第 9 段，基线/关闭实验保持 P21 的 8 段结构
+        String experimentSig = experimentSignature();
+        return experimentSig == null ? key : key + ":" + experimentSig;
     }
 
     /**
@@ -116,6 +140,26 @@ public class RetrievalCacheKeyGenerator {
             return sig == null || sig.isBlank() ? SIGNATURE_BASE : sig;
         } catch (Exception e) {
             return SIGNATURE_BASE;
+        }
+    }
+
+    /**
+     * 当前实验分组签名（P22 门禁③）。
+     *
+     * 与 strategySignature 的区别：实验未命中时返回 null（而不是 "base"），
+     * 这样基线缓存 key 的段数与 P21 完全一致，既有缓存继续命中、旧单测不破。
+     *
+     * @return sha256-12 或 null（基线）
+     */
+    public String experimentSignature() {
+        if (experimentSignatureProvider == null) {
+            return null;
+        }
+        try {
+            String sig = experimentSignatureProvider.experimentSignature();
+            return sig == null || sig.isBlank() ? null : sig;
+        } catch (Exception e) {
+            return null;
         }
     }
 

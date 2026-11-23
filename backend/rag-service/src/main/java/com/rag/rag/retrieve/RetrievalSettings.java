@@ -1,6 +1,7 @@
 package com.rag.rag.retrieve;
 
 import com.rag.rag.config.RetrievalProperties;
+import com.rag.rag.retrieve.experiment.ExperimentContext;
 
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
@@ -79,7 +80,9 @@ public class RetrievalSettings {
      */
     public RetrievalParams current() {
         RetrievalParams p = params;
-        return p != null ? p : refresh();
+        RetrievalParams base = p != null ? p : refresh();
+        // P22：命中实验组时按组配置覆盖 topK/重排开关（基线/框架关闭时原样返回）
+        return ExperimentContext.applyToParams(base);
     }
 
     /**

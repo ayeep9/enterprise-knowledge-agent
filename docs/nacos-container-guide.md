@@ -1552,3 +1552,115 @@ Invoke-RestMethod -Method Post -Headers $h `
 | 配置 | 重发 252 字节基线（或 `scripts/rag-retrieval-mode.ps1 -Mode reset` 后再清受管块） | 参数复位 |
 | 缓存 | `POST /api/kb/retrieval-cache/invalidate-all` | 清 `kb:retrieval:*`，消除策略签名残留 |
 | 代码 | `git revert <P21 commit>` | 回 P20 基线 `46203e9`；无新增 DB 表、无数据变更 |
+
+## 26. P22 检索 A/B 实验框架配置（`rag.retrieval.experiment.*`，6 键，全部热刷新，2026-11-23）
+
+### 26.1 配置键
+
+| 键 | 默认 | 说明 | 热刷新 |
+|---|---|---|---|
+| `rag.retrieval.experiment.enabled` | false | 实验框架总开关；false 时路由恒为基线，检索链路与 P21 完全一致 | 是 |
+| `rag.retrieval.experiment.bucket-by` | query | 分桶维度：query（归一化问句）/ user（当前用户）/ kbId（整空间固定分桶） | 是 |
+| `rag.retrieval.experiment.metrics-enabled` | true | 是否写 Micrometer 实验指标 | 是 |
+| `rag.retrieval.experiment.audit-enabled` | true | 是否写 kb-experiment 审计 | 是 |
+| `rag.retrieval.experiment.max-variants` | 5 | 单实验最大分组数，超出整条实验被拒 | 是 |
+| `rag.retrieval.experiment.experiments` | [] | 实验列表（见 26.2） | 是 |
+
+环境变量映射（ExperimentEnvironmentPostProcessor，order=HIGHEST_PRECEDENCE+38）：RAG_RETRIEVAL_EXPERIMENT_ENABLED / _BUCKET_BY / _METRICS_ENABLED / _AUDIT_ENABLED / _MAX_VARIANTS。
+
+### 26.2 实验列表结构
+
+```yaml
+rag:
+  retrieval:
+    experiment:
+      enabled: true
+      bucket-by: query
+      metrics-enabled: true
+      audit-enabled: true
+      max-variants: 5
+      experiments:
+        - exp-id: exp1                 # 唯一 ID；重复会被拒绝
+          name: "P22-retrieval-ab-30"
+          enabled: true
+          kb-ids:                      # 白名单；空=不命中，"*"=全部
+            - kb-alice
+          traffic-percent: 30          # 0-100，越界整条拒绝
+          variants:
+            - version: variant-A
+              fusion-strategy: linear-weight   # rrf / linear-weight / raw
+              rrf-k: 30
+              vector-weight: 0.9
+              bm25-weight: 0.1
+              normalize: true          # 可省略，省略=不覆盖
+              vector-top-k: 20
+              bm25-top-k: 20
+              rerank-enabled: false
+```
+
+约束：同一 kbId 只能出现在一个实验里，冲突时**后加载的实验整条拒绝**（日志 WARN [Experiment] 实验 exp2 与实验 exp1 冲突（kb-alice 已归属 exp1），拒绝加载，/list.rejected 可见原因）。
+
+### 26.3 生效判据
+
+1. GET /api/kb/experiment/list（需登录）→ enabled=true、experiments 命中项、rejected=[]。
+2. 检索日志出现 [Experiment] 路由 kb=kb-alice exp=exp1 version=variant-A baseline=false percent=30 bucket=27 signature=42d09a5e92ee。
+3. 融合日志对应变为 [FusionStrategy] 生效策略=linear-weight 参数=linear-weight(k=30,vw=0.9,bw=0.1,...)；基线仍 rrf(k=60,vw=0.5,bw=0.5)。
+4. 缓存 key 由 8 段变 9 段（末段即 experimentSig），例如 kb:retrieval:v1:kb-alice:811e732fecc4:ce69767048ae:5aa2a8c9a143cafb:8e9226f042f7:42d09a5e92ee；experimentSig 为空时严格保持 8 段（P21 兼容）。
+5. GET /api/kb/experiment/list 的 metrics.group/hit/miss/cost 按 expId/version 分组。
+
+### 26.4 管理接口
+
+| 方法 | 路径 | 说明 | 权限 |
+|---|---|---|---|
+| GET | /api/kb/experiment/list | 实验列表 + rejected + overrides + metrics | 登录用户 |
+| GET | /api/kb/experiment/current?kbId=&query= | 预演某空间+问句命中版本 | 登录用户 |
+| POST | /api/kb/experiment/update?expId=&trafficPercent=&enabled= | 在线切量/启停（进程内，重启失效） | 平台 ADMIN |
+| POST | /api/kb/experiment/stop?expId= | 停单实验 | 平台 ADMIN |
+| POST | /api/kb/experiment/stop-all | 一键关闭全部实验 | 平台 ADMIN |
+| POST | /api/kb/experiment/reset-overrides | 清空进程内覆盖（恢复 Nacos 真源） | 平台 ADMIN |
+
+非管理员返回业务码 1003（HTTP 200 + code，项目统一约定）。update/stop 只改进程内 ExperimentOverrides，持久化请改 Nacos 实验列表。
+
+### 26.5 PowerShell 运维示例
+
+```powershell
+# 发布实验配置（基于当前内容追加，避免丢键）
+$base = (Invoke-RestMethod "http://127.0.0.1:18848/nacos/v1/cs/configs?dataId=rag-gateway.yaml&group=DEFAULT_GROUP").TrimEnd()
+$nl = [Environment]::NewLine
+$exp = @"
+  retrieval:
+    experiment:
+      enabled: true
+      bucket-by: query
+      experiments:
+        - exp-id: exp1
+          name: "P22-retrieval-ab-30"
+          enabled: true
+          kb-ids: [kb-alice]
+          traffic-percent: 30
+          variants:
+            - version: variant-A
+              fusion-strategy: linear-weight
+              rrf-k: 30
+              vector-weight: 0.9
+              bm25-weight: 0.1
+              rerank-enabled: false
+"@
+Invoke-RestMethod -Method Post "http://127.0.0.1:18848/nacos/v1/cs/configs" -Body @{
+  dataId='rag-gateway.yaml'; group='DEFAULT_GROUP'; type='yaml'; content=($base + $nl + $exp)
+}
+Start-Sleep -Seconds 3
+
+# 验证
+$h = @{ "X-Auth-Token" = $token; "X-Device-Fingerprint" = "ops" }
+Invoke-RestMethod -Headers $h "http://127.0.0.1:18180/api/kb/experiment/list"
+```
+
+> 注意：Nacos 单机存在约 1s 读后写延迟，连续下发多版配置时请间隔 3s 并回读内容再断言。
+
+### 26.6 回滚
+
+1. 软回滚：Nacos 下发 rag.retrieval.experiment.enabled=false（或整块还原 252 字节基线）→ 立即回到 P21 行为，检索 key 恢复 8 段。
+2. 单实验：POST /api/kb/experiment/stop?expId=exp1。
+3. 缓存：POST /api/kb/retrieval-cache/invalidate-all（平台管理员）清除带 experimentSig 的旧 key。
+4. 代码：git revert <P22 commit> → 回到 677cab7，无 DB 迁移。
