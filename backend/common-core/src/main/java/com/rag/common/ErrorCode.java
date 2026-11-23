@@ -88,6 +88,10 @@ public enum ErrorCode {
     EVAL_TICKET_INVALID(2017, "标注工单非法"),
     /** P23：打分非法（维度越界/缺少工单/坏样本类型非法）。 */
     EVAL_SCORE_INVALID(2018, "标注打分非法"),
+    /** P24：反馈参数非法（缺少 kbId/类型非法/会话 ID 非法）。 */
+    FEEDBACK_INVALID(2019, "反馈参数非法"),
+    /** P24：反馈功能已关闭（总开关 enabled=false）。 */
+    FEEDBACK_DISABLED(2020, "反馈功能已关闭"),
 
     // ---- 3xxx 会话与问答 ----
     /** 会话不存在或不属于当前用户 */

@@ -1777,3 +1777,112 @@ Invoke-WebRequest -Headers $h "http://127.0.0.1:18180/api/kb/evaluation/export?t
 2. 任务级：`POST /api/kb/evaluation/task/stop`（body `{"taskId":N}`）。
 3. 代码：`git revert <P23 commit>` → 回 `2eea881`。
 4. 数据：四表为独立表，可 `TRUNCATE rag_annotation_score, rag_annotation_ticket, rag_retrieval_sample, rag_evaluation_task`；业务表不受影响。
+
+## 28. P24 检索负反馈闭环配置（`rag.retrieval.feedback.*`，13 键，全部热刷新，2026-11-23）
+
+### 28.1 配置键
+
+| 键 | 默认 | 说明 | 热刷新 |
+|---|---|---|---|
+| `rag.retrieval.feedback.enabled` | true | 反馈总开关；false 时提交 503（`FEEDBACK_DISABLED`），存量反馈可读，检索/评估链路不受影响 | 是 |
+| `rag.retrieval.feedback.reflow-enabled` | true | 回流开关；false 时只收集反馈（`skipReason=reflow-disabled`），不写评估样本 | 是 |
+| `rag.retrieval.feedback.dedupe-window-seconds` | 300 | 同 `(kbId, 归一化 query)` 去重窗口，0=不去重 | 是 |
+| `rag.retrieval.feedback.daily-reflow-limit-per-kb` | 20 | 单空间每日回流上限（<=0 不限），超出只 WARN 不报错 | 是 |
+| `rag.retrieval.feedback.queue-size` | 256 | 异步回流队列容量（1–100000），满则丢弃且不阻塞问答 | 是 |
+| `rag.retrieval.feedback.max-retries` | 3 | 落库失败重试次数（0–10） | 是 |
+| `rag.retrieval.feedback.retry-backoff-ms` | 200 | 重试间隔毫秒（0–60000） | 是 |
+| `rag.retrieval.feedback.editor-reflow-only` | true | true 时仅 EDITOR/OWNER/平台 ADMIN 的负反馈自动回流 | 是 |
+| `rag.retrieval.feedback.max-remark-length` | 500 | 备注截断长度（1–2000） | 是 |
+| `rag.retrieval.feedback.sample-top-chunks` | 5 | 回流样本保存的召回分片条数（1–50） | 是 |
+| `rag.retrieval.feedback.audit-enabled` | true | 审计开关（`tool_name=kb-feedback`） | 是 |
+| `rag.retrieval.feedback.metrics-enabled` | true | Micrometer 指标开关 | 是 |
+| `rag.retrieval.feedback.max-page-size` | 50 | 反馈列表分页上限（1–500） | 是 |
+
+环境变量映射（`FeedbackEnvironmentPostProcessor`，order=`HIGHEST_PRECEDENCE+42`）：`RAG_RETRIEVAL_FEEDBACK_ENABLED` / `_REFLOW_ENABLED` / `_DEDUPE_WINDOW_SECONDS` / `_DAILY_REFLOW_LIMIT_PER_KB` / `_QUEUE_SIZE` / `_MAX_RETRIES` / `_RETRY_BACKOFF_MS` / `_EDITOR_REFLOW_ONLY` / `_MAX_REMARK_LENGTH` / `_SAMPLE_TOP_CHUNKS` / `_AUDIT_ENABLED` / `_METRICS_ENABLED` / `_MAX_PAGE_SIZE`。
+
+### 28.2 配置样例
+
+```yaml
+rag:
+  retrieval:
+    feedback:
+      enabled: true
+      reflow-enabled: true
+      dedupe-window-seconds: 300
+      daily-reflow-limit-per-kb: 20
+      queue-size: 256
+      max-retries: 3
+      retry-backoff-ms: 200
+      editor-reflow-only: true
+      max-remark-length: 500
+      sample-top-chunks: 5
+      audit-enabled: true
+      metrics-enabled: true
+      max-page-size: 50
+```
+
+> dataId 仍是 `rag-gateway.yaml`。片段必须与 `retrieval.evaluation` / `retrieval.experiment` 一起下发（YAML 顶层重复键会被静默丢弃，分两次发会互相覆盖），建议从 252 字节基线整块拼装后一次 POST。
+
+### 28.3 生效判据
+
+1. `GET /api/kb/feedback/status` → `enabled/reflowEnabled/dedupeWindowSeconds/dailyReflowLimitPerKb/queueSize/queue.limit` 与 Nacos 一致，`submitted/reflowed/dropped/failed/retried` 计数可见。
+2. 提交负反馈（如 `HALLUCINATION`）→ 返回 `reflow=queued`，日志 `[Feedback] 受理 kb=… type=… reflow=queued reason=null depth=…`；随后日志 `[Feedback] 回流样本入库 sampleId=… attempt=1`。
+3. `GET /api/kb/feedback/sample-backlog?kbId=kb-alice` → `totalReflowed/reflowedToday/dailyLimit/remainingToday` 与库内 `source=USER_FEEDBACK` 行数一致。
+4. 关回流：`reflow-enabled=false` 后提交仍 200，但 `skipReason=reflow-disabled`，样本表行数不变。
+5. 队列溢出：`queue-size=1` 且写端被阻塞（如 `LOCK TABLES rag_retrieval_sample WRITE`）时，后续提交 `skipReason=queue-full`，日志 `[Feedback] 反馈队列已满，丢弃（不阻塞问答） dropped=…`，问答接口不受影响。
+6. 写库持续失败：`RENAME TABLE rag_retrieval_sample TO rag_retrieval_sample_bak` 后提交 → 三次重试日志 + `回流重试耗尽（已丢弃，不影响问答）` + 审计 `FEEDBACK_RETRY_FAILED`（`success=false`）。
+
+### 28.4 管理接口
+
+| 方法 | 路径 | 说明 | 权限 |
+|---|---|---|---|
+| POST | /api/kb/feedback/submit | 提交单轮反馈（旁路，不阻塞会话） | 空间 READER+，仅本人会话 |
+| GET | /api/kb/feedback/list?kbId=&sessionId=&type=&page=&size= | 空间汇总 / 我的反馈（`scope=SELF/ALL`） | 空间 ADMIN+ 或平台 ADMIN；普通成员仅本人 |
+| GET | /api/kb/feedback/sample-backlog?kbId= | 待回流样本统计（`Counter(source)` 含 AUTO_SAMPLE/USER_FEEDBACK） | 空间 EDITOR+ |
+| GET | /api/kb/feedback/status | 开关/队列/指标快照 | 登录用户 |
+
+越权统一 HTTP 200 + `code=1003`（控制器级 `@ExceptionHandler(KbAccessDeniedException.class)`）；参数非法 `code=2019`（`FEEDBACK_INVALID`）；功能关闭提交 503。
+
+### 28.5 指标与审计
+
+- 指标：`kb.retrieval.feedback.submit{kbId,expId,feedbackType}`、`.reflow`、`.dedupe.drop`、`.retry`。
+- 审计（agent_tool_audit，tool_name=kb-feedback）：FEEDBACK_SUBMITTED、FEEDBACK_REFLOED、FEEDBACK_RETRY_FAILED（后者 success=false、errorType=FEEDBACK_RETRY_FAILED）。
+- 查询：`GET /internal/tool-audit/list?toolName=kb-feedback`（带 `X-Internal-Token: rag-internal-2026` + `X-Auth-Token`）。
+
+### 28.6 PowerShell 运维示例
+
+```powershell
+# 1) 从 252 字节基线拼装 feedback 片段（与 evaluation/experiment 一次 POST）
+$base = (Invoke-RestMethod "http://127.0.0.1:18848/nacos/v1/cs/configs?dataId=rag-gateway.yaml&group=DEFAULT_GROUP").TrimEnd()
+$nl = [Environment]::NewLine
+$frag = @"
+  retrieval:
+    feedback:
+      enabled: true
+      reflow-enabled: true
+      dedupe-window-seconds: 300
+      daily-reflow-limit-per-kb: 20
+      queue-size: 256
+"@
+Invoke-RestMethod -Method Post "http://127.0.0.1:18848/nacos/v1/cs/configs" -Body @{
+  dataId='rag-gateway.yaml'; group='DEFAULT_GROUP'; type='yaml'; content=($base + $nl + $frag)
+}
+Start-Sleep -Seconds 3
+
+# 2) 状态与统计
+$h = @{ "X-Auth-Token" = $token; "X-Device-Fingerprint" = "ops" }
+Invoke-RestMethod -Headers $h "http://127.0.0.1:18180/api/kb/feedback/status"
+Invoke-RestMethod -Headers $h "http://127.0.0.1:18180/api/kb/feedback/sample-backlog?kbId=kb-alice"
+
+# 3) 提交负反馈
+Invoke-RestMethod -Method Post -Headers $h -ContentType "application/json" "http://127.0.0.1:18180/api/kb/feedback/submit" -Body '{"kbId":"kb-alice","type":"HALLUCINATION","sessionId":52,"messageId":"msg-1","query":"请假流程","remark":"编造了天数"}'
+```
+
+> 连续登录会触发 `/api/auth/login` 的 Sentinel 限流（返回 data=null），脚本应缓存 token 复用；Nacos 单机读后写有约 1s 延迟，回读校验后再断言。
+
+### 28.7 回滚
+
+1. 软回滚（优先，免重启）：`rag.retrieval.feedback.reflow-enabled=false` → 只收集不回流；`rag.retrieval.feedback.enabled=false` → 提交 503，P23 评估与检索链路不受影响。
+2. 整块还原：Nacos 恢复 252 字节基线（`rag-gateway.yaml`），13 键回默认值。
+3. 代码：`git revert <P24 commit>` → 回 `50fe41d`（P23 基线）。
+4. 数据（可选）：`ALTER TABLE rag_retrieval_sample DROP COLUMN source, DROP COLUMN feedback_type, DROP COLUMN session_id, DROP COLUMN message_id, DROP COLUMN feedback_operator;`（会丢失反馈样本，建议先导出）。

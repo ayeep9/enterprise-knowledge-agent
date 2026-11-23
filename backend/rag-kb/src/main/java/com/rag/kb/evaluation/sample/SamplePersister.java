@@ -27,6 +27,9 @@ import java.time.ZoneId;
 @Component
 public class SamplePersister implements SampleQueueDispatcher.SampleWriter {
 
+    /** 样本来源：P23 自动采样（P24 起与 USER_FEEDBACK 区分）。 */
+    public static final String SOURCE_AUTO_SAMPLE = "AUTO_SAMPLE";
+
     private final ObjectProvider<EvaluationProperties> propertiesProvider;
 
     private final RetrievalSampleRepository sampleRepository;
@@ -70,6 +73,7 @@ public class SamplePersister implements SampleQueueDispatcher.SampleWriter {
         entity.setHitCount(payload.hitCount());
         entity.setRecallJson(payload.recallJson());
         entity.setFusedJson(payload.fusedJson());
+        entity.setSource(SOURCE_AUTO_SAMPLE);
         entity.setCreatedAt(LocalDateTime.ofInstant(Instant.ofEpochMilli(payload.sampledAt()),
                 ZoneId.systemDefault()));
         RetrievalSampleEntity saved = sampleRepository.save(entity);

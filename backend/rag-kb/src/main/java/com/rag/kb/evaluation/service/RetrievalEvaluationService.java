@@ -623,7 +623,8 @@ public class RetrievalEvaluationService {
         }
         StringBuilder sb = new StringBuilder(64 * 1024);
         sb.append("sampleId,kbId,expId,version,query,strategySig,experimentSig,cacheStatus,traceId,")
-                .append("latencyMs,hitCount,recallJson,fusedJson\n");
+                .append("latencyMs,hitCount,source,feedbackType,sessionId,messageId,operator,")
+                .append("recallJson,fusedJson\n");
         for (RetrievalSampleEntity s : samples) {
             sb.append(s.getSampleId()).append(',')
                     .append(csv(s.getKbId())).append(',')
@@ -636,6 +637,11 @@ public class RetrievalEvaluationService {
                     .append(csv(s.getTraceId())).append(',')
                     .append(s.getLatencyMs() == null ? "" : s.getLatencyMs()).append(',')
                     .append(s.getHitCount() == null ? "" : s.getHitCount()).append(',')
+                    .append(csv(s.getSource())).append(',')
+                    .append(csv(s.getFeedbackType())).append(',')
+                    .append(csv(s.getSessionId())).append(',')
+                    .append(csv(s.getMessageId())).append(',')
+                    .append(csv(s.getOperator())).append(',')
                     .append(csv(s.getRecallJson())).append(',')
                     .append(csv(s.getFusedJson())).append('\n');
         }
@@ -776,6 +782,11 @@ public class RetrievalEvaluationService {
         view.put("traceId", sample.getTraceId());
         view.put("latencyMs", sample.getLatencyMs());
         view.put("hitCount", sample.getHitCount());
+        view.put("source", sample.getSource());
+        view.put("feedbackType", sample.getFeedbackType());
+        view.put("sessionId", sample.getSessionId());
+        view.put("messageId", sample.getMessageId());
+        view.put("operator", sample.getOperator());
         view.put("createdAt", format(sample.getCreatedAt()));
         if (includePayload) {
             view.put("recall", parseJson(sample.getRecallJson()));

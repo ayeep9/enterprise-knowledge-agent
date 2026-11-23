@@ -28,6 +28,7 @@
 > 2026-11-23 十二追加（P21）：**检索融合策略 SPI 化（rrf / linear-weight / raw）+ 多策略权重热配置 + 缓存 strategySig 隔离 + 逐分片打分埋点 + 策略灰度与异常降级**（`backend/rag-service` 新增 `retrieve/strategy` 包：`RetrievalFusionStrategy` SPI + `VectorChunk/Bm25Chunk/FusedChunk/FusionParam/FusionOutcome` records + 三策略实现 + `RetrievalFusionStrategyFactory`（implements `FusionSignatureProvider`，未知策略/灰度禁用/策略抛异常 → warn + 基线 RRF 兜底 + `degraded=true`）+ `RetrievalFusionSettings`（每请求现读 Environment，键 `rag.retrieval.fusion.*`）+ `FusionMetrics` + `RetrievalFusionChangeListener`（EnvironmentChangeEvent/RefreshScopeRefreshedEvent → `STRATEGY_CHANGED`/`PARAMS_CHANGED` 审计）+ `config.{RetrievalFusionProperties,RetrievalFusionEnvironmentPostProcessor(order=MIN+36),RetrievalFusionConfiguration}` + `@EnableFusionStrategy`；`HybridRetriever` 仅用 setter 注入工厂、主流程与可见过滤顺序不变；`RetrievalCacheKeyGenerator` key 追加 `strategySig`（无 provider 为 `base`）；gateway `com.rag.gateway.kb.KbFusionStrategyController`（`/api/kb/fusion-strategy/{list,current,switch}`，list/current 需 READER、switch 需平台管理员）；审计 `tool_name=kb-fusion-strategy`；10 键 Nacos 热生效；**772 测试全绿**（728 + 44 新增），E2E 10/10），详见 docs/adr/ADR-14-retrieval-fusion-strategy.md 与 docs/nacos-container-guide.md §25。
 > 2026-11-23 十三追加（P22）：**检索 A/B 实验框架 + 按知识库空间流量染色 + 实验指标/审计闭环**（backend/rag-service 新增 retrieve/experiment 包：RetrievalExperimentRouter 按 kbId 分桶染色（sha256(kbId|value|expId) 前 8 hex % 100），ExperimentAspect（order=HIGHEST_PRECEDENCE+10，比 P20 缓存切面更外层）把命中版本写入 ExperimentContext ThreadLocal，RetrievalSettings/RetrievalFusionSettings 在 current() 末尾叠加实验组覆盖（融合策略/权重/rrf-k/topK/重排开关）；实验组切换后缓存 key 追加 experimentSig（9 段），无实验严格保持 8 段（P21 兼容）；ExperimentValidator 校验 percent 越界/重复 expId/variants 超限/同 kbId 冲突（后者整条拒绝并 WARN）；ExperimentMetrics 按 expId+version 记 group/cost/hit/miss；ExperimentAuditPublisher 以 tool_name=kb-experiment 落 agent_tool_audit；gateway KbExperimentController 提供 /api/kb/experiment/{list,current,update,stop,stop-all,reset-overrides}（写接口平台 ADMIN，非管理员 code=1003）；6 键 rag.retrieval.experiment.* Nacos 热生效、无新增 DB 表；**807 测试全绿**（772 + 35 新增），E2E 10/10），详见 docs/adr/ADR-15-retrieval-ab-experiment.md 与 docs/nacos-container-guide.md §26。
 > 2026-11-23 十四追加（P23）：**检索质量评估 + 异步采样 + 人工标注工单 + 三维打分看板 + A/B 报表/CSV 导出完成**（backend/rag-kb 新增 `evaluation` 包（sample/service/audit）与 `metric/EvaluationMetrics`、四实体 + 四仓库、Flyway **V11** 四表；采样切面工作在缓存切面外层（`Ordered.LOWEST_PRECEDENCE - 10`），缓存命中/未命中经 `CacheAccessSignal` 随样本落库；三维打分 1–5（召回完整性/精准度/有用性）+ 坏样本标记，多打分自动求均值；报表按 expId+version 分组输出均分/坏样本率/平均与 P95 耗时/缓存命中率；CSV 带 UTF-8 BOM、平台 ADMIN 导出；11 键 `rag.retrieval.evaluation.*` 全部 Nacos 热生效，队列溢出/DB 异常只丢样本；**867 测试全绿**（807 + 60 新增）、E2E 10/10），详见 docs/adr/ADR-16-retrieval-evaluation.md 与 docs/nacos-container-guide.md `27。
+> 2026-11-23 十五追加（P24）：**检索负反馈闭环 + 样本自动回流训练集完成**（`backend/rag-kb` 新增 `com.rag.kb.feedback`：五类反馈 THUMB_UP/IRRELEVANT/HALLUCINATION/INCOMPLETE/DOC_ERROR + 可选备注，绑定 sessionId/messageId/kbId/query/traceId/expId/version/strategySig/experimentSig/cacheStatus/latencyMs；同步受理只做校验+入队（不查样本表），异步消费写 `rag_retrieval_sample`（`source=USER_FEEDBACK`，Flyway **V12** 追加 source/feedback_type/session_id/message_id/feedback_operator 五列，存量回填 AUTO_SAMPLE）；回流门槛 = `reflow-enabled` → 负反馈 → `editor-reflow-only`（EDITOR+）→ 去重窗口 → 单空间日上限；队列满/写库重试耗尽只丢样本、绝不阻塞问答；权限 = 本人会话可提交、空间 ADMIN+ 看汇总、EDITOR+ 看 backlog，越权统一 200+code=1003；13 键 `rag.retrieval.feedback.*` Nacos 热生效；审计 `tool_name=kb-feedback`；**913 测试全绿**（867 + 46 新增），E2E 10/10），详见 docs/adr/ADR-17-retrieval-feedback-loop.md 与 docs/nacos-container-guide.md §28。
 
 ---
 
@@ -90,6 +91,7 @@
     - **P21 基线（2026-11-23）**：`backend/rag-service` 新增 `retrieve/strategy` 包（`RetrievalFusionStrategy` SPI、`VectorChunk`/`Bm25Chunk`/`FusedChunk`/`FusionParam`/`FusionOutcome`、`RrfFusionStrategy`(name=rrf)、`LinearWeightFusionStrategy`(name=linear-weight)、`RawScoreFusionStrategy`(name=raw)、`FusionOrder`、`FusionSignatureProvider`、`RetrievalFusionStrategyFactory`、`RetrievalFusionSettings`、`FusionMetrics`、`FusionAuditSink`、`RetrievalFusionChangeListener`、`config/{RetrievalFusionProperties,RetrievalFusionEnvironmentPostProcessor(order=MIN+36),RetrievalFusionConfiguration}`、`EnableFusionStrategy`）；rag-kb `retrieval/cache/audit/FusionStrategyAuditPublisher`（tool_name=`kb-fusion-strategy`）；gateway `com.rag.gateway.kb.KbFusionStrategyController`（`/api/kb/fusion-strategy/{list,current,switch}`）。融合入口 `HybridRetriever#setFusionFactory(@Autowired(required=false)) + fusionFactory.fuse(pool,vectorIds,bm25Ids,p,baseline)`，**主流程、可见过滤顺序、5 参/7 参构造器签名均未改**，工厂缺失时走 P8 原逻辑。策略公式：rrf=Σ1/(k+rank)；linear-weight=单路召回集内 min-max 归一（缺席一路贡献 0）后 `vw*v+bw*b`，`normalize=false` 直接用原始分；raw=`vw*vw_raw+bw*bm25_raw` 不归一不 RRF。参数键（Nacos 热生效）：`rag.retrieval.fusion.{name,strategy.name(门禁写法),strategy(兼容),rrf-k,vector-weight,bm25-weight,normalize,enabled-strategies,enabled,metrics-enabled}`，兼容旧 `rag.retrieval.rrf-k/fusion.alpha/fusion.beta`；**YAML 只能写 `fusion.name`，`fusion.strategy.name` 仅 Nacos 下发**（`fusion.strategy` 已是标量，同键嵌套会绑定冲突）。`FusionParam.signature()`=sha256-12(f1|name|k|vw|bw|normalize|enabled)，缓存 key 变为 `{prefix}v1:{scope}:{paramSig}:{strategySig}:{queryHash}:{visibleHash}`（无 provider → `base`），切策略/改权重自动 miss、切回可命中。降级：非法策略名/灰度禁用/策略抛 Throwable → WARN + 基线 RRF + `degraded=true`（指标 tag 记 `used(降级:xxx)`）。指标 `kb.retrieval.fusion.{strategy.used(strategy,degraded), cost, score.vector, score.bm25}`，快照经 `GET /api/kb/fusion-strategy/current` 的 `metrics` 字段读（项目未暴露 /actuator/metrics）。**测试基线 772**（728 + 44）。详见 docs/adr/ADR-14-retrieval-fusion-strategy.md、docs/nacos-container-guide.md §25。
     - **P22 基线（2026-11-23）**：backend/rag-service 新增 retrieve/experiment 包（ExperimentSpec/ExperimentGroup/ExperimentRoute/ExperimentContext/ExperimentSignatureProvider/ExperimentOverrides/RetrievalExperimentProperties/ExperimentValidator/ExperimentMetrics/ExperimentAuditSink/RetrievalExperimentRouter/ExperimentAspect/config.{ExperimentConfiguration,ExperimentEnvironmentPostProcessor(order=MIN+38)}），rag-kb 新增 retrieval/cache/audit/ExperimentAuditPublisher，gateway 新增 com.rag.gateway.kb.KbExperimentController。路由只在可见集恰好属于单一 kbId 时生效（多空间/空集一律基线）；分桶维度 bucket-by=query|user|kbId，bucketValue 对 (kbId,value,expId) 稳定，改 trafficPercent 即时生效不重排；experimentSig=sha256(expId|version|group.signature) 前 12 位，缓存 key 有实验 9 段、无实验 8 段；指标 kb.retrieval.experiment.{group,cost,hit,miss} 标签 expId+version（基线记 baseline/baseline），快照从 GET /api/kb/experiment/list 的 metrics 字段读；审计事件 EXPERIMENT_CREATED/UPDATED/STOPPED/STOPPED_ALL/OVERRIDES_RESET。管理接口 update/stop/stop-all 只改进程内 ExperimentOverrides（重启失效，Nacos 为持久真源），reset-overrides 可恢复；框架开关键 rag.retrieval.experiment.enabled（默认 false，运行期判定，无需重启）。**测试基线 807**（772 + 35）。详见 docs/adr/ADR-15-retrieval-ab-experiment.md、docs/nacos-container-guide.md §26。
     - **P23 基线（2026-11-23）**：`backend/rag-kb` 新增 `com.rag.kb.evaluation`（`sample/{RetrievalSampleSampler,RetrievalSampleAspect,SampleQueueDispatcher,SamplePersister,SampleDeduper,SamplePayloadBuilder,RetrievalSamplePayload}`、`service/RetrievalEvaluationService`、`audit/{EvaluationAuditSink,EvaluationAuditPublisher}`）与 `metric/EvaluationMetrics`、`config/{EvaluationProperties,EvaluationEnvironmentPostProcessor(order=MIN+40),EvaluationConfiguration}`、四实体 + 四仓库、`retrieval/cache/CacheAccessSignal`；gateway `com.rag.gateway.kb.KbEvaluationController`（`/api/kb/evaluation/**`）；迁移 **V11__retrieval_evaluation.sql**（`rag_retrieval_sample`/`rag_evaluation_task`/`rag_annotation_ticket`/`rag_annotation_score`，口令写 V8 实为 V11）。采样只在「可见集恰好一个非空 kbId」时生效，多空间/空可见集跳过（agent 全库问答不产生样本）；采样切面 order=`LOWEST_PRECEDENCE-10` 必须在缓存切面（`LOWEST_PRECEDENCE`）外层，否则缓存命中采不到、报表命中率恒 0；缓存命中状态经 ThreadLocal `CacheAccessSignal`（HIT_L1/HIT_L2/MISS/BYPASS）写入 `cache_status`。队列容量用 `IntSupplier` 实时读 `queue-size` 做软上限（构造函数固定容量不热生效），超限 `dropped++` + WARN 不影响检索。打分维度 1–5、`(sample_id,annotator)` 唯一 upsert、派单 `(sample_id,assignee)` 唯一幂等，受派人需空间 EDITOR+；报表按 `expId|version` 分组；导出 CSV 含签名/traceId/分片正文（单分片正文截断 2000、query 1000）。越权在控制器级 `@ExceptionHandler(KbAccessDeniedException)` 统一回 HTTP 200 + code=1003（否则被 `KbImportExceptionHandler` 翻成 403）。**测试基线 867**（807 + 60）。详见 docs/adr/ADR-16-retrieval-evaluation.md、docs/nacos-container-guide.md `27。
+     - **P24 基线（2026-11-23）**：`backend/rag-kb` 新增 `com.rag.kb.feedback` 包（`FeedbackTypeEnum`(THUMB_UP/IRRELEVANT/HALLUCINATION/INCOMPLETE/DOC_ERROR，`negative()` 仅后四类为 true)、`FeedbackSubmitRequest`、`UserFeedback`、`UserFeedbackService`、`FeedbackQueueDispatcher`、`FeedbackReflowWriter`、`FeedbackDeduper`、`FeedbackMetrics`、`audit.{FeedbackAuditSink,FeedbackAuditPublisher}`、`config.{FeedbackProperties,FeedbackEnvironmentPostProcessor(order=HIGHEST_PRECEDENCE+42),FeedbackConfiguration}`）；gateway `com.rag.gateway.kb.KbUserFeedbackController`（`/api/kb/feedback/{submit,list,sample-backlog,status}`）；迁移 **V12__retrieval_feedback.sql** 给 `rag_retrieval_sample` 追加 `source`/`feedback_type`/`session_id`/`message_id`/`feedback_operator` 五列 + `idx_sample_source(source,created_at)` / `idx_sample_session(session_id)`，并把存量行回填 `source=AUTO_SAMPLE`（P23 报表/导出零回归）。同步路径只做「开关 → 参数 → RBAC READER → 会话归属 → 指标/审计 → 门槛判定 → 入队」，**不访问样本表**，故 DB 表锁期间提交仍 200；异步单线程消费做「日上限 → INSERT(带全部元数据) → 失败重试」，队列有界（`queue-size` clamp 1–100000），满则 `skipReason=queue-full` 并 `dropped++`。`skipReason` 取值：reflow-disabled / positive / role-below-editor / dedupe / queue-full。空 query 用占位键 `kbId + "|_blank_"` 允许首条回流。审计 `tool_name=kb-feedback`（FEEDBACK_SUBMITTED / FEEDBACK_REFLOED / FEEDBACK_RETRY_FAILED，后者 success=false 便于排查）；指标 `kb.retrieval.feedback.{submit,reflow,dedupe.drop,retry}`；错误码新增 `FEEDBACK_DISABLED` 与 `FEEDBACK_INVALID(2019)`。13 键 `rag.retrieval.feedback.*` 全部 Nacos 热生效（enabled/reflow-enabled/dedupe-window-seconds/daily-reflow-limit-per-kb/queue-size/max-retries/retry-backoff-ms/editor-reflow-only/max-remark-length/sample-top-chunks/audit-enabled/metrics-enabled/max-page-size）；**测试基线 913**（867 + 46）。详见 docs/adr/ADR-17-retrieval-feedback-loop.md、docs/nacos-container-guide.md §28。
 3. 执行 Agent `o_000EMjKVCtT` 可唤醒复用（idle-resumable，P1–P4-2 均已闭环；如任务规模需要直接 send_message 唤醒，或 peek_task_progress 查进度）。
 4. 待命口令：P5 收尾项（Seata db 存储+集群 + mTLS、Sentinel 容器化）；Nacos 容器化已于 2026-10-20 闭环；main 分支新任务仅限 bug 修复/文档微调。
 5. 用户新指令正常处理；遇需用户决策的分叉先报告。
@@ -1268,3 +1270,55 @@ P15 之后新流（`/internal/agent/stream/chat`）已标准化，但缺灰度�
 2. 任务级：`POST /api/kb/evaluation/task/stop`。
 3. 代码：`git revert <P23 commit>` → 回 `2eea881`。
 4. 数据：`TRUNCATE rag_annotation_score, rag_annotation_ticket, rag_retrieval_sample, rag_evaluation_task`（独立表，不影响业务）。
+
+## P24 检索负反馈闭环 + 样本自动回流训练集（2026-11-23）
+
+### 目标与边界
+
+- 用户对单轮问答提交五类反馈之一（`THUMB_UP` / `IRRELEVANT` / `HALLUCINATION` / `INCOMPLETE` / `DOC_ERROR`）+ 可选备注；
+- 负反馈满足门槛后自动回流成 P23 评估样本（`source=USER_FEEDBACK`），可被建任务、派单、三维打分、导出 CSV；
+- 反馈是问答旁路：DB 阻塞、队列满、落库连续失败都不得影响 `/api/chat`；
+- 不新增业务表，复用 `rag_retrieval_sample`，P23 采样/报表/导出零回归。
+
+### 实施落点
+
+- 新包 `backend/rag-kb/src/main/java/com/rag/kb/feedback/`：`UserFeedbackService`、`FeedbackQueueDispatcher`、`FeedbackReflowWriter`、`FeedbackDeduper`、`FeedbackMetrics`、`model.{FeedbackTypeEnum,FeedbackSubmitRequest,UserFeedback}`、`audit/*`、`config/*`；
+- gateway 接口 `backend/gateway-service/src/main/java/com/rag/gateway/kb/KbUserFeedbackController.java`；
+- 迁移 `backend/gateway-service/src/main/resources/db/migration/V12__retrieval_feedback.sql`（5 列 + 2 索引 + 存量回填）；`init/mysql/init.sql` 同步；
+- `backend/common-core/.../ErrorCode.java` 新增 `FEEDBACK_DISABLED`、`FEEDBACK_INVALID(2019)`；gateway `application.yml` 新增 13 键与环境变量映射；
+- 单测 6 类 46 例：`FeedbackDeduperTest`、`FeedbackPropertiesTest`、`FeedbackQueueDispatcherTest`、`FeedbackReflowWriterTest`、`FeedbackTypeEnumTest`、`UserFeedbackServiceTest`，外加 gateway 模块 `KbUserFeedbackControllerTest`（MockMvc）。
+
+### 门禁实测（gateway 18180 + 真实 Ollama bge-m3）
+
+| 门禁 | 证据 |
+| --- | --- |
+| ① DB 阻塞不阻塞会话 | `LOCK TABLES rag_retrieval_sample WRITE; SELECT SLEEP(15)` 期间提交 HALLUCINATION → HTTP 200 `reflow=queued`（2.3s），解锁后 sampleId=122 入库 |
+| ② 元数据完整 | sample 122：source=USER_FEEDBACK、feedback_type=HALLUCINATION、session_id=52、message_id=msg-hallucination、operator=alice、exp_id=exp-p24、version=variant-A、strategy_sig=49514a3244fa、experiment_sig=42d09a5e92ee、cache_status=MISS、latency_ms=42、trace_id=trace-p24-HALLUCINATION |
+| ③ 来源区分 | THUMB_UP→`positive`；DOC_ERROR→sample 123；taskId=3 导出 CSV 73 行，AUTO_SAMPLE=71 / USER_FEEDBACK=2 |
+| ④ 去重与日上限 | 重复 query→`dedupe`（日志 window=300s）；日上限 4 后第 5 条 WARN 且行数不变；backlog `remainingToday=0` |
+| ⑤ 权限隔离 | bob 汇总/他人会话/backlog 全 1003；alice `scope=ALL total=4`；bob 本人 `scope=SELF total=0` |
+| ⑥ 热生效与降级 | reflow=false→`reflow-disabled`；窗口 1s→间隔 3.4s 两条均入库；queue-size=1→`queue-full`；改表名→3 次重试 + `FEEDBACK_RETRY_FAILED` 审计（行数 129 无损） |
+| ⑦ 回归 | `mvn -B -o test` FILES=160 / TESTS=913 / FAIL=0；E2E 10/10（sessionId=215、docId=171、approvalId=86）；关回流后 AUTO_SAMPLE/USER_FEEDBACK 计数不变 |
+
+### 踩坑与教训
+
+1. `FeedbackDeduper` 初版对空 query 直接拒绝，导致「无问句负反馈永远进不了池」→ 改为占位键 `_blank_`，仅 kbId 为空才拒绝。
+2. `FeedbackTypeEnum.from` 对非法/空返回 null（不抛异常），由服务层抛 `FEEDBACK_INVALID`；否则接口错误码与单测不一致。
+3. `backlog.remainingToday` 因 `Math.max(0, limit - today)` 提升为 `long`，断言必须 `18L`。
+4. 控制器测试必须放 gateway 模块（rag-kb 编译期看不到 `com.rag.gateway.kb`），并 `setControllerAdvice(new GlobalExceptionHandler())` 才能断言 200+业务码。
+5. 打包前必须 `MSYS_NO_PATHCONV=1 taskkill /F /PID <java>`，否则 fat jar 被覆盖成 178KB 瘦 jar。
+6. `RENAME TABLE` 是造「写库持续失败」最省事的方式，改回后行数无损。
+7. Nacos 下发用 `logs/p24-nacos.py`（基于 252 字节基线渲染整块 YAML），避免顶层重复键被静默丢弃；每轮结束 `reset` 并比对 sha1 `e7b743cd35e3`。
+
+### 回滚
+
+1. `rag.retrieval.feedback.reflow-enabled=false`（只收集不回流）→ `enabled=false`（提交 503），检索/评估链路不受影响，均免重启。
+2. Nacos 恢复 252 字节基线 → 13 键回默认值。
+3. `git revert <P24 commit>` → 回 `50fe41d`；数据回滚可选 `ALTER TABLE rag_retrieval_sample DROP COLUMN ...`（会丢反馈样本）。
+
+### 遗留
+
+- 反馈只覆盖单轮问答，多轮整段满意度不在范围；
+- 回流样本的 `chunks` 依赖客户端回传，缺省为空（打分缺分片上下文）；
+- `editor-reflow-only=true` 时 READER 负反馈只落审计，生产灰度需按需放开；
+- 反馈不触发缓存失效（纯标注数据），也不改变检索结果。

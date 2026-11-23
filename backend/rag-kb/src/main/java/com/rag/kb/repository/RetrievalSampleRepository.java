@@ -4,18 +4,21 @@ import com.rag.kb.entity.RetrievalSampleEntity;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.List;
 
 /**
  * 检索样本仓库（P23）。
  */
-public interface RetrievalSampleRepository extends JpaRepository<RetrievalSampleEntity, Long> {
+public interface RetrievalSampleRepository
+        extends JpaRepository<RetrievalSampleEntity, Long>, JpaSpecificationExecutor<RetrievalSampleEntity> {
 
     /** 单空间已采样总数（上限判定）。 */
     long countByKbId(String kbId);
@@ -43,6 +46,15 @@ public interface RetrievalSampleRepository extends JpaRepository<RetrievalSample
 
     /** 按样本 ID 批量取（打分聚合）。 */
     List<RetrievalSampleEntity> findBySampleIdIn(Collection<Long> sampleIds);
+
+    /** P24：单空间某来源样本数（反馈回流上限/统计）。 */
+    long countByKbIdAndSource(String kbId, String source);
+
+    /** P24：单空间某来源自某时刻起样本数（日上限判定）。 */
+    long countByKbIdAndSourceAndCreatedAtGreaterThanEqual(String kbId, String source, LocalDateTime since);
+
+    /** P24：某来源全局样本数（待回流/汇总统计）。 */
+    long countBySource(String source);
 
     /** 把未绑定样本批量绑定到任务。 */
     @Modifying(clearAutomatically = true, flushAutomatically = true)

@@ -27,7 +27,9 @@ import java.time.LocalDateTime;
 @Table(name = "rag_retrieval_sample", indexes = {
         @Index(name = "idx_sample_kb_time", columnList = "kb_id, created_at"),
         @Index(name = "idx_sample_task", columnList = "task_id"),
-        @Index(name = "idx_sample_exp", columnList = "exp_id, version")
+        @Index(name = "idx_sample_exp", columnList = "exp_id, version"),
+        @Index(name = "idx_sample_source", columnList = "source, created_at"),
+        @Index(name = "idx_sample_session", columnList = "session_id")
 })
 public class RetrievalSampleEntity {
 
@@ -94,4 +96,24 @@ public class RetrievalSampleEntity {
     /** 采样时间。 */
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
+
+    /** 样本来源（P24）：AUTO_SAMPLE=自动采样 / USER_FEEDBACK=用户反馈回流。 */
+    @Column(name = "source", length = 24)
+    private String source;
+
+    /** 反馈类型（P24，仅 USER_FEEDBACK）：IRRELEVANT/HALLUCINATION/INCOMPLETE/DOC_ERROR。 */
+    @Column(name = "feedback_type", length = 24)
+    private String feedbackType;
+
+    /** 反馈所属会话（P24，字符串存储兼容内存会话）。 */
+    @Column(name = "session_id", length = 64)
+    private String sessionId;
+
+    /** 反馈所属消息（P24）。 */
+    @Column(name = "message_id", length = 128)
+    private String messageId;
+
+    /** 反馈提交人（P24）。 */
+    @Column(name = "feedback_operator", length = 64)
+    private String operator;
 }

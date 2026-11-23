@@ -281,6 +281,33 @@ rag:
       audit-enabled: ${RAG_RETRIEVAL_EVALUATION_AUDIT_ENABLED:true}
       # Micrometer 指标（kb.retrieval.evaluation.*）
       metrics-enabled: ${RAG_RETRIEVAL_EVALUATION_METRICS_ENABLED:true}
+    # ---------- P24 检索负反馈闭环（反馈旁路 + 负反馈回流 P23 评估池，默认开启但仅 EDITOR+ 回流） ----------
+    feedback:
+      # 反馈总开关：false=提交 503（FEEDBACK_DISABLED），存量反馈可读，检索/评估链路不受影响
+      enabled: ${RAG_RETRIEVAL_FEEDBACK_ENABLED:true}
+      # 回流开关：false=只收集反馈（审计+指标），不写入 rag_retrieval_sample
+      reflow-enabled: ${RAG_RETRIEVAL_FEEDBACK_REFLOW_ENABLED:true}
+      # 同 (kbId, 归一化 query) 回流去重窗口（秒，0=不去重）
+      dedupe-window-seconds: ${RAG_RETRIEVAL_FEEDBACK_DEDUPE_WINDOW_SECONDS:300}
+      # 单空间每日回流上限（<=0 不限；超出后 WARN 且不再新增）
+      daily-reflow-limit-per-kb: ${RAG_RETRIEVAL_FEEDBACK_DAILY_REFLOW_LIMIT_PER_KB:20}
+      # 异步队列容量（满则丢弃，绝不阻塞问答）
+      queue-size: ${RAG_RETRIEVAL_FEEDBACK_QUEUE_SIZE:256}
+      # 落库失败重试次数/间隔
+      max-retries: ${RAG_RETRIEVAL_FEEDBACK_MAX_RETRIES:3}
+      retry-backoff-ms: ${RAG_RETRIEVAL_FEEDBACK_RETRY_BACKOFF_MS:200}
+      # true=仅 EDITOR/OWNER/平台 ADMIN 的负反馈自动回流（普通用户只收集）
+      editor-reflow-only: ${RAG_RETRIEVAL_FEEDBACK_EDITOR_REFLOW_ONLY:true}
+      # 备注最大长度（超长截断）
+      max-remark-length: ${RAG_RETRIEVAL_FEEDBACK_MAX_REMARK_LENGTH:500}
+      # 回流样本保存的召回分片条数
+      sample-top-chunks: ${RAG_RETRIEVAL_FEEDBACK_SAMPLE_TOP_CHUNKS:5}
+      # 审计（tool_name=kb-feedback：提交/回流/重试失败）
+      audit-enabled: ${RAG_RETRIEVAL_FEEDBACK_AUDIT_ENABLED:true}
+      # Micrometer 指标（kb.retrieval.feedback.*）
+      metrics-enabled: ${RAG_RETRIEVAL_FEEDBACK_METRICS_ENABLED:true}
+      # 反馈列表分页上限
+      max-page-size: ${RAG_RETRIEVAL_FEEDBACK_MAX_PAGE_SIZE:50}
   # ---------- Agent 状态机（P2：自研 ReAct 循环） ----------
   agent:
     # ReAct 最大循环步数（防死循环）
