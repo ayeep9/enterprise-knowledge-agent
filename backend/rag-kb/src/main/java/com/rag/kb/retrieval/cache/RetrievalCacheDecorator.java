@@ -116,15 +116,18 @@ public class RetrievalCacheDecorator {
     public List<HybridChunk> retrieve(String query, Set<Long> visibleDocIds, Supplier<List<HybridChunk>> loader) {
         // ---- 0) 总开关：直接穿透，零副作用（软回滚路径） ----
         if (!properties.isEnabled()) {
+            CacheAccessSignal.mark(CacheAccessSignal.BYPASS);
             return loader.get();
         }
         if (visibleDocIds == null || visibleDocIds.isEmpty()) {
+            CacheAccessSignal.mark(CacheAccessSignal.BYPASS);
             return loader.get();
         }
         // ---- 1) 跳过判定 ----
         String skipReason = skipReason(query);
         if (skipReason != null) {
             metrics.onSkip();
+            CacheAccessSignal.mark(CacheAccessSignal.BYPASS);
             log.debug("[RetrievalCache] 跳过缓存 reason={} query={}", skipReason, query);
             return loader.get();
         }
@@ -136,6 +139,7 @@ public class RetrievalCacheDecorator {
         }
         if (params != null && params.rerankEnabled() && !properties.isCacheReranked()) {
             metrics.onSkip();
+            CacheAccessSignal.mark(CacheAccessSignal.BYPASS);
             log.debug("[RetrievalCache] 跳过缓存 reason=cache-reranked=false（重排开启）");
             return loader.get();
         }
@@ -150,6 +154,7 @@ public class RetrievalCacheDecorator {
             List<HybridChunk> hit = readAndHydrate(l1Cache.get(key));
             if (hit != null) {
                 metrics.onL1Hit();
+                CacheAccessSignal.mark(CacheAccessSignal.HIT_L1);
                 experimentHit();
                 log.info("[RetrievalCache] L1 命中 key={} 片数={} 耗时{}ms", key, hit.size(),
                         System.currentTimeMillis() - t0);
@@ -162,6 +167,7 @@ public class RetrievalCacheDecorator {
             List<HybridChunk> hit = readAndHydrate(l2Cache.get(key));
             if (hit != null) {
                 metrics.onL2Hit();
+                CacheAccessSignal.mark(CacheAccessSignal.HIT_L2);
                 experimentHit();
                 if (properties.isL1Enabled()) {
                     List<RetrievalCacheEntry> entries = toEntries(hit);
@@ -175,6 +181,7 @@ public class RetrievalCacheDecorator {
 
         // ---- 5) 真实检索 ----
         metrics.onMiss();
+        CacheAccessSignal.mark(CacheAccessSignal.MISS);
         experimentMiss();
         long missStart = System.currentTimeMillis();
         List<HybridChunk> result = loader.get();

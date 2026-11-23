@@ -1,0 +1,97 @@
+package com.rag.kb.entity;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Index;
+import jakarta.persistence.Lob;
+import jakarta.persistence.Table;
+import lombok.Data;
+
+import java.time.LocalDateTime;
+
+/**
+ * ============================================================================
+ * 检索样本实体 RetrievalSampleEntity（P23，表 rag_retrieval_sample）
+ * ----------------------------------------------------------------------------
+ * 一条样本 = 一次真实检索的「可复现快照」：
+ *   query / 向量+BM25 原始召回 / 融合结果 topN / 策略签名 / 实验签名 /
+ *   实验分组 / 缓存命中状态 / traceId / 耗时 / 命中片数。
+ * 写入完全异步：主链路只做「采样判定 + 入队」，DB 由单线程消费者落库。
+ * ============================================================================
+ */
+@Data
+@Entity
+@Table(name = "rag_retrieval_sample", indexes = {
+        @Index(name = "idx_sample_kb_time", columnList = "kb_id, created_at"),
+        @Index(name = "idx_sample_task", columnList = "task_id"),
+        @Index(name = "idx_sample_exp", columnList = "exp_id, version")
+})
+public class RetrievalSampleEntity {
+
+    /** 主键（自增）。 */
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @Column(name = "sample_id")
+    private Long sampleId;
+
+    /** 所属评估任务（null=未绑定，创建任务时批量回填）。 */
+    @Column(name = "task_id")
+    private Long taskId;
+
+    /** 知识库空间 ID。 */
+    @Column(name = "kb_id", length = 64)
+    private String kbId;
+
+    /** 实验 ID（基线为 baseline）。 */
+    @Column(name = "exp_id", length = 64)
+    private String expId;
+
+    /** 实验版本名（基线为 baseline）。 */
+    @Column(name = "version", length = 64)
+    private String version;
+
+    /** 用户问句（截断 1000 字符）。 */
+    @Column(name = "query_text", length = 1000, nullable = false)
+    private String queryText;
+
+    /** 融合策略签名（P21，可复现当时的策略/权重）。 */
+    @Column(name = "strategy_sig", length = 64)
+    private String strategySig;
+
+    /** 实验签名（P22，可复现实验分组；基线为 null）。 */
+    @Column(name = "experiment_sig", length = 64)
+    private String experimentSig;
+
+    /** 缓存状态：HIT_L1 / HIT_L2 / MISS / BYPASS。 */
+    @Column(name = "cache_status", length = 16)
+    private String cacheStatus;
+
+    /** 链路 traceId（可关联审计/日志）。 */
+    @Column(name = "trace_id", length = 64)
+    private String traceId;
+
+    /** 检索耗时（毫秒）。 */
+    @Column(name = "latency_ms")
+    private Integer latencyMs;
+
+    /** 命中片数（final topN）。 */
+    @Column(name = "hit_count")
+    private Integer hitCount;
+
+    /** 原始召回（JSON：vector[]/bm25[]）。 */
+    @Lob
+    @Column(name = "recall_json")
+    private String recallJson;
+
+    /** 融合结果（JSON：topN 分片元信息 + 正文）。 */
+    @Lob
+    @Column(name = "fused_json")
+    private String fusedJson;
+
+    /** 采样时间。 */
+    @Column(name = "created_at", nullable = false)
+    private LocalDateTime createdAt;
+}

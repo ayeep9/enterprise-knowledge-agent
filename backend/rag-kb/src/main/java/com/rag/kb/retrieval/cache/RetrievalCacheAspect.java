@@ -5,6 +5,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.Around;
 import org.aspectj.lang.annotation.Aspect;
+import org.springframework.core.Ordered;
 
 import java.util.List;
 import java.util.Set;
@@ -29,7 +30,7 @@ import java.util.Set;
  */
 @Slf4j
 @Aspect
-public class RetrievalCacheAspect {
+public class RetrievalCacheAspect implements Ordered {
 
     private final RetrievalCacheDecorator decorator;
 
@@ -51,6 +52,17 @@ public class RetrievalCacheAspect {
      * @return 检索结果
      * @throws Throwable 原检索异常原样抛出（缓存绝不吞错）
      */
+    /**
+     * 显式声明最内层顺序：P23 采样切面（LOWEST_PRECEDENCE - 10）必须在本切面之外，
+     * 才能观测到缓存命中（命中时本切面不会调用被包裹的检索方法）。
+     *
+     * @return 最低优先级
+     */
+    @Override
+    public int getOrder() {
+        return Ordered.LOWEST_PRECEDENCE;
+    }
+
     @Around("execution(* com.rag.rag.retrieve.HybridRetriever.retrieve(..)) && args(query, visibleDocIds)")
     public Object around(ProceedingJoinPoint pjp, String query, Set<Long> visibleDocIds) throws Throwable {
         try {

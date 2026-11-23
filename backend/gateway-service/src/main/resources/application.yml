@@ -257,6 +257,30 @@ rag:
       max-variants: ${RAG_RETRIEVAL_EXPERIMENT_MAX_VARIANTS:5}
       # 实验列表由 Nacos 下发（rag-gateway.yaml 同名键覆盖）；这里留空=不启用任何实验
       experiments: []
+    # ---------- P23 检索质量评估（异步采样/标注工单/打分报表；默认关闭，关闭时链路与 P22 完全一致） ----------
+    evaluation:
+      # 采样总开关：false=完全旁路（不判定、不入队、不写库），检索行为与 P22 一致
+      enabled: ${RAG_RETRIEVAL_EVALUATION_ENABLED:false}
+      # 采样比例 0.0~1.0（按可见集所属单一空间随机；多空间/空集直接跳过）
+      sample-rate: ${RAG_RETRIEVAL_EVALUATION_SAMPLE_RATE:0.1}
+      # 单空间样本上限（达到后异步写线程丢弃样本并 WARN，不阻塞检索；0=不限）
+      max-samples-per-kb: ${RAG_RETRIEVAL_EVALUATION_MAX_SAMPLES_PER_KB:2000}
+      # 采样队列容量（满则丢弃样本 + 告警；变更需重启，其余键热生效）
+      queue-size: ${RAG_RETRIEVAL_EVALUATION_QUEUE_SIZE:512}
+      # 同 (kb,query,expId,version) 去重窗口（秒，0=不去重）
+      dedup-window-seconds: ${RAG_RETRIEVAL_EVALUATION_DEDUP_WINDOW_SECONDS:60}
+      # 样本保存的融合结果条数（1~50）
+      sample-top-chunks: ${RAG_RETRIEVAL_EVALUATION_SAMPLE_TOP_CHUNKS:5}
+      # 样本分页上限
+      max-page-size: ${RAG_RETRIEVAL_EVALUATION_MAX_PAGE_SIZE:50}
+      # CSV 导出最大行数
+      export-max-rows: ${RAG_RETRIEVAL_EVALUATION_EXPORT_MAX_ROWS:5000}
+      # 标注工单开关（false=存量可读、不可派单/打分）
+      annotation-enabled: ${RAG_RETRIEVAL_EVALUATION_ANNOTATION_ENABLED:true}
+      # 审计埋点（tool_name=kb-evaluation：任务/派单/打分/导出）
+      audit-enabled: ${RAG_RETRIEVAL_EVALUATION_AUDIT_ENABLED:true}
+      # Micrometer 指标（kb.retrieval.evaluation.*）
+      metrics-enabled: ${RAG_RETRIEVAL_EVALUATION_METRICS_ENABLED:true}
   # ---------- Agent 状态机（P2：自研 ReAct 循环） ----------
   agent:
     # ReAct 最大循环步数（防死循环）

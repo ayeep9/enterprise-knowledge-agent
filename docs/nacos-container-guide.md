@@ -1664,3 +1664,116 @@ Invoke-RestMethod -Headers $h "http://127.0.0.1:18180/api/kb/experiment/list"
 2. 单实验：POST /api/kb/experiment/stop?expId=exp1。
 3. 缓存：POST /api/kb/retrieval-cache/invalidate-all（平台管理员）清除带 experimentSig 的旧 key。
 4. 代码：git revert <P22 commit> → 回到 677cab7，无 DB 迁移。
+
+## 27. P23 检索质量评估配置（`rag.retrieval.evaluation.*`，11 键，全部热刷新，2026-11-23）
+
+### 27.1 配置键
+
+| 键 | 默认 | 说明 | 热刷新 |
+|---|---|---|---|
+| `rag.retrieval.evaluation.enabled` | false | 采样总开关；false 时零采样、派单/打分/建任务返回 503 code=9999，检索链路与 P22 完全一致 | 是 |
+| `rag.retrieval.evaluation.sample-rate` | 0.1 | 采样比例 0–1（clamp）；1.0=全采 | 是 |
+| `rag.retrieval.evaluation.max-samples-per-kb` | 2000 | 单空间样本上限，写入前 countByKbId 判定，超限丢弃并 WARN | 是 |
+| `rag.retrieval.evaluation.queue-size` | 512 | 异步写队列软上限（1–100000），实时读取，不等重启 | 是 |
+| `rag.retrieval.evaluation.dedup-window-seconds` | 60 | 同 key（kb+归一化query+expId+version）去重窗口；0=不去重 | 是 |
+| `rag.retrieval.evaluation.sample-top-chunks` | 5 | 融合结果落库条数（1–50） | 是 |
+| `rag.retrieval.evaluation.max-page-size` | 50 | 样本分页上限（1–200） | 是 |
+| `rag.retrieval.evaluation.export-max-rows` | 5000 | 报表/CSV 导出最大行数（1–50000） | 是 |
+| `rag.retrieval.evaluation.annotation-enabled` | true | 派单/打分开关 | 是 |
+| `rag.retrieval.evaluation.audit-enabled` | true | kb-evaluation 审计开关 | 是 |
+| `rag.retrieval.evaluation.metrics-enabled` | true | Micrometer 指标开关 | 是 |
+
+环境变量映射（EvaluationEnvironmentPostProcessor，order=`HIGHEST_PRECEDENCE+40`）：`RAG_RETRIEVAL_EVALUATION_ENABLED` / `_SAMPLE_RATE` / `_MAX_SAMPLES_PER_KB` / `_QUEUE_SIZE` / `_DEDUP_WINDOW_SECONDS` / `_MAX_PAGE_SIZE` / `_EXPORT_MAX_ROWS` / `_ANNOTATION_ENABLED` / `_AUDIT_ENABLED` / `_METRICS_ENABLED`。
+
+### 27.2 配置样例
+
+```yaml
+rag:
+  retrieval:
+    evaluation:
+      enabled: true
+      sample-rate: 0.3
+      max-samples-per-kb: 2000
+      queue-size: 512
+      dedup-window-seconds: 60
+      sample-top-chunks: 5
+      max-page-size: 50
+      export-max-rows: 5000
+      annotation-enabled: true
+      audit-enabled: true
+      metrics-enabled: true
+```
+
+> dataId 仍是 `rag-gateway.yaml`。片段必须与 `retrieval.experiment` 一起下发（YAML 顶层重复键会被静默丢弃，分两次发会互相覆盖），建议从 252 字节基线整块拼装后一次 POST。
+
+### 27.3 生效判据
+
+1. `GET /api/kb/evaluation/status` → `enabled`/`sampleRate`/`queueSize` 与 Nacos 一致，且 `queueDepth`/`submitted`/`written`/`dropped` 计数可见。
+2. 检索后日志出现 `[Evaluation] 样本入库 sampleId=… kb=… exp=…/… cache=HIT_L1|HIT_L2|MISS hit=… cost=…ms traceId=…`。
+3. `GET /api/kb/evaluation/task/samples` 能看到样本的 `strategySig`/`experimentSig`/`cacheStatus`/`latencyMs` 与 `fused` 分片（含正文截断）。
+4. 关采样：`enabled=false` 后连续检索样本总数不变、无 `[Evaluation]` 日志，检索耗时与 P22 一致。
+5. 队列溢出：`submitted` 增长而 `written=0`、`dropped` 增长，日志 `[Evaluation] 采样队列已满，丢弃样本（不阻塞检索）`，检索仍 200。
+
+### 27.4 管理接口
+
+| 方法 | 路径 | 说明 | 权限 |
+|---|---|---|---|
+| GET | /api/kb/evaluation/status | 开关、队列计数、任务/样本/工单/打分总量、指标快照 | 登录用户 |
+| POST | /api/kb/evaluation/task/create | 建任务（绑定该空间最近 N 条未绑定样本） | 平台 ADMIN |
+| GET | /api/kb/evaluation/task/list?kbId= | 任务列表（非管理员仅返回自己管理的空间） | 登录用户 |
+| POST | /api/kb/evaluation/task/stop | 停用任务（不再分配新工单） | 空间 ADMIN+ |
+| GET | /api/kb/evaluation/task/samples?taskId=&version=&page=&size= | 样本分页 | 空间 READER+ |
+| POST | /api/kb/evaluation/ticket/assign | 派单（受派人需 EDITOR+，幂等） | 空间 ADMIN+ |
+| POST | /api/kb/evaluation/ticket/submit | 三维打分 1–5 + 备注 + 坏样本 | 空间 EDITOR+ |
+| GET | /api/kb/evaluation/ticket/mine | 我的待标注工单 | 登录用户 |
+| GET | /api/kb/evaluation/report?taskId=&kbId=&expId= | A/B 分组报表（平均分/坏样本率/耗时/P95/缓存命中率） | 空间 READER+ |
+| GET | /api/kb/evaluation/export?taskId= | CSV 快照（UTF-8 BOM） | 平台 ADMIN |
+
+越权统一 HTTP 200 + `code=1003`（控制器级 `@ExceptionHandler(KbAccessDeniedException.class)`，不受全局 403 advice 影响）；功能关闭时写接口返回 503 + `code=9999`。
+
+### 27.5 指标与审计
+
+- 指标：`kb.retrieval.evaluation.sampled{kbId,expId,version}`、`.annotation.score{dimension,score}`、`.bad_sample{badType}`、`.queue.delay`、`.queue.drop`、`.write.failed`、`.dedup`。
+- 审计（agent_tool_audit，tool_name=kb-evaluation）：EVALUATION_TASK_CREATED、EVALUATION_TASK_STOPPED、EVALUATION_TICKET_ASSIGNED、EVALUATION_SCORE_SUBMITTED、EVALUATION_EXPORTED。
+- 查询：`GET /internal/tool-audit/list?toolName=kb-evaluation`（带 `X-Internal-Token: rag-internal-2026` + `X-Auth-Token`）。
+
+### 27.6 PowerShell 运维示例
+
+```powershell
+# 1) 读取 252 字节基线并拼装 evaluation + experiment 片段（一次 POST，避免互相覆盖）
+$base = (Invoke-RestMethod "http://127.0.0.1:18848/nacos/v1/cs/configs?dataId=rag-gateway.yaml&group=DEFAULT_GROUP").TrimEnd()
+$nl = [Environment]::NewLine
+$frag = @"
+  retrieval:
+    evaluation:
+      enabled: true
+      sample-rate: 0.3
+      queue-size: 512
+      dedup-window-seconds: 60
+"@
+Invoke-RestMethod -Method Post "http://127.0.0.1:18848/nacos/v1/cs/configs" -Body @{
+  dataId='rag-gateway.yaml'; group='DEFAULT_GROUP'; type='yaml'; content=($base + $nl + $frag)
+}
+Start-Sleep -Seconds 3
+
+# 2) 看开关与队列
+$h = @{ "X-Auth-Token" = $token; "X-Device-Fingerprint" = "ops" }
+Invoke-RestMethod -Headers $h "http://127.0.0.1:18180/api/kb/evaluation/status"
+
+# 3) 建任务 → 派单 → 打分
+Invoke-RestMethod -Method Post -Headers $h -ContentType "application/json" "http://127.0.0.1:18180/api/kb/evaluation/task/create" -Body '{"taskName":"P23周报","kbId":"kb-alice","expId":"baseline","sampleLimit":50}'
+Invoke-RestMethod -Method Post -Headers $h -ContentType "application/json" "http://127.0.0.1:18180/api/kb/evaluation/ticket/assign" -Body '{"taskId":1,"sampleIds":[53,54],"assignee":"bob"}'
+
+# 4) 报表与导出
+Invoke-RestMethod -Headers $h "http://127.0.0.1:18180/api/kb/evaluation/report?kbId=kb-alice"
+Invoke-WebRequest -Headers $h "http://127.0.0.1:18180/api/kb/evaluation/export?taskId=1" -OutFile .\evaluation-task-1.csv
+```
+
+> 连续登录会触发 `/api/auth/login` 的 Sentinel 限流（返回 data=null），脚本应缓存 token 复用；Nacos 单机读后写有约 1s 延迟，回读校验后再断言。
+
+### 27.7 回滚
+
+1. 软回滚（优先，免重启）：`rag.retrieval.evaluation.enabled=false` → 停止采样，存量样本/工单只读可查，检索链路回到 P22。
+2. 任务级：`POST /api/kb/evaluation/task/stop`（body `{"taskId":N}`）。
+3. 代码：`git revert <P23 commit>` → 回 `2eea881`。
+4. 数据：四表为独立表，可 `TRUNCATE rag_annotation_score, rag_annotation_ticket, rag_retrieval_sample, rag_evaluation_task`；业务表不受影响。
