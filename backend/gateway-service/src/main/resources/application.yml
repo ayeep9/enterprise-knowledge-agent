@@ -209,6 +209,25 @@ rag:
       alpha: ${RAG_RETRIEVAL_FUSION_ALPHA:0.5}
       # 仅 weighted 生效：BM25 分权重
       beta: ${RAG_RETRIEVAL_FUSION_BETA:0.5}
+      # ===== P21：排序策略扩展（SPI：rrf / linear-weight / raw）=====
+      # 策略名读取优先级：fusion.strategy.name（Nacos 下发，门禁写法）
+      #   > fusion.name（本处 yml 默认）> fusion.strategy（P8 历史标量）
+      # 注意：YAML 里**不要**写 fusion.strategy.name —— fusion.strategy 已是标量，
+      #      再写子键会把标量变 map 导致绑定失败；故 Nacos 下发走后置处理器直读 Environment。
+      enabled: ${RAG_RETRIEVAL_FUSION_ENABLED:true}
+      name: ${RAG_RETRIEVAL_FUSION_NAME:rrf}
+      # RRF 平滑常数 k（clamp 1..1000；越小越偏向头部排名）
+      rrf-k: ${RAG_RETRIEVAL_FUSION_RRF_K:60}
+      # linear-weight / raw 生效：向量路权重（clamp 0..10）
+      vector-weight: ${RAG_RETRIEVAL_FUSION_VECTOR_WEIGHT:0.5}
+      # linear-weight / raw 生效：BM25 路权重（clamp 0..10）
+      bm25-weight: ${RAG_RETRIEVAL_FUSION_BM25_WEIGHT:0.5}
+      # linear-weight 生效：是否 min-max 归一化（BM25 无上界，默认必须归一）
+      normalize: ${RAG_RETRIEVAL_FUSION_NORMALIZE:true}
+      # 灰度启用列表：空=全部启用；非空=仅列表内策略可用，其余自动降级 RRF
+      enabled-strategies: []
+      # 是否采集 kb.retrieval.fusion.* 指标
+      metrics-enabled: ${RAG_RETRIEVAL_FUSION_METRICS_ENABLED:true}
     rerank:
       # 重排开关：false = 融合结果直接截断（第二级降级）
       enabled: ${RAG_RETRIEVAL_RERANK_ENABLED:true}

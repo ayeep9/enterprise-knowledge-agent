@@ -2,6 +2,8 @@ package com.rag.kb.retrieval.cache;
 
 import com.rag.kb.config.RetrievalCacheProperties;
 import com.rag.rag.retrieve.RetrievalParams;
+import com.rag.rag.retrieve.strategy.FusionSignatureProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
@@ -20,10 +22,17 @@ import java.util.Set;
  * ----------------------------------------------------------------------------
  * key 结构（硬约束 2：跨空间、跨参数、跨权限不串缓存）：
  *
- *   {prefix}v1:{kbScope}:{paramSig}:{queryHash}:{visibleHash}
+ *   {prefix}v1:{kbScope}:{paramSig}:{strategySig}:{queryHash}:{visibleHash}
  *
  *   - kbScope     ：知识库空间（单空间=kbId；多空间=multi-<sha8>；无可见文档=none）
  *   - paramSig    ：检索参数指纹（hybrid / 双路 topK / 融合策略与权重 / RRF k / 重排开关与模型）
+ *   - strategySig ：P21 融合策略签名（策略名 + RRF k + 双路权重 + 归一化 + 灰度列表 sha256-12；
+ *                   无策略提供者时固定 "base"，保证既有缓存 key 与 P20 断言不变）
+ *
+ * 为什么要单独一段 strategySig（门禁③）：paramSig 只看 P8 的 strategy/alpha/beta 文本，
+ * 而 P21 的有效排序由「SPI 策略名 + 权重 + k + 归一化 + 灰度」共同决定；把签名独立成段后，
+ * 改任一参数 → 签名变化 → 缓存自然 miss 回源；改回原参数 → 签名复现 → 命中原缓存，
+ * 且不会误读旧策略留下的分片顺序。
  *   - queryHash   ：query 归一化（去首尾空白、连续空白折叠、小写）后的 sha256-16
  *   - visibleHash ：可见 doc_id 集合排序后 sha256-12
  *
@@ -42,15 +51,34 @@ public class RetrievalCacheKeyGenerator {
     /** 空间标识：无可见文档。 */
     public static final String SCOPE_NONE = "none";
 
+    /** 无策略提供者时使用的固定签名段（与 P20 key 结构等价，仅多一段常量）。 */
+    public static final String SIGNATURE_BASE = "base";
+
     private final RetrievalCacheProperties properties;
 
+    /** P21 融合策略签名提供者（可缺失：单测/未启用 SPI 的部署）。 */
+    private final FusionSignatureProvider fusionSignatureProvider;
+
     /**
-     * 构造注入。
+     * 兼容构造器（P20 单测 `new RetrievalCacheKeyGenerator(properties)` 使用）。
      *
      * @param properties 缓存配置
      */
     public RetrievalCacheKeyGenerator(RetrievalCacheProperties properties) {
+        this(properties, null);
+    }
+
+    /**
+     * 构造注入（Spring 主构造器，P21）。
+     *
+     * @param properties             缓存配置
+     * @param fusionSignatureProvider 融合策略签名提供者（null=不区分策略，固定 base 段）
+     */
+    @Autowired
+    public RetrievalCacheKeyGenerator(RetrievalCacheProperties properties,
+                                      FusionSignatureProvider fusionSignatureProvider) {
         this.properties = properties;
+        this.fusionSignatureProvider = fusionSignatureProvider;
     }
 
     /**
@@ -66,8 +94,29 @@ public class RetrievalCacheKeyGenerator {
         return properties.effectiveKeyPrefix() + KEY_VERSION + ":"
                 + normalizeScope(kbScope) + ":"
                 + paramSignature(params) + ":"
+                + strategySignature() + ":"
                 + queryHash(query) + ":"
                 + visibleHash(visibleDocIds);
+    }
+
+    /**
+     * 当前融合策略签名（P21 门禁③）。
+     *
+     * 提供者缺失或抛异常时返回 {@link #SIGNATURE_BASE}：宁可少隔离也不能让 key 生成
+     * 失败阻断检索（缓存是旁路，检索主链路优先）。
+     *
+     * @return sha256-12 或 "base"
+     */
+    public String strategySignature() {
+        if (fusionSignatureProvider == null) {
+            return SIGNATURE_BASE;
+        }
+        try {
+            String sig = fusionSignatureProvider.strategySignature();
+            return sig == null || sig.isBlank() ? SIGNATURE_BASE : sig;
+        } catch (Exception e) {
+            return SIGNATURE_BASE;
+        }
     }
 
     /**

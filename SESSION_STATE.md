@@ -25,6 +25,7 @@
 
 > 2026-11-22 十追加（P19）：**知识库空间管理 + 成员权限 RBAC + 空间配额 + 空间审计闭环**（`kb_space` 扩 status/description/updated_at/deleted_at/deleted_by + 新表 `kb_space_member`/`kb_space_quota`（Flyway **V10**，存量 owner 自动迁移为 OWNER 成员）；四角色 OWNER/ADMIN/EDITOR/READER 层级判定 + `@RequireKbRole` 注解与 `KbRbacAspect`，P17/P18 旧切面在 `rbac-enabled=true` 时内部委派 RBAC、false 时回退旧 owner 逻辑；空间生命周期 创建/编辑/停用/启用/软删（有未删文档拒删 `code=2015`），停用空间写 403、读按 `read-allowed-when-disabled`；配额三指标（文档数/切片数/存储字节）在上传与恢复入口拦截（超限 `code=2011`），指标由 MySQL+Milvus+MinIO 聚合（`storageSource=minio/task-fallback/none`）；12 键 `ai.kb.space.*` Nacos 热生效（含 `disabled-spaces` 灰度禁用）；空间事件统一 `tool_name=kb-space` 落 `agent_tool_audit`；**681 测试全绿**（610 + 71 新增），E2E 10/10、SSE/工具/检索零回归），详见 docs/adr/ADR-12-kb-space-rbac-quota.md 与 docs/nacos-container-guide.md §23。
 > 2026-11-22 十一追加（P20）：**混合检索链路多级缓存（L1 Caffeine + L2 Redis）+ 文档/空间粒度精准失效 + 后台预热 + 命中率指标埋点 + 灰度开关闭环**（`backend/rag-kb` 新增 `retrieval/cache` 包：`RetrievalCacheAspect` 以 `@Around` 切 `HybridRetriever#retrieve`，装饰器包装 L1→L2→回源，检索业务代码零改动；key = `kb:retrieval:v1:{scope}:{paramSig}:{queryHash}:{visibleHash}`，绑定空间、15 个检索参数与**权限可见集**（同问句不同权限不串缓存，避免越权）；缓存只存分片元数据，命中后按 (docId,chunkIndex) 从 BM25/Milvus 重新水合正文；失效走 `rag.kb.cache.invalid.*` MQ 异步（导入成功/覆盖上传/快照回滚/回收站/恢复/硬删/空间停用删除/手动），倒排按全局 docId 建（修正初版按 (scope,docId) 分片导致失效命中 0 条）；预热状态存 Redis 不建表；Micrometer `kb.retrieval.cache.*` 指标 + `/api/kb/retrieval-cache/{status,invalidate,invalidate-all,preheat,preheat/{taskId}}`（RBAC ADMIN/OWNER，READER 403）；18 键 `ai.kb.retrieval.cache.*` Nacos 热生效；**728 测试全绿**（681 + 47 新增），E2E 10/10），详见 docs/adr/ADR-13-kb-retrieval-cache.md 与 docs/nacos-container-guide.md §24。
+> 2026-11-23 十二追加（P21）：**检索融合策略 SPI 化（rrf / linear-weight / raw）+ 多策略权重热配置 + 缓存 strategySig 隔离 + 逐分片打分埋点 + 策略灰度与异常降级**（`backend/rag-service` 新增 `retrieve/strategy` 包：`RetrievalFusionStrategy` SPI + `VectorChunk/Bm25Chunk/FusedChunk/FusionParam/FusionOutcome` records + 三策略实现 + `RetrievalFusionStrategyFactory`（implements `FusionSignatureProvider`，未知策略/灰度禁用/策略抛异常 → warn + 基线 RRF 兜底 + `degraded=true`）+ `RetrievalFusionSettings`（每请求现读 Environment，键 `rag.retrieval.fusion.*`）+ `FusionMetrics` + `RetrievalFusionChangeListener`（EnvironmentChangeEvent/RefreshScopeRefreshedEvent → `STRATEGY_CHANGED`/`PARAMS_CHANGED` 审计）+ `config.{RetrievalFusionProperties,RetrievalFusionEnvironmentPostProcessor(order=MIN+36),RetrievalFusionConfiguration}` + `@EnableFusionStrategy`；`HybridRetriever` 仅用 setter 注入工厂、主流程与可见过滤顺序不变；`RetrievalCacheKeyGenerator` key 追加 `strategySig`（无 provider 为 `base`）；gateway `com.rag.gateway.kb.KbFusionStrategyController`（`/api/kb/fusion-strategy/{list,current,switch}`，list/current 需 READER、switch 需平台管理员）；审计 `tool_name=kb-fusion-strategy`；10 键 Nacos 热生效；**772 测试全绿**（728 + 44 新增），E2E 10/10），详见 docs/adr/ADR-14-retrieval-fusion-strategy.md 与 docs/nacos-container-guide.md §25。
 
 ---
 
@@ -84,6 +85,7 @@
     - **P18 基线（2026-11-22）**：`backend/rag-kb` 新增 `recycle`（KbDocRecycleService / KbDocSnapshotService / audit.RecycleAuditPublisher / aspect.RequireKbDocOwner+KbDocPermissionAspect / dto）、`index.DualIndexCleaner`（Milvus+BM25 成对清理，`CleanResult(vectorOk,bm25Ok,error)`）、`schedule.KbRecycleCleanJob`（`@Scheduled(fixedDelayString="${ai.kb.recycle.clean-fixed-delay-ms:60000}")` + `LockService.callWithLock("rag:lock:kb:recycle:clean")`）、`config.RecycleProperties/RecycleEnvironmentPostProcessor`（order=MIN+30）、`entity.KbDocSnapshotEntity`+`repository.KbDocSnapshotRepository`；gateway `com.rag.gateway.kb.KbDocRecycleController`（`/api/kb/recycle/**`、`/api/kb/docs/{docId}/snapshots`、`/overwrite`）。V9 迁移 `backend/gateway-service/src/main/resources/db/migration/V9__kb_doc_snapshot_recycle.sql`：`documents` ADD `kb_id`/`clean_state DEFAULT 'CLEAN'`/`clean_error`/`current_version DEFAULT 1` + `idx_documents_kb`，建 `kb_doc_snapshot`。**软删语义延续 P3：软删即清 Milvus+BM25**（检索自然不命中，故「软删仅标记」口径以更强语义满足），成对判定与 `CLEAN_FAILED` 落在硬删/清理链路。`KbDocPermissionAspect` 只走 `@Bean` 装配（防双代理）。硬删顺序：`DualIndexCleaner` → `KbDocSnapshotService.purgeAll` → `DocService.purge(docId, null)` → 审计 `PURGED`；TTL 调度每轮 `purgeExpiredBatch()+retryCleanBatch()`。9 键 `ai.kb.recycle.*`（enabled / snapshot-enabled / ttl-seconds / clean-enabled / clean-fixed-delay-ms / clean-initial-delay-ms / max-batch / max-snapshots / lock-ttl-seconds），其中 `clean-initial-delay-ms` 仅启动生效。**测试基线 610**（565 + 45）。详见 docs/adr/ADR-11-kb-recycle-snapshot.md、docs/nacos-container-guide.md §22。
     - **P19 基线（2026-11-22）**：`backend/rag-kb` 新增 `space` 包（`rbac.{KbRole,KbRbacService}`、`KbSpaceService`、`KbQuotaService`、`metric.{KbSpaceUsage,KbSpaceMetricCollector}`、`aspect.{RequireKbRole,KbRbacAspect}`、`audit.{SpaceAuditEvent,SpaceAuditPublisher}`）、`config.{KbSpaceProperties,KbSpaceEnvironmentPostProcessor(order=MIN+32),KbSpaceConfiguration}`、`entity.{KbSpaceMemberEntity,KbSpaceQuotaEntity}`、`repository.{KbSpaceMemberRepository,KbSpaceQuotaRepository}`；gateway `com.rag.gateway.kb.KbSpaceMemberController`（`/api/kb/spaces/**`）。V10 迁移 `backend/gateway-service/src/main/resources/db/migration/V10__kb_space_member_rbac.sql`：`kb_space` ADD `status VARCHAR(16) DEFAULT 'ACTIVE'`/`description`/`updated_at`/`deleted_at`/`deleted_by` + `idx_kb_space_status`，建 `kb_space_member`（`uk_kb_member(kb_id,user_id)`）与 `kb_space_quota`（三列 0=不限），并把存量 `owner_id` INSERT 为 OWNER 成员（`KbSpaceConfiguration#kbSpaceOwnerMigrationRunner` 再幂等补一次）。鉴权链：`@RequireKbRole(required=KbRole, write, kbId/docId/taskId/userId)` → `KbRbacAspect`（docId/taskId 反查 kbId；同时带旧注解时短路）→ `KbRbacService.require()`（DELETED 拒 → DISABLED 或 `disabled-spaces` 写拒/读按开关 → 成员表角色 → owner 行懒迁移 → 平台 ADMIN 旁路）。角色映射：读=READER、写文档=EDITOR、回收站管理=ADMIN、空间管理=ADMIN、删空间=OWNER；授予 ADMIN 仅 OWNER。配额：三指标任一 `当前+增量 > 限额`（0=不限）→ 审计 `QUOTA_EXCEEDED` 并抛 `SPACE_QUOTA_EXCEEDED(2011)`，`allow-queue-when-exceeded=true` 仅告警放行；调用点为 `KbImportPipelineService.uploadBatch` 与 `KbDocRecycleService.restore`（均 setter 注入保持旧构造器）。12 键 `ai.kb.space.*` 全部 Nacos 热生效（enabled/rbac-enabled/quota-enabled/audit-enabled/default-max-documents/chunks/storage-bytes/allow-queue-when-exceeded/read-allowed-when-disabled/allow-platform-admin/disabled-spaces/max-page-size），**注意 Nacos 删键不回落默认值，复原必须显式下发默认值**。**测试基线 681**（610 + 71）。详见 docs/adr/ADR-12-kb-space-rbac-quota.md、docs/nacos-container-guide.md §23。
     - **P20 基线（2026-11-22）**：`backend/rag-kb` 新增 `retrieval/cache` 包（`RetrievalCacheDecorator`、`RetrievalCacheKeyGenerator`、`RetrievalCacheAspect`、`RetrievalCacheEntry/Codec`、`ChunkContentHydrator`、`store/{CacheStringStore,RedisStringStore,InMemoryCacheStringStore}`、`impl/{CaffeineLocalCache,RedisDistributedCache}`、`event/{RetrievalCacheInvalidEvent,CacheInvalidationPublisher}`、`consumer/CacheInvalidConsumer`、`preheat/RetrievalPreheatService`、`metric/RetrievalCacheMetrics`、`audit/CacheAuditPublisher`）与 `config/{RetrievalCacheProperties,RetrievalCacheEnvironmentPostProcessor(order=MIN+34),RetrievalCacheConfiguration}`；gateway `com.rag.gateway.kb.KbRetrievalCacheController`（`/api/kb/retrieval-cache/**`）。装饰器经 Spring AOP 切 `com.rag.rag.retrieve.HybridRetriever#retrieve`，**只在含 rag-kb 的进程生效**（gateway 单进程 OK；`rag.call-mode=remote` 时 rag-service 独立进程无缓存）。key 段：`prefix(默认 kb:retrieval:) + v1 + scope(单空间 kbId / 多空间 multi-sha8 / 空 none) + paramSig(RetrievalParams 15 字段 sha256-12) + queryHash(归一化 sha256-16) + visibleHash(可见集 sha256-12)`。**与口令偏差（已登记 ADR-13 §3）**：口令要求「不同角色共用同 key」，本项目权限过滤在检索过程中（Milvus filter + BM25 visible）完成，共用 key 会越权，故 key 绑定 visibleHash。缓存只存元数据 `(docId,chunkIndex,title,vector/bm25/rrfScore,source,rank)`，命中后 `ChunkContentHydrator` 先 `Bm25Index.chunkOf(docId,chunkIndex)` 再 `MilvusVectorStore.queryChunksByDocIds(docIds)` 水合正文，水合不全按未命中回源。失效事件交换 `rag.kb.cache.invalid.exchange`/队列 `.queue`/rk `cache.invalid`，`mq-enabled=false` 或 MQ 异常时同步本地失效；L1 倒排 `docIndex: Map<docId,Set<key>>`、L2 倒排 `{prefix}docidx:{docId}`（**全局按 docId，不分 scope**，否则空间级事件查不到多空间 key），空间级失效额外按 `findDocIdsByKbIdAndDeletedAtIsNull` 逐文档补清。预热状态存 Redis `{prefix}preheat:task:{taskId}`（TTL 1h，不建表），逐 query 调 HybridRetriever（经切面写缓存），线程复用 `approvalExecutor`。指标 `kb.retrieval.cache.{hits{layer},misses,skipped,invalidations,writes,preheat{result}}`。审计 `tool_name=kb-retrieval-cache`（INVALIDATE_SPACE/INVALIDATE_ALL/PREHEAT_SUBMIT/PREHEAT_FAILED，带 kbId + traceId）。18 键 `ai.kb.retrieval.cache.*` 除 `key-prefix`/`mq-enabled` 外全部热生效；**默认 `cache-reranked=true`**（初版 yml 误写 false，导致 P8 默认 rerank=true 时装饰器一律跳过、缓存形同关闭，已修正）。**测试基线 728**（681 + 47）。详见 docs/adr/ADR-13-kb-retrieval-cache.md、docs/nacos-container-guide.md §24。
+    - **P21 基线（2026-11-23）**：`backend/rag-service` 新增 `retrieve/strategy` 包（`RetrievalFusionStrategy` SPI、`VectorChunk`/`Bm25Chunk`/`FusedChunk`/`FusionParam`/`FusionOutcome`、`RrfFusionStrategy`(name=rrf)、`LinearWeightFusionStrategy`(name=linear-weight)、`RawScoreFusionStrategy`(name=raw)、`FusionOrder`、`FusionSignatureProvider`、`RetrievalFusionStrategyFactory`、`RetrievalFusionSettings`、`FusionMetrics`、`FusionAuditSink`、`RetrievalFusionChangeListener`、`config/{RetrievalFusionProperties,RetrievalFusionEnvironmentPostProcessor(order=MIN+36),RetrievalFusionConfiguration}`、`EnableFusionStrategy`）；rag-kb `retrieval/cache/audit/FusionStrategyAuditPublisher`（tool_name=`kb-fusion-strategy`）；gateway `com.rag.gateway.kb.KbFusionStrategyController`（`/api/kb/fusion-strategy/{list,current,switch}`）。融合入口 `HybridRetriever#setFusionFactory(@Autowired(required=false)) + fusionFactory.fuse(pool,vectorIds,bm25Ids,p,baseline)`，**主流程、可见过滤顺序、5 参/7 参构造器签名均未改**，工厂缺失时走 P8 原逻辑。策略公式：rrf=Σ1/(k+rank)；linear-weight=单路召回集内 min-max 归一（缺席一路贡献 0）后 `vw*v+bw*b`，`normalize=false` 直接用原始分；raw=`vw*vw_raw+bw*bm25_raw` 不归一不 RRF。参数键（Nacos 热生效）：`rag.retrieval.fusion.{name,strategy.name(门禁写法),strategy(兼容),rrf-k,vector-weight,bm25-weight,normalize,enabled-strategies,enabled,metrics-enabled}`，兼容旧 `rag.retrieval.rrf-k/fusion.alpha/fusion.beta`；**YAML 只能写 `fusion.name`，`fusion.strategy.name` 仅 Nacos 下发**（`fusion.strategy` 已是标量，同键嵌套会绑定冲突）。`FusionParam.signature()`=sha256-12(f1|name|k|vw|bw|normalize|enabled)，缓存 key 变为 `{prefix}v1:{scope}:{paramSig}:{strategySig}:{queryHash}:{visibleHash}`（无 provider → `base`），切策略/改权重自动 miss、切回可命中。降级：非法策略名/灰度禁用/策略抛 Throwable → WARN + 基线 RRF + `degraded=true`（指标 tag 记 `used(降级:xxx)`）。指标 `kb.retrieval.fusion.{strategy.used(strategy,degraded), cost, score.vector, score.bm25}`，快照经 `GET /api/kb/fusion-strategy/current` 的 `metrics` 字段读（项目未暴露 /actuator/metrics）。**测试基线 772**（728 + 44）。详见 docs/adr/ADR-14-retrieval-fusion-strategy.md、docs/nacos-container-guide.md §25。
 3. 执行 Agent `o_000EMjKVCtT` 可唤醒复用（idle-resumable，P1–P4-2 均已闭环；如任务规模需要直接 send_message 唤醒，或 peek_task_progress 查进度）。
 4. 待命口令：P5 收尾项（Seata db 存储+集群 + mTLS、Sentinel 容器化）；Nacos 容器化已于 2026-10-20 闭环；main 分支新任务仅限 bug 修复/文档微调。
 5. 用户新指令正常处理；遇需用户决策的分叉先报告。
@@ -1048,3 +1050,91 @@ P15 之后新流（`/internal/agent/stream/chat`）已标准化，但缺灰度�
 3. 直接改库（绕过服务层）不会触发失效，旧缓存最长存活 `l2-ttl-seconds`；
 4. L2 倒排集合与 key 的清理依赖 TTL（`keys:`/`docidx:` 集合随 TTL 过期，非即时删除），status 的 `l2Keys` 含倒排 key；
 5. `key-prefix`、`mq-enabled` 变更需重启（其余 16 键热生效）。
+
+## P21 检索融合策略 SPI 化 + 多策略权重热配置 + 缓存 strategySig 隔离（2026-11-23）
+
+> 口令：P21 检索结果排序策略扩展 + 多策略权重热配置 + 检索质量评估埋点。分支 `feature/distributed-agent`，基线 `46203e9`（P20），main 锁 `b65c475`。
+
+### 目标与边界
+
+- 把 P8 写死的融合逻辑抽成 **SPI 多策略**（`rrf` / `linear-weight` / `raw`），新增策略可插拔，基线 RRF 默认保留。
+- 权重、RRF k、归一化开关、灰度启用列表全部 **Nacos 热刷新（免重启）**。
+- 缓存 key 追加 `strategySig`，切策略/改权重自动隔离缓存，切回可命中旧缓存。
+- 每分片打印原始分与融合分，采集 Micrometer 指标，供检索质量分析。
+- **不改** `HybridRetriever` 主流程、可见性过滤顺序（`PermissionFilter` 仍在召回/融合之前）、P8 重排/去重链路、P20 缓存开关/预热/失效逻辑。
+- 策略非法 / 灰度禁用 / 策略抛异常 → **自动降级基线 RRF**，WARN 告警，检索不中断。
+
+### 分层与关键类
+
+| 层 | 类 | 说明 |
+|---|---|---|
+| SPI | `retrieve/strategy/RetrievalFusionStrategy` | `String name(); List<FusedChunk> fusion(List<VectorChunk>, List<Bm25Chunk>, FusionParam)` |
+| 数据 | `VectorChunk` / `Bm25Chunk` / `FusedChunk` / `FusionParam` / `FusionOutcome` | `id()=docId:chunkIndex`；`FusionParam.signature()`=sha256-12 |
+| 内置策略 | `RrfFusionStrategy`(rrf) / `LinearWeightFusionStrategy`(linear-weight) / `RawScoreFusionStrategy`(raw) | 公式见下 |
+| 工厂 | `RetrievalFusionStrategyFactory` implements `FusionSignatureProvider` | 别名注册、灰度判定、降级兜底、逐分片打分日志、指标上报 |
+| 参数 | `RetrievalFusionSettings` | 每请求现读 `Environment`（无懒刷新），键 `rag.retrieval.fusion.*` + 旧键兼容 |
+| 配置 | `config/RetrievalFusionProperties` + `RetrievalFusionEnvironmentPostProcessor`(order=MIN+36) + `RetrievalFusionConfiguration` + `@EnableFusionStrategy` | env `RAG_RETRIEVAL_FUSION_*` 覆盖 |
+| 观测 | `FusionMetrics` / `FusionAuditSink` / `RetrievalFusionChangeListener` / rag-kb `FusionStrategyAuditPublisher` | 指标 + 审计 |
+| 接入 | `HybridRetriever#setFusionFactory`（`@Autowired(required=false)`）+ `RetrievalCacheKeyGenerator` 2 参构造 | 工厂缺失走 P8 原逻辑 |
+
+**策略公式**
+
+- `rrf`：`Σ 1/(k + rank)`（两路各自累加，rank 从 1 起；`k=rag.retrieval.fusion.rrf-k`，默认 60）。
+- `linear-weight`：`normalize=true` 时在**单路召回集内**做 min-max（该路 max==min 取 1.0），缺席一路贡献 0；`score = vw*归一向量 + bw*归一BM25`；`normalize=false` 直接用原始分加权。
+- `raw`：`score = vw*向量原始分 + bw*BM25原始分`（不归一、不做 RRF）。
+- 排序统一 `FusionOrder.DESC`（`fusedScore` 降序，同分按 `docId:chunkIndex` 稳定）。
+
+**别名**：`rrf`/`reciprocal-rank`/`reciprocal-rank-fusion` → rrf；`weighted`/`linear`/`linearweight`/`linear-weight` → linear-weight；`raw`/`raw-score`/`rawscore` → raw。
+
+**参数键（Nacos 热生效）**：`rag.retrieval.fusion.name`（yml 默认）、`rag.retrieval.fusion.strategy.name`（门禁写法，**仅 Nacos 下发**，因 `rag.retrieval.fusion.strategy` 已是 P8 标量）、`rag.retrieval.fusion.strategy`（兼容）、`rrf-k`（兼容旧 `rag.retrieval.rrf-k`）、`vector-weight`（兼容 `fusion.alpha`）、`bm25-weight`（兼容 `fusion.beta`）、`normalize`、`enabled-strategies`（灰度白名单，空=全开）、`enabled`、`metrics-enabled`。
+
+**缓存 key**：`{prefix}v1:{scope}:{paramSig}:{strategySig}:{queryHash}:{visibleHash}`，`strategySig` 来自 `FusionSignatureProvider.strategySignature()`（无 Bean/异常 → `base`）。切策略、改权重/k/归一化/灰度都会改签名 → miss 回源；复原配置 → 命中旧 key。
+
+### 门禁实测（gateway 单进程 18180 + 真实 Ollama bge-m3，2026-11-23）
+
+| 门禁 | 结果 | 证据 |
+|---|---|---|
+| ① 多策略可切换生效 | ✅ | Nacos `strategy.name=raw` → `[FusionStrategy] 生效策略=raw 参数=raw(k=60,...) signature=01429d0804bb`；`name=no-such-strategy` → `WARN 策略 no-such-strategy 不存在（可用=[rrf, linear-weight, raw]），自动降级基线 RRF` + `生效策略=rrf(降级:no-such-strategy) degraded=true signature=d79cab8ebfea`，检索正常 |
+| ② 参数热生效 | ✅ | `name=linear-weight rrf-k=30 vector-weight=0.8 bm25-weight=0.2 normalize=false` 免重启生效；分片校验 `排名=1 157:0 向量=0.7560 bm25=3.8886 融合=1.3825`（=0.8×0.756+0.2×3.8886）、`排名=2 171:0 融合=0.6403`（=0.2×3.2017） |
+| ③ 缓存隔离正确 | ✅ | 首查 `key=...:49514a3244fa:...` `未命中已回源并写缓存` → 再查 `L2 命中`/`L1 命中`；切 raw 后 key 段变 `01429d0804bb` 且回源；`reset` 复原后同 query `L2 命中 key=...:49514a3244fa:...` |
+| ④ 打分与埋点完整 | ✅ | 逐分片 `[FusionStrategy] 策略=rrf 排名=1..29 分片=docId:chunkIndex 向量=0.6946 bm25=0.0000 融合=0.0156 源=vector`（最多 60 行）；`/current.metrics` → `strategyUsed={rrf:1,raw:1}`、`cost=[{rrf,9.885ms},{raw,2.319ms}]`、`scoreVector={count:42,mean:0.5059}`、`scoreBm25={count:42,mean:0.4432}`；降级后 `strategyDegraded={rrf:1}` |
+| ⑤ 权限顺序不变 | ✅ | alice `向量20片 BM2511片 融合29片`（含 157:0）；bob `向量6片 BM254片 融合6片`（仅 183/186/185/167/181/188，无 157），key scope `kb-alice-c019c7` 且 visibleHash `e41c48127340` ≠ alice `a25b01934fac`，回复「暂未找到相关资料」 |
+| ⑥ 灰度&降级稳定 | ✅ | `enabled-strategies=rrf` + `name=linear-weight` → `WARN 策略 linear-weight 已被灰度禁用（enabled-strategies=[rrf]），降级基线 RRF`，`degraded=true signature=7523a53bef26`；策略抛异常同样降级（单测 + 工厂 catch Throwable） |
+| ⑦ 回归&单测 | ✅ | `mvn -B -o test` → FILES 135 / TESTS **772** / FAIL 0；`scripts/e2e-demo.ps1` 10/10（sessionId=208、docId=171、approvalId=83）；`ai.kb.retrieval.cache.enabled=false` 时同问句两次检索均打印 `[FusionStrategy] 生效策略=rrf ... 融合27片` 且无 `[RetrievalCache]` 行 → 缓存关闭时策略独立可用 |
+
+**审计（交付物 10）**：`GET /internal/tool-audit/list?toolName=kb-fusion-strategy` total=10，事件 `STRATEGY_CHANGED` / `PARAMS_CHANGED` / `SWITCH_REQUESTED`，行内 `traceId=fusion-<millis>`、`userId=nacos`（或操作人）、`inputSummary=old=..,new=..`、`outputSummary=event=...,param=<describe>,scope=all`。
+
+### 管理接口
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/kb/fusion-strategy/list` | 登录即可（READER） | `{spiEnabled,available,enabled,aliases,current}` |
+| GET | `/api/kb/fusion-strategy/current` | 登录即可（READER） | 当前策略、参数、`signature`、`baseline` 公式、`metrics` 快照 |
+| POST | `/api/kb/fusion-strategy/switch?name=&reason=` | 平台管理员 | 校验后写审计 `SWITCH_REQUESTED`，返回 `nacosKey=nacosValue` 提示（**不直接改 Nacos**，配置仍走配置中心） |
+
+### 踩坑
+
+1. **SPI 别名与 P8 Bean 名冲突**：rag-service 已有 `@Component com.rag.rag.retrieve.RrfFusionStrategy`（P8 `FusionStrategy`），P21 同名类若再 `@Component` 会撞名；新策略 Bean 分别命名 `rrfFusionSpi`/`linearWeightFusionSpi`/`rawScoreFusionSpi`，`@Bean` 方法名与类名解耦。
+2. **YAML 不能写 `fusion.strategy.name`**：`rag.retrieval.fusion.strategy` 是 P8 标量，同键再嵌套会绑定失败；yml 只放 `fusion.name`，`strategy.name` 只允许 Nacos 下发（`RetrievalFusionSettings` 经 Environment 读取，不走 `@ConfigurationProperties` 绑定）。
+3. **`FusionOutcome` 误写成 `List<FusedChunk>`**：工厂要回填正文并兼容 P8 主流程，正确形态是 `record FusionOutcome(List<HybridChunk> chunks, String strategyName, boolean degraded, String signature)`，位于 `strategy` 包顶层（不是工厂内部类）。
+4. **`@RefreshScope` 懒重建**：环境刷新只是发布事件，`[MilvusConfig]`/`[SpringAiModel]` 类重建日志在真实调用线程才出现；策略参数因为是每请求现读 Environment，反而无此问题（改完下一次检索立即生效）。
+5. **降级不记指标样本**：降级路径原先 `fusedOut==null` 就跳过 `score.*`，导致 `scoreVector` 样本数偏少；改为用 `toFusedChunks(chunks)` 回填原始分（`rrfScore>0 ? rrfScore : vector+bm25`）后再记分布。
+6. **`/actuator/metrics` 未暴露**：项目默认只开 `health`，直接 GET 会落到全局 `ApiResponse(9999)`；指标快照改由 `GET /api/kb/fusion-strategy/current` 的 `metrics` 字段返回，接 Prometheus 需在 yml 打开 `management.endpoints.web.exposure.include`。
+7. **Nacos 覆盖不了命令行参数**：若以 `--rag.retrieval.fusion.name=` 启动，Nacos 同名键不生效；热刷新取证不要用 CLI/env 覆盖过的键。
+8. **Nacos 单机读后写延迟约 1s**：连续两次下发会读到上一版，必须「发布 → sleep 1.5s → 回读校验」（`logs/p21_nacos.py` 内置）。
+9. **gateway fat jar 需先 `install` rag-service/rag-kb**：否则内嵌旧 jar 缺 `strategy/*.class`；重打包前先杀占用 target jar 的 java。
+
+### 回滚
+
+- 软回滚（免重启）：Nacos 下发 `rag.retrieval.fusion.strategy.name: rrf`（或 `enabled: false`）→ 下次检索立即回基线 RRF。
+- 配置复原：`scripts/rag-retrieval-mode.ps1 -Mode reset`（rag-gateway.yaml 回 252 字节基线）。
+- 缓存清理：`POST /api/kb/retrieval-cache/invalidate-all` 或 Redis 清 `kb:retrieval:*`，消除旧 strategySig 残留。
+- 代码回滚：`git revert <P21 commit>` → 回 P20 基线 `46203e9`；无新增 DB 表、无数据变更。
+
+### 遗留
+
+1. 融合策略是**进程内全局配置**，不是按空间/租户维度；多租户差异化排序需另做（当前 `/switch` 也仅平台管理员可调）。
+2. `rag.call-mode=remote` 时 rag-service 独立进程无 P20 缓存，但**策略 SPI 本身仍生效**（strategySig 仅在有缓存时体现）。
+3. `/switch` 只校验 + 审计 + 返回 Nacos 键值提示，不直接改配置（避免业务接口绕过配置中心）；真实切换仍需下发 Nacos。
+4. `enabled-strategies` 只做白名单禁用，无按流量比例的灰度（A/B 权重分流未实现）。
+5. 逐分片日志最多 60 行、分数保留 4 位，超长融合池的尾部只打省略行。

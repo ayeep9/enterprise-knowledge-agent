@@ -1455,3 +1455,100 @@ docker exec rag-redis redis-cli -a ragredis2026 --no-auth-warning ZCARD 'kb:retr
 | 缓存清理 | `/invalidate-all` 或 Redis SCAN+DEL | 清空 `kb:retrieval:*` |
 
 > 详见 `docs/adr/ADR-13-kb-retrieval-cache.md` §10。
+
+---
+
+## 25. P21 检索融合策略（8 键 + 兼容键，全部热刷新，2026-11-23）
+
+> 详细设计见 `docs/adr/ADR-14-retrieval-fusion-strategy.md`。融合策略 SPI 在 rag-service，
+> 管接口在 gateway：`GET /api/kb/fusion-strategy/{list,current}`、`POST /api/kb/fusion-strategy/switch`。
+
+### 25.1 配置键
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `rag.retrieval.fusion.enabled` | true | SPI 总开关。**条件装配，需重启**；false 时检索回 P8 单一路径 |
+| `rag.retrieval.fusion.name` | rrf | 策略名（yml 用此扁平键；Nacos 推荐 `strategy.name`，见 25.2 注意） |
+| `rag.retrieval.fusion.strategy.name` | — | 策略名主键（**仅 Nacos 下发**，与 yml 标量 `fusion.strategy` 不冲突） |
+| `rag.retrieval.fusion.strategy` | rrf | P8 兼容键（标量），优先级低于上面两个 |
+| `rag.retrieval.fusion.rrf-k` | 60 | RRF k，clamp 1–1000；兼容 `rag.retrieval.rrf-k` |
+| `rag.retrieval.fusion.vector-weight` | 0.5 | 向量权重，clamp 0–10；兼容 `rag.retrieval.fusion.alpha` |
+| `rag.retrieval.fusion.bm25-weight` | 0.5 | BM25 权重，clamp 0–10；兼容 `rag.retrieval.fusion.beta` |
+| `rag.retrieval.fusion.normalize` | true | 线性加权的单路 min-max 归一化开关（raw/rrf 不读） |
+| `rag.retrieval.fusion.enabled-strategies` | 空 | 灰度启用列表（逗号分隔字符串；空=全启用） |
+| `rag.retrieval.fusion.metrics-enabled` | true | 指标开关（关闭不影响功能） |
+
+环境变量覆盖（`RetrievalFusionEnvironmentPostProcessor`，order=MIN+36）：
+`RAG_RETRIEVAL_FUSION_{ENABLED,NAME,STRATEGY_NAME,RRF_K,VECTOR_WEIGHT,BM25_WEIGHT,NORMALIZE,ENABLED_STRATEGIES,METRICS_ENABLED}`。
+
+### 25.2 Nacos 样例（追加到既有 `rag:` 下，勿重复顶层 `rag:`）
+
+```yaml
+rag:
+  retrieval:
+    fusion:
+      strategy:
+        name: linear-weight   # rrf | linear-weight | raw（支持别名 weighted/linear/raw-score）
+      rrf-k: 60
+      vector-weight: 0.6
+      bm25-weight: 0.4
+      normalize: true
+      enabled-strategies: "rrf,linear-weight"   # 字符串！不要写成 YAML 列表
+```
+
+> 注意：
+> 1. 网关 yml 已有标量 `rag.retrieval.fusion.strategy`（P8），所以 **`fusion.strategy.name` 只能放 Nacos**；
+>    本地 yml 用扁平 `rag.retrieval.fusion.name`。
+> 2. `enabled-strategies` 写成 YAML 列表会被拍平成 `key[0]`，热刷新读不到，必须用字符串。
+> 3. Nacos 删键不会回落默认值（P19 教训），复位请整块重发 252 字节基线。
+
+### 25.3 生效判据
+
+1. 检索日志（每次检索一行聚合 + 每分片一行）：
+   `[FusionStrategy] 生效策略=linear-weight 参数=linear-weight(k=30,vw=0.8,bw=0.2,norm=false,enabled=[]) 向量20片 BM2511片 融合29片 耗时2ms degraded=false signature=e0ac9cb37f1a`
+   `[FusionStrategy] 策略=linear-weight 排名=1 分片=157:0 向量=0.7560 bm25=3.8886 融合=1.3825 源=both`
+2. 缓存隔离：`[RetrievalCache]` 的 key 第 6 段即 `strategySig`，改策略/改权重后 key 变化即 miss；
+3. 接口：`GET /api/kb/fusion-strategy/current` 的 `current.signature` + `metrics`；
+4. 降级：`生效策略=rrf(降级:<请求值>) degraded=true` + WARN「策略 X 不存在 / 已被灰度禁用 / 执行异常」；
+5. 审计：`GET /internal/tool-audit/list?toolName=kb-fusion-strategy` 可见
+   `STRATEGY_CHANGED` / `PARAMS_CHANGED` / `SWITCH_REQUESTED`（含 traceId `fusion-<millis>`、userId=nacos）。
+
+### 25.4 PowerShell 运维命令
+
+```powershell
+# 1) 下发策略名（整块内容 = 252 字节基线 + rag.retrieval.fusion.strategy.name）
+$content = @"
+# rag-gateway.yaml - published by Nacos config center (2026-10-20 container baseline)
+rag:
+  meta:
+    config-source: rag-nacos-container
+    published-at: "2026-10-20"
+  retrieval:
+    fusion:
+      strategy:
+        name: raw
+"@
+$body = @{ dataId = 'rag-gateway.yaml'; group = 'DEFAULT_GROUP'; type = 'yaml'; content = $content }
+Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:18848/nacos/v1/cs/configs' -Body $body
+
+# 2) 查看当前策略与指标快照（任意登录用户）
+$h = @{ 'X-Auth-Token' = $env:RAG_USER_TOKEN; 'X-Device-Fingerprint' = 'ops-1' }
+Invoke-RestMethod -Headers $h -Uri 'http://127.0.0.1:18180/api/kb/fusion-strategy/current'
+
+# 3) 管理员「切换申请」：校验 + 审计 + 返回应下发的 Nacos 键值（不直接改配置）
+Invoke-RestMethod -Method Post -Headers $h `
+  -Uri 'http://127.0.0.1:18180/api/kb/fusion-strategy/switch?name=linear-weight&reason=quality-ab'
+
+# 4) 日志判据
+#    Select-String -Path logs\gateway.log -Pattern '\[FusionStrategy\] (生效策略|策略=)' -Encoding utf8
+```
+
+### 25.5 回滚
+
+| 层 | 操作 | 效果 |
+|---|---|---|
+| 灰度（优先） | Nacos `rag.retrieval.fusion.strategy.name=rrf` | 下一次检索回基线 RRF（免重启，已实测） |
+| 灰度 | `rag.retrieval.fusion.enabled=false` | SPI 关闭（需重启），检索走 P8 单一路径 |
+| 配置 | 重发 252 字节基线（或 `scripts/rag-retrieval-mode.ps1 -Mode reset` 后再清受管块） | 参数复位 |
+| 缓存 | `POST /api/kb/retrieval-cache/invalidate-all` | 清 `kb:retrieval:*`，消除策略签名残留 |
+| 代码 | `git revert <P21 commit>` | 回 P20 基线 `46203e9`；无新增 DB 表、无数据变更 |

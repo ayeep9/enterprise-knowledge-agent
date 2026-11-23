@@ -3,3 +3,7 @@
 #       故不使用 org.springframework.context.ApplicationListener 键（该键不执行 Aware 回调）。
 org.springframework.boot.autoconfigure.EnableAutoConfiguration=\
 com.rag.rag.retrieve.RetrievalRefreshAutoConfiguration
+
+# P21：融合策略环境变量映射（RAG_RETRIEVAL_FUSION_* → rag.retrieval.fusion.*，order=MIN+36）
+org.springframework.boot.env.EnvironmentPostProcessor=\
+com.rag.rag.retrieve.strategy.config.RetrievalFusionEnvironmentPostProcessor

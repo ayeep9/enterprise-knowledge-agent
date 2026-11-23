@@ -2,6 +2,8 @@ package com.rag.rag.retrieve;
 
 import com.rag.rag.config.RetrievalProperties;
 import com.rag.rag.embedding.EmbeddingClient;
+import com.rag.rag.retrieve.strategy.FusionOutcome;
+import com.rag.rag.retrieve.strategy.RetrievalFusionStrategyFactory;
 import com.rag.rag.vector.MilvusVectorStore;
 
 import lombok.extern.slf4j.Slf4j;
@@ -65,6 +67,15 @@ public class HybridRetriever {
     /** 检索配置（兼容字段/默认值来源） */
     private final RetrievalProperties props;
 
+    /**
+     * P21 融合策略工厂（可选 Bean）：存在时接管融合环节（SPI 多策略 / 降级兜底 / 打分埋点）；
+     * 缺失（单测、`rag.retrieval.fusion.enabled=false` 裁剪）时走 P8 基线 `strategy.fuse(...)`。
+     *
+     * 用 setter 注入而非构造器参数：保持 7 参主构造器与 5 参兼容构造器签名不变，
+     * 存量单测（HybridRetrieverDedupeTest / DegradeTest / RerankTest）零改动。
+     */
+    private RetrievalFusionStrategyFactory fusionFactory;
+
     /** 重排熔断器（按实现名隔离，进程内） */
     private final Map<String, Breaker> breakers = new ConcurrentHashMap<>();
 
@@ -116,6 +127,18 @@ public class HybridRetriever {
                 rerankers,
                 RetrievalSettings.fixed(props),
                 props);
+    }
+
+    /**
+     * P21：注入融合策略工厂（可选）。
+     *
+     * @param fusionFactory SPI 工厂；容器内不存在该 Bean 时保持 null，自动回到基线融合
+     */
+    @Autowired(required = false)
+    public void setFusionFactory(RetrievalFusionStrategyFactory fusionFactory) {
+        this.fusionFactory = fusionFactory;
+        log.info("[RetrievalPipeline] 融合策略工厂{}", fusionFactory == null
+                ? "缺失，使用 P8 基线融合逻辑" : "已装配（P21 SPI 多策略生效）");
     }
 
     /**
@@ -171,18 +194,25 @@ public class HybridRetriever {
             return List.of();
         }
 
-        // ===== 融合 =====
+        // ===== 融合（P21：SPI 工厂接管，缺省走 P8 基线策略）=====
         FusionStrategy strategy = pickFusionStrategy(p.fusionStrategy());
         List<HybridChunk> fused;
+        String usedStrategy = strategy.name();
         try {
-            fused = strategy.fuse(pool, vectorIds, bm25Ids, p);
+            if (fusionFactory != null) {
+                FusionOutcome outcome = fusionFactory.fuse(pool, vectorIds, bm25Ids, p, strategy);
+                fused = outcome.chunks();
+                usedStrategy = outcome.strategyName();
+            } else {
+                fused = strategy.fuse(pool, vectorIds, bm25Ids, p);
+            }
         } catch (Exception e) {
             log.warn("[RetrievalPipeline] 融合策略 {} 异常，按 fallback.vector-only={} 处理: {}",
                     strategy.name(), p.fallbackVectorOnly(), e.getMessage());
             return p.fallbackVectorOnly() ? vectorOnly(query, visibleDocIds, p) : sortedByVectorScore(pool);
         }
         log.info("[RetrievalPipeline] query={} hybrid=true 策略={} 向量{}片 BM25{}片 融合{}片 耗时{}ms top3={}",
-                query, strategy.name(), vectorIds.size(), bm25Ids.size(), fused.size(),
+                query, usedStrategy, vectorIds.size(), bm25Ids.size(), fused.size(),
                 System.currentTimeMillis() - t0, brief(fused, 3));
 
         // ===== 内容去重（同一文档多副本上传 / 多 docId 同内容时保留最高排名，释放 topN 名额） =====
