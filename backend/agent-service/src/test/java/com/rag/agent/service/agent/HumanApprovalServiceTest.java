@@ -88,11 +88,11 @@ class HumanApprovalServiceTest {
                 .thenAnswer(inv -> { ((Runnable) inv.getArgument(2)).run(); return true; });
         // P4c：执行逻辑提炼到 ApprovalExecutionService（@Async 与 MQ 共用）
         executionService = new ApprovalExecutionService(repo, ctxService, stateMachine, toolRegistry,
-                recorder, metrics, badCase, sessionService, lockService);
+                recorder, metrics, badCase, sessionService, lockService, java.util.List.of());
         // P4c：dispatcher 抽象——测试用同步投递器，等价于旧 syncExecutor，让任务在 approve 栈内立刻跑完
         ApprovalTaskDispatcher dispatcher = id -> executionService.execute(id);
         service = new HumanApprovalService(repo, ctxService, stateMachine, toolRegistry,
-                recorder, metrics, badCase, sessionService, dispatcher);
+                recorder, metrics, badCase, sessionService, dispatcher, java.util.List.of());
         fakeTool = new CapturingTool();
         // P1 项3：默认 CAS 抢锁成功（affectedRows=1）；冲突用例单独 stub 为 0
         when(repo.casResolvePENDING(anyLong(), anyString(), anyString(), any(LocalDateTime.class)))

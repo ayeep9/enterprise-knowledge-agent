@@ -30,6 +30,7 @@
 > 2026-11-23 十四追加（P23）：**检索质量评估 + 异步采样 + 人工标注工单 + 三维打分看板 + A/B 报表/CSV 导出完成**（backend/rag-kb 新增 `evaluation` 包（sample/service/audit）与 `metric/EvaluationMetrics`、四实体 + 四仓库、Flyway **V11** 四表；采样切面工作在缓存切面外层（`Ordered.LOWEST_PRECEDENCE - 10`），缓存命中/未命中经 `CacheAccessSignal` 随样本落库；三维打分 1–5（召回完整性/精准度/有用性）+ 坏样本标记，多打分自动求均值；报表按 expId+version 分组输出均分/坏样本率/平均与 P95 耗时/缓存命中率；CSV 带 UTF-8 BOM、平台 ADMIN 导出；11 键 `rag.retrieval.evaluation.*` 全部 Nacos 热生效，队列溢出/DB 异常只丢样本；**867 测试全绿**（807 + 60 新增）、E2E 10/10），详见 docs/adr/ADR-16-retrieval-evaluation.md 与 docs/nacos-container-guide.md `27。
 > 2026-11-23 十五追加（P24）：**检索负反馈闭环 + 样本自动回流训练集完成**（`backend/rag-kb` 新增 `com.rag.kb.feedback`：五类反馈 THUMB_UP/IRRELEVANT/HALLUCINATION/INCOMPLETE/DOC_ERROR + 可选备注，绑定 sessionId/messageId/kbId/query/traceId/expId/version/strategySig/experimentSig/cacheStatus/latencyMs；同步受理只做校验+入队（不查样本表），异步消费写 `rag_retrieval_sample`（`source=USER_FEEDBACK`，Flyway **V12** 追加 source/feedback_type/session_id/message_id/feedback_operator 五列，存量回填 AUTO_SAMPLE）；回流门槛 = `reflow-enabled` → 负反馈 → `editor-reflow-only`（EDITOR+）→ 去重窗口 → 单空间日上限；队列满/写库重试耗尽只丢样本、绝不阻塞问答；权限 = 本人会话可提交、空间 ADMIN+ 看汇总、EDITOR+ 看 backlog，越权统一 200+code=1003；13 键 `rag.retrieval.feedback.*` Nacos 热生效；审计 `tool_name=kb-feedback`；**913 测试全绿**（867 + 46 新增），E2E 10/10），详见 docs/adr/ADR-17-retrieval-feedback-loop.md 与 docs/nacos-container-guide.md §28。
 > 2026-11-24 十六追加（P25）：**检索异常诊断引擎 + 自动告警工单 + 根因归类完成**（backend/rag-kb 新增 `com.rag.kb.diagnose`：21 类（5 规则实现 / 7 根因 / 聚合 / 工单服务 / 推送门面 / 审计 / 指标 / EPP+配置）+ Flyway **V13** `rag_alarm_ticket`；窗口聚合按 空间×实验组×策略签名 统计召回/负反馈/缓存命中/P95/超时/零召回；规则异常逐条隔离、诊断在 `scheduling-1` 独立线程、DB 表锁期间问答 p95=32ms；去噪合并/静默/上限丢弃、RBAC（READER 只读、写与导出需 ADMIN、全局工单仅平台管理员）、Log/Webhook 推送渠道；`rag.diagnose.*` 28 键 + `rag.alarm.push.*` 5 键 Nacos 热生效（`fixed-delay-ms`/`initial-delay-ms` 需重启）；**986 测试全绿**（913 + 73 新增）、E2E 9/10（唯一 FAIL 为 Open-Meteo 外网不可达），详见 docs/adr/ADR-18-diagnose-alarm-engine.md 与 docs/nacos-container-guide.md §29。
+> 2026-11-24 十七追加（P26）：**双编排引擎完成**（默认 Spring AI Alibaba `ReactAgent` 主线 + 自研状态机 `self-built` 可选；`AgentFacade` 门面 + `ToolAdapter` 双向工具适配 + `AgentApprovalAspect`+`rag_agent_snapshot`(V14) HITL 快照续跑 + 流式桥接 + `rag_agent_engine_*{agent_engine}` 双引擎指标；`rag.agent.engine-mode` Nacos 热切换免重启；**1034 测试全绿**（986 + 48），双引擎 E2E 各 11/11（`scripts/e2e-agent-engine.ps1`），详见 docs/adr/ADR-19-dual-agent-engine.md 与 docs/nacos-container-guide.md §30。
 
 ---
 
@@ -93,6 +94,7 @@
     - **P22 基线（2026-11-23）**：backend/rag-service 新增 retrieve/experiment 包（ExperimentSpec/ExperimentGroup/ExperimentRoute/ExperimentContext/ExperimentSignatureProvider/ExperimentOverrides/RetrievalExperimentProperties/ExperimentValidator/ExperimentMetrics/ExperimentAuditSink/RetrievalExperimentRouter/ExperimentAspect/config.{ExperimentConfiguration,ExperimentEnvironmentPostProcessor(order=MIN+38)}），rag-kb 新增 retrieval/cache/audit/ExperimentAuditPublisher，gateway 新增 com.rag.gateway.kb.KbExperimentController。路由只在可见集恰好属于单一 kbId 时生效（多空间/空集一律基线）；分桶维度 bucket-by=query|user|kbId，bucketValue 对 (kbId,value,expId) 稳定，改 trafficPercent 即时生效不重排；experimentSig=sha256(expId|version|group.signature) 前 12 位，缓存 key 有实验 9 段、无实验 8 段；指标 kb.retrieval.experiment.{group,cost,hit,miss} 标签 expId+version（基线记 baseline/baseline），快照从 GET /api/kb/experiment/list 的 metrics 字段读；审计事件 EXPERIMENT_CREATED/UPDATED/STOPPED/STOPPED_ALL/OVERRIDES_RESET。管理接口 update/stop/stop-all 只改进程内 ExperimentOverrides（重启失效，Nacos 为持久真源），reset-overrides 可恢复；框架开关键 rag.retrieval.experiment.enabled（默认 false，运行期判定，无需重启）。**测试基线 807**（772 + 35）。详见 docs/adr/ADR-15-retrieval-ab-experiment.md、docs/nacos-container-guide.md §26。
     - **P23 基线（2026-11-23）**：`backend/rag-kb` 新增 `com.rag.kb.evaluation`（`sample/{RetrievalSampleSampler,RetrievalSampleAspect,SampleQueueDispatcher,SamplePersister,SampleDeduper,SamplePayloadBuilder,RetrievalSamplePayload}`、`service/RetrievalEvaluationService`、`audit/{EvaluationAuditSink,EvaluationAuditPublisher}`）与 `metric/EvaluationMetrics`、`config/{EvaluationProperties,EvaluationEnvironmentPostProcessor(order=MIN+40),EvaluationConfiguration}`、四实体 + 四仓库、`retrieval/cache/CacheAccessSignal`；gateway `com.rag.gateway.kb.KbEvaluationController`（`/api/kb/evaluation/**`）；迁移 **V11__retrieval_evaluation.sql**（`rag_retrieval_sample`/`rag_evaluation_task`/`rag_annotation_ticket`/`rag_annotation_score`，口令写 V8 实为 V11）。采样只在「可见集恰好一个非空 kbId」时生效，多空间/空可见集跳过（agent 全库问答不产生样本）；采样切面 order=`LOWEST_PRECEDENCE-10` 必须在缓存切面（`LOWEST_PRECEDENCE`）外层，否则缓存命中采不到、报表命中率恒 0；缓存命中状态经 ThreadLocal `CacheAccessSignal`（HIT_L1/HIT_L2/MISS/BYPASS）写入 `cache_status`。队列容量用 `IntSupplier` 实时读 `queue-size` 做软上限（构造函数固定容量不热生效），超限 `dropped++` + WARN 不影响检索。打分维度 1–5、`(sample_id,annotator)` 唯一 upsert、派单 `(sample_id,assignee)` 唯一幂等，受派人需空间 EDITOR+；报表按 `expId|version` 分组；导出 CSV 含签名/traceId/分片正文（单分片正文截断 2000、query 1000）。越权在控制器级 `@ExceptionHandler(KbAccessDeniedException)` 统一回 HTTP 200 + code=1003（否则被 `KbImportExceptionHandler` 翻成 403）。**测试基线 867**（807 + 60）。详见 docs/adr/ADR-16-retrieval-evaluation.md、docs/nacos-container-guide.md `27。
      - **P24 基线（2026-11-23）**：`backend/rag-kb` 新增 `com.rag.kb.feedback` 包（`FeedbackTypeEnum`(THUMB_UP/IRRELEVANT/HALLUCINATION/INCOMPLETE/DOC_ERROR，`negative()` 仅后四类为 true)、`FeedbackSubmitRequest`、`UserFeedback`、`UserFeedbackService`、`FeedbackQueueDispatcher`、`FeedbackReflowWriter`、`FeedbackDeduper`、`FeedbackMetrics`、`audit.{FeedbackAuditSink,FeedbackAuditPublisher}`、`config.{FeedbackProperties,FeedbackEnvironmentPostProcessor(order=HIGHEST_PRECEDENCE+42),FeedbackConfiguration}`）；gateway `com.rag.gateway.kb.KbUserFeedbackController`（`/api/kb/feedback/{submit,list,sample-backlog,status}`）；迁移 **V12__retrieval_feedback.sql** 给 `rag_retrieval_sample` 追加 `source`/`feedback_type`/`session_id`/`message_id`/`feedback_operator` 五列 + `idx_sample_source(source,created_at)` / `idx_sample_session(session_id)`，并把存量行回填 `source=AUTO_SAMPLE`（P23 报表/导出零回归）。同步路径只做「开关 → 参数 → RBAC READER → 会话归属 → 指标/审计 → 门槛判定 → 入队」，**不访问样本表**，故 DB 表锁期间提交仍 200；异步单线程消费做「日上限 → INSERT(带全部元数据) → 失败重试」，队列有界（`queue-size` clamp 1–100000），满则 `skipReason=queue-full` 并 `dropped++`。`skipReason` 取值：reflow-disabled / positive / role-below-editor / dedupe / queue-full。空 query 用占位键 `kbId + "|_blank_"` 允许首条回流。审计 `tool_name=kb-feedback`（FEEDBACK_SUBMITTED / FEEDBACK_REFLOED / FEEDBACK_RETRY_FAILED，后者 success=false 便于排查）；指标 `kb.retrieval.feedback.{submit,reflow,dedupe.drop,retry}`；错误码新增 `FEEDBACK_DISABLED` 与 `FEEDBACK_INVALID(2019)`。13 键 `rag.retrieval.feedback.*` 全部 Nacos 热生效（enabled/reflow-enabled/dedupe-window-seconds/daily-reflow-limit-per-kb/queue-size/max-retries/retry-backoff-ms/editor-reflow-only/max-remark-length/sample-top-chunks/audit-enabled/metrics-enabled/max-page-size）；**测试基线 913**（867 + 46）。详见 docs/adr/ADR-17-retrieval-feedback-loop.md、docs/nacos-container-guide.md §28。
+    - **P26 基线（2026-11-24）**：分支 `feature/springai-alibaba-agent-main`（自 P25 `f8999a1` 同步）；默认 `rag.agent.engine-mode=spring-ai-alibaba`（Spring AI Alibaba `ReactAgent` 1.1.2.0 + Spring AI 1.1.2），`self-built` 保留原 `MainAgent` 状态机；门面 `AgentFacade` 每请求读 Environment 热切换，`steps[0]=ENGINE{engine,fallback,mode}`；工具仍以 `rag-service ToolRegistry` 为唯一事实源，`ToolAdapter` 双向转换且高危 `delete_doc` 不暴露给模型；HITL 由 `AgentApprovalAspect` 在引擎入口拦截 → `AgentContext + approvals + rag_agent_snapshot(PENDING_APPROVAL)`，审批通过后 `ApprovalExecutionService` 执行工具并回调 `SpringAiAgentResumeHook` 用快照续跑（CAS→RESUMED），拒绝置 REJECTED；流式 `ReactAgent.streamMessages` 增量去重后推原 SSE `delta/step/done`；指标 `rag_agent_engine_runs_total{agent_engine,result}` / `rag_agent_engine_latency{agent_engine}`，运行态 `GET /internal/agent/engine`（X-Internal-Token）；**测试基线 1034**（986 + 48）。软回滚=Nacos `engine-mode=self-built` 或 `spring-ai.enabled=false`。详见 docs/adr/ADR-19-dual-agent-engine.md、docs/nacos-container-guide.md §30、scripts/e2e-agent-engine.ps1。
     - **P25 基线（2026-11-24）**：`backend/rag-kb` 新增 `com.rag.kb.diagnose`（`metric/DiagnoseMetrics`、`rule/{RootCauseType,RuleFinding,GroupMetric,MetricSnapshot,DiagnosisContext,DiagnosisRule,MetricAggregator}`、`rule/impl/{RecallRules,FeedbackRules,PerformanceRules,StrategyRules,ToolCallRule}`、`audit/AlarmAuditPublisher`、`push/{AlarmChannel,LogAlarmChannel,WebhookAlarmChannel,AlarmPushService}`、`AlarmTicketService`、`DiagnosisEngine`、`DiagnosisScheduler`、`config/{DiagnoseProperties,AlarmPushProperties,DiagnoseEnvironmentPostProcessor(order=HIGHEST_PRECEDENCE+42),DiagnoseConfiguration}`）；实体 `com.rag.kb.entity.AlarmTicketEntity` + `repository.AlarmTicketRepository`（放在既有扫描包，免改 GatewayApplication）；gateway `com.rag.gateway.kb.KbDiagnoseController`（`/api/kb/diagnose/{status,tickets,tickets/{id},tickets/{id}/resolve,tickets/{id}/silence,tickets/{id}/suppress,tickets/export,run,root-causes}`）；迁移 **V13__rag_alarm_ticket.sql**（表 `rag_alarm_ticket` + 三索引）。数据流：`rag_retrieval_sample` + `rag_annotation_score` + `agent_tool_audit` → 窗口聚合（尾部 max-samples，按 kb 与 exp|version|strategySig 分组，min-samples 保护）→ 5 个规则实现 → `AlarmTicketService` 去噪/静默/上限 → 落库 + 推送 + 审计（`tool_name=kb-alarm`）。**与口令偏差**：去噪键细化为「空间+根因+规则」（同规则仍严格 dedupe-seconds 一条，避免不同规则被吞），已登记 ADR-18 §6；规则名与根因非一一对应（EXCESSIVE_RECALL/HIGH_SCORE_INVALID/TOOL_CALL_ERROR → UNKNOWN），靠 `trigger_rule` 区分。权限：读 READER、写/导出 ADMIN、全局 `__global__` 仅平台管理员，越权统一 200+code=1003；导出曾误用 READER，已修并加单测。错误码新增 `ALARM_TICKET_NOT_FOUND(2021)`/`ALARM_TICKET_STATE_INVALID(2022)`/`DIAGNOSE_DISABLED(2023)`。**测试基线 986**（913 + 73）。详见 docs/adr/ADR-18-diagnose-alarm-engine.md、docs/nacos-container-guide.md §29。
 3. 执行 Agent `o_000EMjKVCtT` 可唤醒复用（idle-resumable，P1–P4-2 均已闭环；如任务规模需要直接 send_message 唤醒，或 peek_task_progress 查进度）。
 4. 待命口令：P5 收尾项（Seata db 存储+集群 + mTLS、Sentinel 容器化）；Nacos 容器化已于 2026-10-20 闭环；main 分支新任务仅限 bug 修复/文档微调。
@@ -1377,3 +1379,76 @@ P15 之后新流（`/internal/agent/stream/chat`）已标准化，但缺灰度�
 - Webhook 无重试队列与签名；失败只审计。
 - 状态机仅 OPEN/SILENCED/RESOLVED。
 - `fixed-delay-ms`/`initial-delay-ms` 需重启生效。
+
+---
+
+## P26 双编排引擎（2026-11-24，feature/springai-alibaba-agent-main）
+
+> 提交：见本次 commit（父提交 `f8999a1` = P25）；main 保持 `b65c475` 未动。
+
+**目标**：默认 Spring AI Alibaba `ReactAgent` 主线，自研状态机保留为可选引擎；Nacos 热切换；工具一套定义双向适配；HITL 快照审批；SSE/接口/错误码不变。
+
+### 交付物落地
+
+| # | 交付物 | 实现位置 |
+|---|---|---|
+| 1 | AgentFacade 统一门面 | `backend/agent-service/src/main/java/com/rag/agent/engine/AgentFacade.java`（4 级路由 + ENGINE step + self-built 埋点） |
+| 2 | SpringAiAlibabaAgentEngine | 同包 `SpringAiAlibabaAgentEngine.java`（ReactAgent + ChatModel + ToolCallback） |
+| 3 | SelfBuiltReActAgentEngine | 同包 `SelfBuiltReActAgentEngine.java`（包装 `MainAgent`） |
+| 4 | ToolAdapter 双向适配 | 同包 `ToolAdapter.java`（rag `Tool` ↔ Spring AI `ToolCallback`，注入 `__userId/__visibleDocIds`，跳过 `isHighRisk`） |
+| 5 | 会话快照 + V14 | `backend/common-core/.../entity/AgentSnapshotEntity.java`、`repository/AgentSnapshotRepository.java`、`backend/gateway-service/src/main/resources/db/migration/V14__rag_agent_snapshot.sql` |
+| 6 | ApprovalAspect + 协调器 | `AgentApprovalAspect.java`、`HighRiskApprovalCoordinator.java`、`AgentSnapshotService.java` |
+| 7 | 流式桥接 | `SpringAiAlibabaAgentEngine#stream`（`streamMessages` 增量去重 → `onToken`；超时/异常回退非流式） |
+| 8 | Nacos/ADR/README | `docs/adr/ADR-19-dual-agent-engine.md`、`docs/nacos-container-guide.md` §30、`README.md` 双编排引擎章节 |
+| 9 | 双引擎 E2E | `scripts/e2e-agent-engine.ps1`（`-Engine spring-ai-alibaba|self-built`） |
+
+### 关键实现事实
+
+- 路由：`AgentEngineSettings` 每请求读 `Environment`，键 `rag.agent.engine-mode`（默认 `spring-ai-alibaba`，别名 self/legacy→self-built、springai/alibaba→spring-ai-alibaba）、`rag.agent.spring-ai.enabled`（默认 true）、`rag.agent.spring-ai.fallback-enabled`（默认 true）；主线不可用或异常 → 自研并打 `fallback=true`；关闭回退时返回「Agent 推理失败（SpringAI 引擎）：…」。
+- 工具：唯一事实源仍是 `rag-service com.rag.rag.tool.ToolRegistry`；`ToolAdapter` 把 `Tool.parameters()` 转 `DefaultToolDefinition`（`inputSchema` JSON），`call()` 注入上下文并复用 `ToolInvocationAspect` 的权限/限流/审计；输出按 `rag.agent.tool-output-max-chars` 截断并追加 `…(truncated)`；`delete_doc` 不暴露给模型。
+- HITL：`AgentApprovalAspect` 以 `execution(* SpringAiAlibabaAgentEngine.run(..))` + `pjp.getArgs()` 解析入参（**不可用 `args()` 命名绑定**，CGLIB 六参重载会报 `Required to bind 6 arguments, but only bound 1`）；命中高危 → `HighRiskApprovalCoordinator.suspend` 依次 `RUNNING→TOOL_WAIT→WAITING_APPROVAL`、`approvalService.createRequest(...)` 落 `approvals`、`AgentSnapshotService.savePending` 落 `rag_agent_snapshot`。
+- 续跑：`ApprovalExecutionService.doExecute` 执行工具后遍历 `List<AgentResumeHook>`；`SpringAiAgentResumeHook.onApproved` 读快照（仅 `PENDING_APPROVAL`）→ `SpringAiAlibabaAgentEngine.resume` 用原 query + 审批结果继续推理 → `casResume(... RESUMED ...)`；钩子异常只 WARN，不影响「工具已执行」终态。拒绝时 `HumanApprovalService.reject` 调 `onRejected` 置 `REJECTED`。
+- 快照表 `rag_agent_snapshot`：`snapshot_id/task_id(uk)/session_id/user_id/engine/status/query_text/messages_json/pending_tool/pending_args/approval_id/resume_count/final_answer/create_time/update_time/version`。
+- 指标：`AgentEngineMetrics` 同时写 Micrometer（`rag_agent_engine_runs_total{agent_engine,result}`、`rag_agent_engine_latency{agent_engine}`）与内存快照；主线在引擎内埋点，自研在门面 `runSelfBuilt` 埋点，续跑桶名 `spring-ai-alibaba-resume`；运行态读取 `GET /internal/agent/engine`（需 `X-Internal-Token: rag-internal-2026` + 登录 `X-Auth-Token` + `X-Device-Fingerprint`）。
+- 流式：SSE 帧名/结构零改动（`delta/step/done` + `[DONE]`），`InternalAgentController` 只把 `MainAgent` 换成 `AgentFacade`。
+
+### 门禁证据
+
+| 门禁 | 结果 | 证据 |
+|---|---|---|
+| ① 默认引擎 | ✅ | `/api/chat` `agentSteps[0]={engine:spring-ai-alibaba,fallback:false}`，RAG 工具调用 tools=2，指标分桶 |
+| ② 热切换 | ✅ | Nacos 发布 `engine-mode: self-built` → 下一请求 `ENGINE.engine=self-built`；切回 `spring-ai-alibaba` 正常；网关 pid 全程 2272 未重启；删除 dataId 回到默认。`scripts/e2e-agent-engine.ps1` 两模式各 11/11 |
+| ③ 工具双向 | ✅ | `ToolAdapterTest` 6 例（schema/注入/截断/异常/反向适配）；main 引擎 RAG 工具实测 tools=2 |
+| ④ HITL 闭环 | ✅ | 审批 90/91/92/202 通过后 `finalAnswer` 为续跑文本；`rag_agent_snapshot` `status=RESUMED, approval_id=90, resume_count=1`；e2e 软删除语义 PASS |
+| ⑤ 子代理隔离 | ✅ | RAG/天气以 ToolCallback 只回摘要（`summary-max-chars`），主上下文无原始文档 JSON |
+| ⑥ 接口/前端兼容 | ✅ | `/api/chat`、`/api/chat/stream`、`/internal/agent/chat` 契约不变；SSE 逐 token delta 实测；E2E 10/10 |
+| ⑦ 回归&可观测 | ✅ | 单测 **1035**（986+49）；双引擎 E2E 各 11/11；`/internal/agent/engine` 实测两桶：self-built runs=1 / spring-ai-alibaba runs=1，failures=0 |
+
+### 配置键（Nacos `rag-gateway.yaml`/`rag-agent.yaml` 热生效）
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `rag.agent.engine-mode` | `spring-ai-alibaba` | 引擎路由，别名归一 |
+| `rag.agent.spring-ai.enabled` | `true` | 主线总开关（false=全量自研） |
+| `rag.agent.spring-ai.fallback-enabled` | `true` | 主线异常是否自动回退 |
+| `rag.agent.spring-ai.tools-enabled` | `true` | 是否向模型暴露工具 |
+| `rag.agent.spring-ai.summary-max-chars` | `2000` | 子代理摘要上限 |
+| `rag.agent.spring-ai.stream-timeout-seconds` | `120` | 流式整体超时 |
+
+### 坑
+
+1. Spring AOP `@Around("args(...)")` 在 CGLIB 代理 + 六参重载下运行期绑定失败（`JoinPointMatch was NOT bound`），一律改 `pjp.getArgs()` 解析。
+2. `ReactAgent.call(...)` 抛受检 `GraphRunnerException`，必须 try/catch 包装；`streamMessages` 在父类 `Agent` 上，不在 `ReactAgent`。
+3. Nacos 用 `curl.exe` 拼 URL 传 content 会 HTTP 000；必须 `Invoke-WebRequest -Body @{...}`。PS5.1 加 `-UseBasicParsing`。
+4. Nacos **删除** dataId 不会把运行中进程的值回退到默认（空内容刷新被忽略）；要让运行时回到默认需重启进程，或先显式发布默认值再删除。
+5. Windows 上 jar 被运行进程锁住，`mvn package` 报 `Unable to rename ... .jar.original`，必须先停进程。
+6. 自研分支原先没有埋点（只有主线引擎内部记录），门禁⑦要求两套引擎都有指标 → 在门面 `runSelfBuilt` 补齐，避免双计。
+7. `mvn -pl agent-service` 必须在 `backend` 目录执行；`-Dsurefire.failIfNoSpecifiedTests=false` 必须整体加引号。
+
+### 遗留 / 风险
+
+- 快照行只置终态不自动清理（可按 `create_time` 归档，未实现）。
+- actuator 仅暴露 `health`，Micrometer 指标未走 HTTP；验收依赖单测 + `/internal/agent/engine` 内存快照 + 日志。
+- 双引擎 `steps` 结构不同（主线工具选择交给模型），但 `reply`/审批/审计契约一致。
+- `spring-ai-alibaba-agent-framework` 升级需复核 `ReactAgent.call/streamMessages` 签名（已集中封装）。
+- 回滚：Nacos 切 `self-built` 或 `spring-ai.enabled=false`（免重启）；`git revert` 回 P25 `f8999a1`；清表 `DROP TABLE rag_agent_snapshot`（不影响业务表）。

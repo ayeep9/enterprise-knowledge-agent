@@ -1,6 +1,8 @@
 package com.rag.agent.service.agent;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rag.agent.engine.AgentResumeHook;
+import com.rag.agent.engine.SpringAiAlibabaAgentEngine;
 import com.rag.common.BizException;
 import com.rag.common.ErrorCode;
 import com.rag.common.entity.ApprovalEntity;
@@ -20,6 +22,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * ============================================================================
@@ -71,6 +74,9 @@ public class ApprovalExecutionService {
     /** P3 分布式锁：按审批单互斥，防多实例/重复消息并发执行高危工具 */
     private final LockService lockService;
 
+    /** P26：引擎恢复钩子（SpringAI 主线执行完工具后用会话快照续跑；自研引擎不注册时为空列表） */
+    private final List<AgentResumeHook> resumeHooks;
+
     /** JSON 序列化 */
     private final ObjectMapper mapper = new ObjectMapper();
 
@@ -94,7 +100,8 @@ public class ApprovalExecutionService {
                                    MetricsService metrics,
                                    BadCaseService badCase,
                                    SessionService sessionService,
-                                   LockService lockService) {
+                                   LockService lockService,
+                                   List<AgentResumeHook> resumeHooks) {
         this.repo = repo;
         this.ctxService = ctxService;
         this.stateMachine = stateMachine;
@@ -104,6 +111,7 @@ public class ApprovalExecutionService {
         this.badCase = badCase;
         this.sessionService = sessionService;
         this.lockService = lockService;
+        this.resumeHooks = resumeHooks == null ? List.of() : resumeHooks;
     }
 
     /**
@@ -181,6 +189,16 @@ public class ApprovalExecutionService {
                     Map.of("tool", e.getAction(),
                             "outputSummary", output.length() > 200 ? output.substring(0, 200) + "…" : output)));
             finalAnswer = "高危操作已执行完成：" + e.getTarget() + "。" + output;
+            // ===== P26 门禁④：SpringAI 主线续跑（快照 + 工具结果 → 最终答案）=====
+            // 自研链路无快照，钩子返回 empty，finalAnswer 保持原有执行话术（行为零变更）。
+            String resumed = resumeWithHooks(e, ctx, output);
+            if (resumed != null && !resumed.isBlank()) {
+                finalAnswer = resumed;
+                steps.add(new ReActLoop.ReActStep("RESUME",
+                        Map.of("engine", SpringAiAlibabaAgentEngine.ENGINE,
+                                "approvalId", approvalId)));
+                log.info("[ApprovalExecutionService] SpringAI 续跑完成 id={}", approvalId);
+            }
         } catch (Exception ex) {
             execOk = false;
             execError = ex.getMessage();
@@ -212,6 +230,32 @@ public class ApprovalExecutionService {
             repo.updateReason(approvalId, newReason);
         }
         log.info("[ApprovalExecutionService] 执行结束 id={}, ok={}", approvalId, execOk);
+    }
+
+    /**
+     * P26：依次询问引擎恢复钩子，第一个接管的返回值即为最终答案。
+     * ------------------------------------------------------------------
+     * 钩子内部已做快照 CAS 幂等与异常收敛；此处再兜一层，确保续跑失败
+     * 绝不影响「高危工具已执行成功」这一事实的落库（保留原执行话术）。
+     *
+     * @param approval   审批单
+     * @param ctx        Agent 上下文
+     * @param toolOutput 工具输出
+     * @return 续跑答案；null 表示无引擎接管
+     */
+    private String resumeWithHooks(ApprovalEntity approval, AgentContext ctx, String toolOutput) {
+        for (AgentResumeHook hook : resumeHooks) {
+            try {
+                Optional<String> answer = hook.onApproved(approval, ctx, toolOutput);
+                if (answer != null && answer.isPresent()) {
+                    return answer.get();
+                }
+            } catch (Exception ex) {
+                log.warn("[ApprovalExecutionService] 引擎续跑钩子 {} 失败 id={}: {}",
+                        hook.engine(), approval.getApprovalId(), ex.getMessage());
+            }
+        }
+        return null;
     }
 
     /**

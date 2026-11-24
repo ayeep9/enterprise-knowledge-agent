@@ -141,6 +141,20 @@ rag:
     max-context-tokens: 6000
     tool-strategy: tools_first
     tool-output-max-chars: 1500
+    # ---------- P26 双编排引擎（Nacos 热刷新，改配置无需重启） ----------
+    # 引擎模式：spring-ai-alibaba=SpringAI Alibaba ReActAgent 主线（默认）；self-built=自研状态机
+    engine-mode: ${RAG_AGENT_ENGINE_MODE:spring-ai-alibaba}
+    spring-ai:
+      # 主线总开关（false → 全部流量走自研引擎，零侵入软回滚）
+      enabled: ${RAG_AGENT_SPRING_AI_ENABLED:true}
+      # 主线运行时异常是否自动回退自研引擎
+      fallback-enabled: ${RAG_AGENT_SPRING_AI_FALLBACK:true}
+      # 是否把非高危工具暴露给 ReActAgent（高危工具一律走审批，永不暴露）
+      tools-enabled: ${RAG_AGENT_SPRING_AI_TOOLS:true}
+      # 子代理摘要进入主上下文的最大字符数（上下文隔离预算）
+      summary-max-chars: 2000
+      # 单次流式推理超时（秒）
+      stream-timeout-seconds: 120
   approval:
     require-approval: true
     high-risk-tools: delete_doc

@@ -26,6 +26,21 @@
             <groupId>com.rag</groupId>
             <artifactId>rag-service</artifactId>
         </dependency>
+        <!-- P26：双编排引擎默认主线 = Spring AI Alibaba ReActAgent（1.1.2.0，与 spring-ai 1.1.2 同代） -->
+        <dependency>
+            <groupId>com.alibaba.cloud.ai</groupId>
+            <artifactId>spring-ai-alibaba-agent-framework</artifactId>
+        </dependency>
+        <!-- P26：Spring AI OpenAI 兼容 ChatModel（复用 rag.llm.* 的 Ollama/云端 OpenAI 兼容端点） -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-openai</artifactId>
+        </dependency>
+        <!-- P26：HITL 高危工具拦截切面（@Aspect，不修改框架源码） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-aop</artifactId>
+        </dependency>
         <!-- P4c：审批异步 RabbitMQ（默认 rag.approval.executor=async 不加载任何 MQ Bean） -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

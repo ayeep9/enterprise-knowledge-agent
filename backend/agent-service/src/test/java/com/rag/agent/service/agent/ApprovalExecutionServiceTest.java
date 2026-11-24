@@ -55,7 +55,7 @@ class ApprovalExecutionServiceTest {
         Mockito.when(lockService.runWithLock(Mockito.anyString(), Mockito.any(), Mockito.any()))
                 .thenAnswer(inv -> { ((Runnable) inv.getArgument(2)).run(); return true; });
         service = new ApprovalExecutionService(repo, ctxService, stateMachine, toolRegistry,
-                recorder, metrics, badCase, sessionService, lockService);
+                recorder, metrics, badCase, sessionService, lockService, java.util.List.of());
     }
 
     private ApprovalEntity approval(String status, String execState) {

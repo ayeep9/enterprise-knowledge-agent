@@ -1,5 +1,6 @@
 package com.rag.agent.internal;
 
+import com.rag.agent.engine.AgentFacade;
 import com.rag.agent.service.agent.HumanApprovalService;
 import com.rag.agent.service.agent.MainAgent;
 import com.rag.agent.service.agent.SeataDemoService;
@@ -45,7 +46,8 @@ import java.util.concurrent.Executors;
 @RequestMapping("/internal")
 public class InternalAgentController {
 
-    private final MainAgent mainAgent;
+    /** P26：统一门面（按 Nacos 配置路由 SpringAI 主线 / 自研状态机） */
+    private final AgentFacade agentFacade;
     private final HumanApprovalService approvalService;
     /** P4-2：Seata 演示服务（rag.seata.enabled=true 才装配，否则为空） */
     private final ObjectProvider<SeataDemoService> seataDemo;
@@ -54,10 +56,10 @@ public class InternalAgentController {
     /** P5-A：内部流式产出线程池（agent 跑 MainAgent 后按事件推给 gateway，不阻塞请求线程） */
     private final ExecutorService streamExecutor = Executors.newCachedThreadPool();
 
-    public InternalAgentController(MainAgent mainAgent, HumanApprovalService approvalService,
+    public InternalAgentController(AgentFacade agentFacade, HumanApprovalService approvalService,
                                    ObjectProvider<SeataDemoService> seataDemo,
                                    LlmProperties llmProps) {
-        this.mainAgent = mainAgent;
+        this.agentFacade = agentFacade;
         this.approvalService = approvalService;
         this.seataDemo = seataDemo;
         this.llmProps = llmProps;
@@ -92,7 +94,7 @@ public class InternalAgentController {
                 // false → P5-A 同步跑完后按 20 字分段回放（兜底，行为不变）。
                 final MainAgent.MainAgentResult[] holder = new MainAgent.MainAgentResult[1];
                 if (llmProps.isStreamEnabled()) {
-                    holder[0] = mainAgent.run(traceId, sessionId, userId, message, visible,
+                    holder[0] = agentFacade.run(traceId, sessionId, userId, message, visible,
                             token -> {
                                 try {
                                     emitter.send(SseEmitter.event().name(StreamEventType.DELTA.eventName())
@@ -104,7 +106,7 @@ public class InternalAgentController {
                                 }
                             });
                 } else {
-                    holder[0] = mainAgent.run(traceId, sessionId, userId, message, visible);
+                    holder[0] = agentFacade.run(traceId, sessionId, userId, message, visible);
                 }
                 MainAgent.MainAgentResult result = holder[0];
                 // 1) step 轨迹
@@ -159,7 +161,16 @@ public class InternalAgentController {
         Set<Long> visible = new HashSet<>(((List<Number>) body.getOrDefault("visibleDocIds", List.of()))
                 .stream().map(Number::longValue).toList());
         log.info("[InternalAgent] /internal/agent/chat traceId={} sessionId={} user={}", traceId, sessionId, userId);
-        return mainAgent.run(traceId, sessionId, userId, message, visible);
+        return agentFacade.run(traceId, sessionId, userId, message, visible);
+    }
+
+    /**
+     * P26：引擎路由状态（门禁②/⑦ 观测用）。
+     * mode=当前配置模式，activeEngine=实际生效引擎，springAiAvailable=主线依赖是否就绪。
+     */
+    @GetMapping("/agent/engine")
+    public Map<String, Object> engineStatus() {
+        return agentFacade.status();
     }
 
     /** 远程待审批列表。 */

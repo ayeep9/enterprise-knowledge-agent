@@ -1,6 +1,7 @@
 package com.rag.agent.service.agent;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rag.agent.engine.AgentResumeHook;
 import com.rag.common.BizException;
 import com.rag.common.ErrorCode;
 import com.rag.common.entity.ApprovalEntity;
@@ -74,6 +75,9 @@ public class HumanApprovalService {
     /** P4c：审批任务投递抽象（默认内存线程池；executor=mq 时为 RabbitMQ 投递器） */
     private final ApprovalTaskDispatcher dispatcher;
 
+    /** P26：引擎恢复钩子（拒绝时释放 SpringAI 会话快照；无实现时为空列表） */
+    private final List<AgentResumeHook> resumeHooks;
+
     /** JSON 序列化 */
     private final ObjectMapper mapper = new ObjectMapper();
 
@@ -98,7 +102,8 @@ public class HumanApprovalService {
                                 MetricsService metrics,
                                 BadCaseService badCase,
                                 SessionService sessionService,
-                                ApprovalTaskDispatcher dispatcher) {
+                                ApprovalTaskDispatcher dispatcher,
+                                 List<AgentResumeHook> resumeHooks) {
         this.repo = repo;
         this.ctxService = ctxService;
         this.stateMachine = stateMachine;
@@ -108,6 +113,7 @@ public class HumanApprovalService {
         this.badCase = badCase;
         this.sessionService = sessionService;
         this.dispatcher = dispatcher;
+        this.resumeHooks = resumeHooks == null ? List.of() : resumeHooks;
     }
 
     /**
@@ -236,6 +242,15 @@ public class HumanApprovalService {
                 sessionService.appendMessage(ctx.getSessionId(), "assistant", reply, reply.length());
             } catch (Exception ex) {
                 log.warn("[HumanApprovalService] 拒绝收敛失败: {}", ex.getMessage());
+            }
+        }
+        // P26 门禁④：拒绝时释放 SpringAI 会话快照（PENDING_APPROVAL→REJECTED），避免悬挂
+        for (AgentResumeHook hook : resumeHooks) {
+            try {
+                hook.onRejected(e, ctx);
+            } catch (Exception ex) {
+                log.warn("[HumanApprovalService] 拒绝钩子 {} 失败 id={}: {}",
+                        hook.engine(), approvalId, ex.getMessage());
             }
         }
         log.info("[HumanApprovalService] 审批拒绝 id={}, approver={}, reason={}", approvalId, approverId, reason);

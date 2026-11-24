@@ -55,16 +55,7 @@ public class MainAgent {
             "你是企业知识库助手，用简洁中文友好回应用户的问候与闲聊。"
             + "若用户的问题其实涉及公司制度、产品、运维等内部事务，提示用户直接提问。";
 
-    /** 高危意图：删除类关键词 + docId 数字 */
-    private static final Pattern HIGH_RISK = Pattern.compile("(删除|删掉|移除)");
-
-    /** 天气类关键词（演示确定性路由） */
-    private static final String[] WEATHER_KW =
-            {"天气", "气温", "下雨", "降水", "weather", "温度多少", "冷不冷", "热不热", " degrees"};
-
-    /** 闲聊类关键词 */
-    private static final String[] CHITCHAT_KW =
-            {"你好", "您好", "hi", "hello", "嗨", "谢谢", "感谢", "再见", "早上好", "下午好", "晚上好"};
+    // 意图/高危判定统一收敛到 AgentIntentPolicy（P26 双引擎共享唯一策略源）
 
     /** LLM 网关（合成 + 闲聊直答） */
     private final ModelGateway gateway;
@@ -336,24 +327,7 @@ public class MainAgent {
      * @return 意图标签
      */
     String detectIntent(String query) {
-        if (query == null) {
-            return "RAG";
-        }
-        String q = query.toLowerCase();
-        if (HIGH_RISK.matcher(query).find()) {
-            return "HIGH_RISK";
-        }
-        for (String kw : WEATHER_KW) {
-            if (q.contains(kw)) {
-                return "WEATHER";
-            }
-        }
-        for (String kw : CHITCHAT_KW) {
-            if (q.contains(kw)) {
-                return "CHITCHAT";
-            }
-        }
-        return "RAG";
+        return AgentIntentPolicy.detectIntent(query);
     }
 
     /**
@@ -363,12 +337,7 @@ public class MainAgent {
      * @return 人读原因
      */
     private String intentReason(String intent) {
-        return switch (intent) {
-            case "HIGH_RISK" -> "检测到删除类高危动作，需人工审批后执行";
-            case "WEATHER" -> "问题含天气/气温类关键词，路由天气子代理";
-            case "CHITCHAT" -> "问候/致谢类闲聊，主代理直接回答";
-            default -> "内部知识类问题，路由 RAG 子代理检索后作答";
-        };
+        return AgentIntentPolicy.intentReason(intent);
     }
 
     /**
@@ -380,12 +349,7 @@ public class MainAgent {
      * @return 文档编号；未携带显式编号返回 null（调用方转报错，绝不回退 -1）
      */
     static Long parseDeleteDocId(String query) {
-        if (query == null) {
-            return null;
-        }
-        Matcher m = Pattern.compile("(?:删除|删掉|移除|文档|doc\\s*#?|id)\\D{0,6}?(\\d+)")
-                .matcher(query);
-        return m.find() ? Long.parseLong(m.group(1)) : null;
+        return AgentIntentPolicy.parseDeleteDocId(query);
     }
 
     /**

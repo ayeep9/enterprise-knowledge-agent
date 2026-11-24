@@ -59,6 +59,8 @@
         <!-- P10 模型/编排双框架版本（锁定，不随 BOM 漂移）：
              Spring AI 1.1.2 = Boot 3.5.x / Framework 6.2.x 代；LangChain4j 1.3.0 = 同代 Java17 基线 -->
         <spring-ai.version>1.1.2</spring-ai.version>
+        <!-- P26：Spring AI Alibaba Agent Framework 1.1.2.0（依赖 graph-core 1.1.2.0 + spring-ai 1.1.2，同代可共存） -->
+        <spring-ai-alibaba.version>1.1.2.0</spring-ai-alibaba.version>
         <langchain4j.version>1.3.0</langchain4j.version>
         <minio.version>8.5.17</minio.version>
         <tika.version>3.3.1</tika.version>
@@ -99,6 +101,12 @@
                 <version>${spring-ai.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
+            </dependency>
+            <!-- P26：Spring AI Alibaba ReActAgent 编排框架（默认引擎主线；graph-core 随其传递引入） -->
+            <dependency>
+                <groupId>com.alibaba.cloud.ai</groupId>
+                <artifactId>spring-ai-alibaba-agent-framework</artifactId>
+                <version>${spring-ai-alibaba.version}</version>
             </dependency>
             <!-- 模块间依赖 -->
             <dependency>

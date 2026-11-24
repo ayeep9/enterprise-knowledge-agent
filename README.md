@@ -1,7 +1,7 @@
 # 企业私有知识库 Agent（RAG Agent）
 
 > 一个可本地一键起、容器化隔离的企业私有知识库问答 Agent。
-> 自研 **ReAct 状态机编排** + **RAG 混合检索（向量 + BM25 → RRF → Reranker）** + **工具调用（插件式）** + **子代理上下文隔离** + **高危操作 Human-in-the-loop 人工审批** + **全链路可观测与离线评测**。
+> **双编排引擎（默认 Spring AI Alibaba ReactAgent，自研 ReAct 状态机可选、Nacos 热切换）** + **RAG 混合检索（向量 + BM25 → RRF → Reranker）** + **工具调用（插件式）** + **子代理上下文隔离** + **高危操作 Human-in-the-loop 人工审批** + **全链路可观测与离线评测**。
 >
 > 设计冻结规范见 [`docs/design-contract.md`](docs/design-contract.md)；本 README 描述的版本号与端口均以 `backend/pom.xml`、`docker-compose.yml`、`backend/src/main/resources/application.yml` 实读为准。
 
@@ -31,13 +31,31 @@
 
 ---
 
+## 双编排引擎（P26，2026-11-24）
+
+P26 把主 Agent 编排从「唯一自研状态机」升级为「门面 + 双引擎」，业务能力（检索、文档、权限、审计、限流、A/B、负反馈、诊断告警）零改动复用：
+
+| 能力 | 实现 |
+|---|---|
+| 统一门面 | `AgentFacade`：按 `rag.agent.engine-mode` 实时路由，`steps` 首位插 `ENGINE` 事件 |
+| 主线引擎 | `SpringAiAlibabaAgentEngine`：Spring AI Alibaba `ReactAgent` + `ChatModel` + `ToolCallback`，流式走 `streamMessages` |
+| 可选引擎 | `SelfBuiltReActAgentEngine`：原 `MainAgent` 状态机原样包装，P7–P25 行为不变 |
+| 工具双向适配 | `ToolAdapter`：自研 `Tool` ↔ Spring AI `ToolCallback`，高危工具默认不暴露给模型 |
+| HITL 快照 | `AgentApprovalAspect` 入口拦截 + `rag_agent_snapshot`（Flyway V14）+ `SpringAiAgentResumeHook` 审批后续跑 |
+| 可观测 | `rag_agent_engine_runs_total{agent_engine,result}` / `rag_agent_engine_latency{agent_engine}`；`GET /internal/agent/engine` 运行态 |
+| 双引擎验证 | `scripts/e2e-agent-engine.ps1 -Engine spring-ai-alibaba|self-built`；单测 1034 全绿 |
+
+> 一键回退：Nacos 设 `rag.agent.engine-mode: self-built`（免重启）；总开关 `rag.agent.spring-ai.enabled=false`。
+
+---
+
 ## 1. 项目简介
 
 面向企业内网的私有知识问答助手：员工把制度文档（员工手册 / 产品手册 / 运维规范等）上传入库，之后用自然语言提问，系统自动完成「意图路由 → 子代理检索 → 上下文隔离合成 → 流式作答」。除知识库问答外，Agent 还能调用外部工具（如天气），并对**删除文档这类高危动作强制走人工审批**，审批通过后才级联执行。
 
 核心能力：
 
-- **自研 ReAct 编排**：不依赖 LangChain / LangGraph 等任何 AI 编排框架，手写状态机 `IDLE → RUNNING → TOOL_WAIT → WAITING_APPROVAL → COMPLETED / FAILED`，AgentContext 持久化到 Redis，支持任务挂起、恢复、回溯。
+- **双编排引擎**：默认 **Spring AI Alibaba `ReactAgent`** 主线（原生 ReAct + function calling + 流式），自研状态机 `IDLE → RUNNING → TOOL_WAIT → WAITING_APPROVAL → COMPLETED / FAILED` 完整保留为 `self-built` 可选模式；`rag.agent.engine-mode` 由 Nacos 热刷新，免重启切换，主线异常可自动回退（`rag.agent.spring-ai.fallback-enabled`）。两套引擎共用同一套工具/审批/审计/告警设施，AgentContext 仍持久化到 Redis。详见 [`docs/adr/ADR-19-dual-agent-engine.md`](docs/adr/ADR-19-dual-agent-engine.md)。
 - **混合检索**：Milvus 向量召回（bge-m3，1024 维）+ jieba 分词 BM25 关键词召回 → RRF 融合（k=60）→ 精排 Reranker，兼顾语义匹配与关键词命中。
 - **子代理上下文隔离**：RAG / 天气子代理各自维护消息缓冲，只把 ≤200 字摘要回灌主代理，检索原文与工具 JSON 不污染主上下文。
 - **工具插件式注册**：实现 `Tool` 接口 + `@Component` 即自动进 `ToolRegistry`，新增工具零改动编排层。
@@ -113,6 +131,8 @@ flowchart TB
 |---|---|---|---|
 | 语言 / 运行时 | JDK | **17**（Corretto 17.0.19） | SpringBoot 3.x 基线 |
 | 框架父 POM | `org.springframework.boot:spring-boot-starter-parent` | **3.5.3** | 官方最新稳定 3.x（禁 4.x/alpha/RC） |
+| AI 基础抽象 | `org.springframework.ai:spring-ai-bom` | **1.1.2** | ChatModel / ToolCallback / Message 抽象（P26） |
+| Agent 编排框架 | `com.alibaba.cloud.ai:spring-ai-alibaba-agent-framework` | **1.1.2.0** | P26 默认引擎：`ReactAgent`（传递引入 graph-core 1.1.2.0） |
 | Web / SSE | `spring-boot-starter-web` | 随 BOM | REST + SseEmitter |
 | 响应式 HTTP 客户端 | `spring-boot-starter-webflux` | 随 BOM | 仅用 WebClient 调 LLM/Embedding/天气 |
 | 数据持久化 | `spring-boot-starter-data-jpa` | 随 BOM | MySQL 元数据 |
@@ -162,6 +182,9 @@ flowchart TB
 | `rag.upload.allowed-extensions` / `max-file-size-bytes` | `pdf,txt,md,doc,docx` / `52428800` | 白名单 + 50MB 上限 |
 | `rag.recycle.retention-days` / `auto-purge-enabled` | `7` / `true` | 回收站保留 7 天，每日 03:00 自动 purge 过期软删 |
 | `spring.jpa.hibernate.ddl-auto` / `spring.flyway.enabled` | `none` / `true` | 结构变更一律 Flyway `V{n}__*.sql` |
+| `rag.agent.engine-mode` | `spring-ai-alibaba`（可切 `self-built`） | P26 编排引擎；Nacos 热刷新，免重启 |
+| `rag.agent.spring-ai.enabled` / `fallback-enabled` | `true` / `true` | 主线总开关（软回滚）/ 主线异常自动回退自研 |
+| `rag.agent.spring-ai.tools-enabled` / `summary-max-chars` / `stream-timeout-seconds` | `true` / `2000` / `120` | 工具暴露 / 子代理摘要预算 / 流式超时 |
 
 ### 3.4 外部服务
 

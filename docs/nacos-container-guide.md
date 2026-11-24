@@ -1993,3 +1993,76 @@ curl.exe -s -X POST "http://127.0.0.1:18848/nacos/v1/cs/configs" --data-urlencod
 3. Nacos 恢复 252 字节基线（`rag-gateway.yaml` 无 `rag.diagnose` / `rag.alarm` 段时全部回默认，默认 enabled=false）；
 4. 代码回滚 `git revert <P25 commit>` → 回 `3ed3d0e`；`rag_alarm_ticket` 空表可保留；
 5. 数据清理：先导出再 `DELETE FROM rag_alarm_ticket;`，不影响样本/会话/审计表。
+
+## 30. P26 双编排引擎配置（`rag.agent.engine-mode`，2026-11-24）
+
+### 30.1 配置键
+
+| 键 | 默认 | 热刷新 | 说明 |
+|---|---|---|---|
+| `rag.agent.engine-mode` | `spring-ai-alibaba` | ✅ | `spring-ai-alibaba`=SpringAI Alibaba ReactAgent 主线；`self-built`=自研状态机 |
+| `rag.agent.spring-ai.enabled` | `true` | ✅ | 主线总开关；`false` 时全部流量走自研（软回滚） |
+| `rag.agent.spring-ai.fallback-enabled` | `true` | ✅ | 主线异常时自动回退自研；`false` 时显式报错 |
+| `rag.agent.spring-ai.tools-enabled` | `true` | ✅ | 是否向模型暴露工具 |
+| `rag.agent.spring-ai.summary-max-chars` | `2000` | ✅ | 子代理摘要进主上下文的最大字符数 |
+| `rag.agent.spring-ai.stream-timeout-seconds` | `120` | ✅ | 流式推理超时（秒） |
+
+`engine-mode` 容忍别名：`self-built/selfbuilt/self/state-machine/legacy/main-agent` → 自研；
+`spring-ai-alibaba/springai-alibaba/spring-ai/springai/alibaba/react-agent` → 主线；未知值按主线处理并 WARN。
+
+### 30.2 发布与切换（PowerShell）
+
+```powershell
+$nacos = 'http://127.0.0.1:18848/nacos/v1/cs/configs'
+$dataId = 'rag-gateway.yaml'; $group = 'DEFAULT_GROUP'
+
+# 切自研（无需重启，下一请求生效）
+Invoke-WebRequest -Uri $nacos -Method Post -Body @{
+  dataId = $dataId; group = $group; content = "rag.agent.engine-mode: self-built`n"
+} | Select-Object StatusCode, Content
+
+# 切回主线
+Invoke-WebRequest -Uri $nacos -Method Post -Body @{
+  dataId = $dataId; group = $group; content = "rag.agent.engine-mode: spring-ai-alibaba`n"
+} | Select-Object StatusCode, Content
+
+# 查看当前内容（不存在时返回 200 + 空 body）
+Invoke-WebRequest -Uri ($nacos + '?dataId=' + $dataId + '&group=' + $group) | Select-Object -Expand Content
+
+# 删除本次新增的 dataId（恢复「无该配置」的基线）
+Invoke-WebRequest -Uri ($nacos + '?dataId=' + $dataId + '&group=' + $group) -Method Delete | Select-Object StatusCode
+```
+
+> 注意：`curl.exe` 把整段 content 拼进 URL query 时容易失败（HTTP 000），发布请用 `Invoke-WebRequest -Body @{...}`
+> 或 `curl --data-urlencode`；另外 `Invoke-WebRequest` 在 PowerShell 5.1 建议加 `-UseBasicParsing`。
+
+### 30.3 生效判据
+
+1. 响应 `data.agentSteps` 首位出现 `ENGINE` 事件：`{"engine":"self-built|spring-ai-alibaba","fallback":false,"mode":"…"}`；
+2. 网关进程 pid 不变（热刷新，不重启）；
+3. 日志出现 `Refresh keys changed: [rag.agent.engine-mode]`，无 `[AgentFacade] SpringAI 失败，自动回退自研引擎`；
+4. `GET /internal/agent/engine`（`X-Internal-Token: rag-internal-2026`）返回 `mode/activeEngine/springAiEnabled/fallbackEnabled/springAiAvailable/metrics`；
+5. 自研模式下 `steps` 含 `DECISION/SUB_AGENT/ANSWER(mode=agent)`；主线模式 `ANSWER` 为 `mode=spring-ai, tools=N`。
+
+### 30.4 双引擎回归脚本
+
+```powershell
+# 自研引擎：热切换 + 引擎断言 + P25 诊断链路 + e2e-demo 全链路（11 项）
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\e2e-agent-engine.ps1 -Engine self-built
+
+# 主线引擎（同上）
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\e2e-agent-engine.ps1 -Engine spring-ai-alibaba
+
+# 只跑引擎/接口/诊断快检，不跑 e2e-demo
+pwsh -File scripts\e2e-agent-engine.ps1 -Engine spring-ai-alibaba -SkipDemo
+```
+
+脚本会在开始时读取 `rag-gateway.yaml` 原内容，结束时原样回写；原本不存在则删除本次创建的 dataId，保证 Nacos 基线不被污染。
+
+### 30.5 回滚
+
+1. 软回滚：`rag.agent.engine-mode=self-built`（免重启）；
+2. 总开关：`rag.agent.spring-ai.enabled=false`（主线禁用）；
+3. 代码回滚：`git revert <P26 commit>` → 回 P25 `f8999a1`；
+4. 数据清理：`rag_agent_snapshot` 先导出再 `DROP TABLE`，不影响 `sessions/chat_messages/approvals/rag_alarm_ticket`。
+
