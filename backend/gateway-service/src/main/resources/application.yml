@@ -308,6 +308,65 @@ rag:
       metrics-enabled: ${RAG_RETRIEVAL_FEEDBACK_METRICS_ENABLED:true}
       # 反馈列表分页上限
       max-page-size: ${RAG_RETRIEVAL_FEEDBACK_MAX_PAGE_SIZE:50}
+    # ---------- P25 检索异常诊断 + 告警工单（默认关闭；开启后按窗口异步诊断，不阻塞问答） ----------
+    diagnose:
+      # 诊断总开关（false=调度直接跳轮、手动触发 503(2023)，检索/反馈/AB 链路不受影响）
+      enabled: ${RAG_DIAGNOSE_ENABLED:false}
+      # 统计窗口（分钟）与调度周期（注册期参数，改后需重启；其余阈值全部热生效）
+      window-minutes: ${RAG_DIAGNOSE_WINDOW_MINUTES:5}
+      fixed-delay-ms: ${RAG_DIAGNOSE_FIXED_DELAY_MS:300000}
+      initial-delay-ms: ${RAG_DIAGNOSE_INITIAL_DELAY_MS:60000}
+      # 单轮最多取样条数 / 每分组最小样本数（小样本不出告警）
+      max-samples: ${RAG_DIAGNOSE_MAX_SAMPLES:5000}
+      min-samples: ${RAG_DIAGNOSE_MIN_SAMPLES:5}
+      # 召回质量：命中阈值、低召回占比、召回过多均值
+      recall-min-hits: ${RAG_DIAGNOSE_RECALL_MIN_HITS:1}
+      low-recall-ratio: ${RAG_DIAGNOSE_LOW_RECALL_RATIO:0.5}
+      excessive-recall-avg-hits: ${RAG_DIAGNOSE_EXCESSIVE_RECALL_AVG_HITS:8.0}
+      # 反馈质量：负反馈占比阈值、高分无效（命中>=3 但有用性<=3）
+      neg-feedback-ratio: ${RAG_DIAGNOSE_NEG_FEEDBACK_RATIO:0.15}
+      high-score-invalid-min-hits: ${RAG_DIAGNOSE_HIGH_SCORE_INVALID_MIN_HITS:3.0}
+      high-score-invalid-usefulness: ${RAG_DIAGNOSE_HIGH_SCORE_INVALID_USEFULNESS:3.0}
+      # 性能：缓存命中率下限、p95 延迟阈值、超时判定与占比
+      cache-hit-rate-floor: ${RAG_DIAGNOSE_CACHE_HIT_RATE_FLOOR:0.2}
+      p95-latency-ms: ${RAG_DIAGNOSE_P95_LATENCY_MS:5000}
+      timeout-ms: ${RAG_DIAGNOSE_TIMEOUT_MS:3000}
+      timeout-ratio: ${RAG_DIAGNOSE_TIMEOUT_RATIO:0.2}
+      # 索引/策略：零召回占比、策略与实验分组分化幅度
+      empty-recall-ratio: ${RAG_DIAGNOSE_EMPTY_RECALL_RATIO:0.5}
+      strategy-divergence-delta: ${RAG_DIAGNOSE_STRATEGY_DIVERGENCE_DELTA:0.25}
+      # 工具调用异常阈值（窗口内失败次数）
+      tool-failure-count: ${RAG_DIAGNOSE_TOOL_FAILURE_COUNT:3}
+      # 降噪：同空间同根因同规则窗口内合并；静默默认时长；单条抑制默认时长
+      dedupe-seconds: ${RAG_DIAGNOSE_DEDUPE_SECONDS:60}
+      max-open-tickets: ${RAG_DIAGNOSE_MAX_OPEN_TICKETS:50}
+      silence-minutes: ${RAG_DIAGNOSE_SILENCE_MINUTES:60}
+      suppress-hours: ${RAG_DIAGNOSE_SUPPRESS_HOURS:24}
+      # 接口：分页上限、导出上限、分布式锁 TTL
+      max-page-size: ${RAG_DIAGNOSE_MAX_PAGE_SIZE:50}
+      export-max-rows: ${RAG_DIAGNOSE_EXPORT_MAX_ROWS:2000}
+      lock-ttl-seconds: ${RAG_DIAGNOSE_LOCK_TTL_SECONDS:120}
+      # 审计（tool_name=kb-alarm）与 Micrometer（rag_alarm_trigger_total / rag_diagnose_run_duration）
+      audit-enabled: ${RAG_DIAGNOSE_AUDIT_ENABLED:true}
+      metrics-enabled: ${RAG_DIAGNOSE_METRICS_ENABLED:true}
+      # 各规则独立开关（未配置=启用；关闭后该规则不再开单）
+      rules:
+        recall-quality: true
+        feedback-precision: true
+        performance: true
+        index-strategy: true
+        tool-call: true
+    # ---------- P25 告警推送（默认关闭外部推送；工单始终入库） ----------
+    alarm:
+      push:
+        # 推送总开关（false=只生成工单不推送；工单入库与处理不受影响）
+        enabled: ${RAG_ALARM_PUSH_ENABLED:false}
+        # 日志渠道（WARN 结构化日志，内置通道）
+        log-enabled: ${RAG_ALARM_PUSH_LOG_ENABLED:true}
+        # Webhook 渠道（预留对接 IM；非 2xx 视为失败，失败只审计不回滚工单）
+        webhook-enabled: ${RAG_ALARM_PUSH_WEBHOOK_ENABLED:false}
+        webhook-url: ${RAG_ALARM_PUSH_WEBHOOK_URL:}
+        timeout-ms: ${RAG_ALARM_PUSH_TIMEOUT_MS:3000}
   # ---------- Agent 状态机（P2：自研 ReAct 循环） ----------
   agent:
     # ReAct 最大循环步数（防死循环）

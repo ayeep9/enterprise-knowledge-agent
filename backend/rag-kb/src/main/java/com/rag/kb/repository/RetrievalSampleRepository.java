@@ -53,6 +53,12 @@ public interface RetrievalSampleRepository
     /** P24：单空间某来源自某时刻起样本数（日上限判定）。 */
     long countByKbIdAndSourceAndCreatedAtGreaterThanEqual(String kbId, String source, LocalDateTime since);
 
+    /** P25：时间窗内样本（诊断聚合，按 sampleId 升序；调用方自行截断）。 */
+    List<RetrievalSampleEntity> findByCreatedAtGreaterThanEqualOrderBySampleIdAsc(LocalDateTime from);
+
+    /** P25：时间窗内单空间样本。 */
+    List<RetrievalSampleEntity> findByKbIdAndCreatedAtGreaterThanEqualOrderBySampleIdAsc(String kbId, LocalDateTime from);
+
     /** P24：某来源全局样本数（待回流/汇总统计）。 */
     long countBySource(String source);
 

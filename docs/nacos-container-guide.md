@@ -1886,3 +1886,110 @@ Invoke-RestMethod -Method Post -Headers $h -ContentType "application/json" "http
 2. 整块还原：Nacos 恢复 252 字节基线（`rag-gateway.yaml`），13 键回默认值。
 3. 代码：`git revert <P24 commit>` → 回 `50fe41d`（P23 基线）。
 4. 数据（可选）：`ALTER TABLE rag_retrieval_sample DROP COLUMN source, DROP COLUMN feedback_type, DROP COLUMN session_id, DROP COLUMN message_id, DROP COLUMN feedback_operator;`（会丢失反馈样本，建议先导出）。
+---
+
+## 29. P25 检索异常诊断 + 告警工单配置（rag.diagnose / rag.alarm.push）
+
+### 29.1 配置项表
+
+| 键 | 默认 | 热生效 | 说明 |
+|---|---|---|---|
+| `rag.diagnose.enabled` | false | ✅ | 诊断总开关；false=调度跳轮、`POST /api/kb/diagnose/run` 返回 503 code=2023，检索/评估/反馈/实验链路不受影响 |
+| `rag.diagnose.window-minutes` | 5 | ✅ | 统计窗口（分钟） |
+| `rag.diagnose.fixed-delay-ms` | 300000 | ❌ 需重启 | `@Scheduled` 注册期参数 |
+| `rag.diagnose.initial-delay-ms` | 60000 | ❌ 需重启 | 首轮延迟 |
+| `rag.diagnose.max-samples` | 5000 | ✅ | 单轮最多取样条数（取窗口尾部） |
+| `rag.diagnose.min-samples` | 5 | ✅ | 分组最小样本数，低于则不出告警 |
+| `rag.diagnose.recall-min-hits` | 1 | ✅ | `hitCount <= 该值` 记为低召回 |
+| `rag.diagnose.low-recall-ratio` | 0.5 | ✅ | 低召回占比阈值 → LOW_RECALL |
+| `rag.diagnose.excessive-recall-avg-hits` | 8.0 | ✅ | 平均命中过高阈值 → EXCESSIVE_RECALL |
+| `rag.diagnose.neg-feedback-ratio` | 0.15 | ✅ | 负反馈占比阈值 → NEG_FEEDBACK_SPIKE |
+| `rag.diagnose.high-score-invalid-min-hits` | 3.0 | ✅ | 高分无效：命中下限 |
+| `rag.diagnose.high-score-invalid-usefulness` | 3.0 | ✅ | 高分无效：有用性上限 |
+| `rag.diagnose.cache-hit-rate-floor` | 0.2 | ✅ | 缓存命中率下限 → CACHE_HIT_DROP |
+| `rag.diagnose.p95-latency-ms` | 5000 | ✅ | P95 延迟阈值 → TIMEOUT_SPIKE |
+| `rag.diagnose.timeout-ms` | 3000 | ✅ | 单条超时判定线 |
+| `rag.diagnose.timeout-ratio` | 0.2 | ✅ | 超时占比阈值 → TIMEOUT_SPIKE |
+| `rag.diagnose.empty-recall-ratio` | 0.5 | ✅ | 零召回占比阈值 → INDEX_ABNORMAL |
+| `rag.diagnose.strategy-divergence-delta` | 0.25 | ✅ | 策略/实验组负反馈占比差值阈值 → STRATEGY_DIVERGENCE |
+| `rag.diagnose.tool-failure-count` | 3 | ✅ | 窗口内工具失败次数阈值 → TOOL_CALL_ERROR（全局工单） |
+| `rag.diagnose.dedupe-seconds` | 60 | ✅ | 同空间+同根因+同规则去噪窗口；0=不去噪 |
+| `rag.diagnose.max-open-tickets` | 50 | ✅ | OPEN 工单上限；超限只落审计不新增（0=不限） |
+| `rag.diagnose.silence-minutes` | 60 | ✅ | 静默默认时长（接口未传 minutes 时） |
+| `rag.diagnose.suppress-hours` | 24 | ✅ | 单条抑制默认时长 |
+| `rag.diagnose.max-page-size` | 50 | ✅ | 列表分页上限 |
+| `rag.diagnose.export-max-rows` | 2000 | ✅ | CSV 导出行数上限 |
+| `rag.diagnose.lock-ttl-seconds` | 120 | ✅ | 诊断分布式锁 TTL |
+| `rag.diagnose.audit-enabled` | true | ✅ | 审计开关（`tool_name=kb-alarm`） |
+| `rag.diagnose.metrics-enabled` | true | ✅ | Micrometer 指标开关 |
+| `rag.diagnose.rules.<name>` | true | ✅ | 规则独立开关：recall-quality / feedback-precision / performance / index-strategy / tool-call |
+| `rag.alarm.push.enabled` | false | ✅ | 推送总开关；false=只入库不推送（pushState=SKIPPED） |
+| `rag.alarm.push.log-enabled` | true | ✅ | 内置日志渠道（WARN `[Alarm] 工单触发 ...`） |
+| `rag.alarm.push.webhook-enabled` | false | ✅ | Webhook 渠道开关 |
+| `rag.alarm.push.webhook-url` | 空 | ✅ | Webhook 地址（POST JSON） |
+| `rag.alarm.push.timeout-ms` | 3000 | ✅ | Webhook 超时（clamp 500–30000） |
+
+> 环境变量覆盖：`RAG_DIAGNOSE_*` / `RAG_ALARM_PUSH_*`（yml 内已为每个键声明默认值）。**注意**：一旦用 env/命令行显式传入某键，其优先级高于 Nacos，该键的热刷新会失效（P14 同款坑），门禁热刷新必须用未覆盖的进程验证。
+
+### 29.2 Nacos 发布样例（dataId `rag-gateway.yaml`，必须 2 空格缩进）
+
+```yaml
+rag:
+  diagnose:
+    enabled: true
+    window-minutes: 5
+    low-recall-ratio: 0.6
+    neg-feedback-ratio: 0.6
+    empty-recall-ratio: 0.6
+    dedupe-seconds: 60
+    max-open-tickets: 50
+    rules:
+      recall-quality: true
+      feedback-precision: true
+      performance: true
+      index-strategy: true
+      tool-call: true
+  alarm:
+    push:
+      enabled: true
+      log-enabled: true
+```
+
+> YAML 同级子键必须与 `rag:` 下已有子键同缩进（本项目 gateway yml 的 `rag` 子段为 4 空格，Nacos 侧按整份文档重建时用 2 空格或与基线一致即可，关键是**同一层级的键缩进必须一致**）。曾因写成不同缩进导致 `Refresh keys changed: []` 且配置静默不生效。
+
+### 29.3 生效判据
+
+1. 日志出现 `Refresh keys changed: [rag.diagnose.enabled, ...]`；
+2. `GET /api/kb/diagnose/status` 中 `enabled/windowMinutes/dedupeSeconds/maxOpenTickets` 等即时变化（同一 pid，无需重启）；
+3. `POST /api/kb/diagnose/run`（平台 ADMIN）返回的 `threshold`/行为随阈值变化，例如 `low-recall-ratio=0.6` 时工单 `thresholdValue=0.6`；
+4. 关总开关后 `/run` 返回 HTTP 503 + `code=2023`，且 `rag_alarm_ticket` 行数不再增长。
+
+### 29.4 PowerShell 运维命令
+
+```powershell
+# 查看诊断与推送运行态
+curl.exe -s "http://127.0.0.1:18180/api/kb/diagnose/status" -H "X-Auth-Token: $token" -H "X-Device-Fingerprint: ops"
+
+# 手动触发一轮（平台管理员）
+curl.exe -s -X POST "http://127.0.0.1:18180/api/kb/diagnose/run?kbId=kb-alice" -H "X-Auth-Token: $token" -H "X-Device-Fingerprint: ops"
+
+# 工单列表 / 详情 / 处理 / 静默 / 抑制
+curl.exe -s "http://127.0.0.1:18180/api/kb/diagnose/tickets?spaceId=kb-alice&status=OPEN" -H "X-Auth-Token: $token"
+curl.exe -s -X POST "http://127.0.0.1:18180/api/kb/diagnose/tickets/16/resolve" -H "Content-Type: application/json" -d '{"note":"已修复"}' -H "X-Auth-Token: $token"
+curl.exe -s -X POST "http://127.0.0.1:18180/api/kb/diagnose/tickets/16/silence" -H "Content-Type: application/json" -d '{"minutes":30}' -H "X-Auth-Token: $token"
+curl.exe -s -X POST "http://127.0.0.1:18180/api/kb/diagnose/tickets/16/suppress" -H "Content-Type: application/json" -d '{"hours":24}' -H "X-Auth-Token: $token"
+
+# 导出告警快照（仅空间 ADMIN / 平台管理员）
+curl.exe -s "http://127.0.0.1:18180/api/kb/diagnose/tickets/export?spaceId=kb-alice" -H "X-Auth-Token: $token" -o alarm-tickets.csv
+
+# 发布/复原 Nacos 配置（v1 API）
+curl.exe -s -X POST "http://127.0.0.1:18848/nacos/v1/cs/configs" --data-urlencode "dataId=rag-gateway.yaml" --data-urlencode "group=DEFAULT_GROUP" --data-urlencode "type=yaml" --data-urlencode "content@rag-gateway.yaml"
+```
+
+### 29.5 回滚
+
+1. `rag.diagnose.enabled=false` → 调度与手动触发停止（`/run` 503 code=2023），检索/缓存/实验/评估/反馈零影响；
+2. `rag.alarm.push.enabled=false` → 只停外发，工单继续生成；
+3. Nacos 恢复 252 字节基线（`rag-gateway.yaml` 无 `rag.diagnose` / `rag.alarm` 段时全部回默认，默认 enabled=false）；
+4. 代码回滚 `git revert <P25 commit>` → 回 `3ed3d0e`；`rag_alarm_ticket` 空表可保留；
+5. 数据清理：先导出再 `DELETE FROM rag_alarm_ticket;`，不影响样本/会话/审计表。

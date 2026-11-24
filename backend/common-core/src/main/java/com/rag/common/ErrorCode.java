@@ -92,6 +92,12 @@ public enum ErrorCode {
     FEEDBACK_INVALID(2019, "反馈参数非法"),
     /** P24：反馈功能已关闭（总开关 enabled=false）。 */
     FEEDBACK_DISABLED(2020, "反馈功能已关闭"),
+    /** P25：告警工单不存在或不在可见范围。 */
+    ALARM_TICKET_NOT_FOUND(2021, "告警工单不存在"),
+    /** P25：告警工单当前状态不允许该操作（如重复处理已 RESOLVED）。 */
+    ALARM_TICKET_STATE_INVALID(2022, "告警工单当前状态不允许该操作"),
+    /** P25：诊断引擎已关闭（rag.diagnose.enabled=false）。 */
+    DIAGNOSE_DISABLED(2023, "诊断引擎已关闭"),
 
     // ---- 3xxx 会话与问答 ----
     /** 会话不存在或不属于当前用户 */
