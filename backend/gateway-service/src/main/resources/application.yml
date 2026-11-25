@@ -391,6 +391,26 @@ rag:
       summary-max-chars: 2000
       # 单次流式推理超时（秒）
       stream-timeout-seconds: 120
+    # ---------- P27 双引擎可观测（Nacos rag-gateway.yaml 热刷新，改配置无需重启） ----------
+    metrics:
+      # 埋点总开关：false = 切面入口短路，不注册 meter、不记窗口样本（零埋点零损耗软回滚）
+      enabled: ${RAG_AGENT_METRICS_ENABLED:true}
+      # 指标告警评估总开关（关闭只影响自动生成 P25 告警工单，不影响 /actuator/prometheus）
+      alert-enabled: ${RAG_AGENT_METRICS_ALERT_ENABLED:true}
+      # 内存滑动窗口长度（秒），告警按窗口统计错误率与 P95
+      window-seconds: ${RAG_AGENT_METRICS_WINDOW_SECONDS:300}
+      # 触发评估所需最小样本数（防止冷启动抖动误报）
+      min-samples: ${RAG_AGENT_METRICS_MIN_SAMPLES:5}
+      # 错误率阈值（0~1），超过即告警
+      error-rate-threshold: ${RAG_AGENT_METRICS_ERROR_RATE_THRESHOLD:0.2}
+      # P95 延迟阈值（毫秒），超过即告警
+      p95-threshold-ms: ${RAG_AGENT_METRICS_P95_THRESHOLD_MS:5000}
+      # 评估周期（毫秒，最小 5000）
+      evaluate-interval-ms: ${RAG_AGENT_METRICS_EVALUATE_INTERVAL_MS:30000}
+      # 同一引擎告警冷却时间（秒），避免一个窗口重复开单
+      alert-cooldown-seconds: ${RAG_AGENT_METRICS_ALERT_COOLDOWN_SECONDS:300}
+      # 看板地址（工单 links.dashboard 指向，Grafana 导入 deploy/observability 后可用）
+      dashboard-url: ${RAG_AGENT_METRICS_DASHBOARD_URL:/grafana/d/rag-agent-dual-engine}
 
   # ---------- 天气 API（P2 子代理预留配置，P1 仅读取不调用） ----------
   weather:
@@ -509,14 +529,37 @@ springdoc:
   swagger-ui:
     path: /swagger-ui.html
 
+# ============================================================================
+# P27 双引擎可观测：Actuator 指标暴露
+#   /actuator/prometheus  —— Prometheus 抓取端点（抓取配置见 deploy/observability）
+#   /actuator/metrics     —— 运行态手工排查（按名称查询）
+# 过滤与直方图分桶在 AgentMetricsConfiguration（MeterFilter），此处只做暴露开关。
+# ============================================================================
+management:
+  endpoints:
+    web:
+      exposure:
+        # 仅暴露必要端点：health 保活探针、prometheus 抓取、metrics 手工排查
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      # 探针保持轻量，不在未授权时展开组件细节
+      show-details: never
+  prometheus:
+    metrics:
+      export:
+        enabled: true
+
 logging:
   level:
     root: INFO
     com.rag.agent: INFO
   # P3：日志注入 MDC traceId（TraceFilter 写入），实现全链路日志串联
+  # P27：追加双引擎链路标签（AgentTraceTags 写入），日志平台可按引擎/工具/审批/快照过滤，
+  #      与同一条 traceId 关联；空值输出 "-" 便于 grep 对齐。
   # 演示代码（Demo）：仅 pattern 拼接 traceId；生产推荐接 Micrometer Tracing 透传上下游
   pattern:
-    level: "%5p [%X{traceId:-}]"
+    level: "%5p [%X{traceId:-}] [eng=%X{engine-mode:-} tool=%X{tool-name:-} appr=%X{approval-status:-} snap=%X{snapshot-status:-}]"
 
 # P5-B Sentinel：入口限流 + Feign 熔断降级；规则 dataId 存 Nacos（SENTINEL_GROUP）。
 # 数据源地址与 bootstrap Nacos 同源（受 nacos.docker-mode 影响：docker->18848 / 外部->8848），

@@ -1,0 +1,15 @@
+# ============================================================================
+# P27 Grafana 数据源自动装配（uid 固定 prometheus，看板 JSON 内已引用）
+# ============================================================================
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 15s
+      httpMethod: POST

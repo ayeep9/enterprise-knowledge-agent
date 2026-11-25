@@ -59,7 +59,11 @@ public class UserContextFilter extends OncePerRequestFilter {
             "/swagger-ui",
             "/v3/api-docs",
             "/css/",
-            "/js/"
+            "/js/",
+            // P27：Prometheus Alertmanager webhook 与指标运维接口（无用户会话），
+            // 安全由 InternalAuthFilter 的 X-Internal-Token 统一兜底
+            "/internal/agent/metrics",
+            "/internal/agent/metrics/"
     );
 
     /** 免认证精确路径 */

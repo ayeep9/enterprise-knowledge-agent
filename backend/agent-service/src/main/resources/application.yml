@@ -59,11 +59,19 @@ spring:
   flyway:
     enabled: false
 
+# P27：独立 agent 进程同样暴露 Prometheus（gateway 聚合进程已单独配置）
 management:
   endpoints:
     web:
       exposure:
-        include: health
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      show-details: never
+  prometheus:
+    metrics:
+      export:
+        enabled: true
 
 rag:
   # P7 双模式：最终 uri 由 MilvusModeEnvironmentPostProcessor 注入（容器 19531 / 本地 19530 / MILVUS_URI 覆盖）
@@ -155,6 +163,17 @@ rag:
       summary-max-chars: 2000
       # 单次流式推理超时（秒）
       stream-timeout-seconds: 120
+    # ---------- P27 双引擎可观测（Nacos 热刷新） ----------
+    metrics:
+      enabled: ${RAG_AGENT_METRICS_ENABLED:true}
+      alert-enabled: ${RAG_AGENT_METRICS_ALERT_ENABLED:true}
+      window-seconds: ${RAG_AGENT_METRICS_WINDOW_SECONDS:300}
+      min-samples: ${RAG_AGENT_METRICS_MIN_SAMPLES:5}
+      error-rate-threshold: ${RAG_AGENT_METRICS_ERROR_RATE_THRESHOLD:0.2}
+      p95-threshold-ms: ${RAG_AGENT_METRICS_P95_THRESHOLD_MS:5000}
+      evaluate-interval-ms: ${RAG_AGENT_METRICS_EVALUATE_INTERVAL_MS:30000}
+      alert-cooldown-seconds: ${RAG_AGENT_METRICS_ALERT_COOLDOWN_SECONDS:300}
+      dashboard-url: ${RAG_AGENT_METRICS_DASHBOARD_URL:/grafana/d/rag-agent-dual-engine}
   approval:
     require-approval: true
     high-risk-tools: delete_doc

@@ -1,0 +1,80 @@
+# ============================================================================
+# P27 双引擎可观测栈（Prometheus + Grafana，独立于业务 docker-compose.yml）
+# ----------------------------------------------------------------------------
+# 用途：本地验收门禁①/⑤/⑥ 的抓取与看板渲染；生产可复用同一套配置。
+# 端口（避开业务 18180-18182 与姊妹项目）：
+#   Prometheus 19090:9090   Grafana 13000:3000
+# 网络：复用项目网络 rag-agent-net（external），不新建互相污染的网络；
+#       抓取宿主机进程用 host.docker.internal（Docker Desktop 默认可用）。
+# 数据：命名卷 obs-prometheus-data / obs-grafana-data（容器删除不丢时序与看板状态）。
+# 启动：
+#   docker compose -f deploy/observability/docker-compose.observability.yml up -d
+# 停止（保留数据）：
+#   docker compose -f deploy/observability/docker-compose.observability.yml stop
+# ============================================================================
+name: rag-agent-observability
+
+services:
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: rag-prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --web.enable-lifecycle
+      - --web.external-url=http://127.0.0.1:19090
+    ports:
+      - "19090:9090"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/rag-agent-alerts.yml:/etc/prometheus/rag-agent-alerts.yml:ro
+      - obs-prometheus-data:/prometheus
+    networks:
+      - rag-agent-net
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:9090/-/healthy"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    container_name: rag-grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ragadmin2026
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/rag-agent-dual-engine-dashboard.json
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    ports:
+      - "13000:3000"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/rag-agent-dual-engine-dashboard.json:/var/lib/grafana/dashboards/rag-agent-dual-engine-dashboard.json:ro
+      - obs-grafana-data:/var/lib/grafana
+    networks:
+      - rag-agent-net
+    depends_on:
+      - prometheus
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  obs-prometheus-data:
+    name: rag-obs-prometheus-data
+  obs-grafana-data:
+    name: rag-obs-grafana-data
+
+networks:
+  rag-agent-net:
+    name: rag-agent-net
+    external: true

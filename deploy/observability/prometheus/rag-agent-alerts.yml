@@ -1,0 +1,62 @@
+# ============================================================================
+# P27 双引擎告警规则（Prometheus AlertRule，联动 P25 诊断告警工单）
+# ----------------------------------------------------------------------------
+# 指标来源：AgentMetricsService（rag.agent.*）
+#   rag_agent_run_total{engine_mode,mode,outcome}          引擎调用计数
+#   rag_agent_run_duration_seconds_bucket{engine_mode,mode} 引擎耗时直方图
+#   rag_agent_tool_calls_total{tool_name,engine_mode,outcome}
+# 阈值与 AgentMetricsAlertEvaluator 的 Nacos 阈值保持一致：
+#   错误率 0.2（rag.agent.metrics.error-rate-threshold）
+#   P95 5000ms（rag.agent.metrics.p95-threshold-ms）
+# 告警落地两条通道（都指向 P25 rag_alarm_ticket）：
+#   1) gateway 内置评估器（无需 Prometheus，直接读内存窗口开单，兜底通道）
+#   2) Alertmanager → POST /internal/agent/metrics/alerts（Prometheus 规则触发，
+#      工单 view() 自动追加 links.metrics / links.dashboard）
+# ============================================================================
+groups:
+  - name: rag-agent-dual-engine
+    rules:
+      - alert: AgentEngineErrorRateHigh
+        expr: |
+          (
+            sum by (engine_mode) (rate(rag_agent_run_total{outcome="failure"}[5m]))
+            /
+            clamp_min(sum by (engine_mode) (rate(rag_agent_run_total[5m])), 1e-9)
+          ) > 0.2
+        for: 1m
+        labels:
+          severity: warning
+          component: agent-engine
+          engine: "{{ $labels.engine_mode }}"
+        annotations:
+          summary: "引擎 {{ $labels.engine_mode }} 错误率超阈值"
+          description: "5 分钟错误率 {{ $value | humanizePercentage }} > 20%（引擎 {{ $labels.engine_mode }}）"
+          dashboard: "/grafana/d/rag-agent-dual-engine"
+          runbook: "docs/observability/agent-metrics.md"
+
+      - alert: AgentEngineP95LatencyHigh
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le, engine_mode) (rate(rag_agent_run_duration_seconds_bucket[5m]))
+          ) > 5
+        for: 2m
+        labels:
+          severity: warning
+          component: agent-engine
+          engine: "{{ $labels.engine_mode }}"
+        annotations:
+          summary: "引擎 {{ $labels.engine_mode }} P95 延迟超阈值"
+          description: "5 分钟 P95 {{ $value }}s > 5s（引擎 {{ $labels.engine_mode }}）"
+          dashboard: "/grafana/d/rag-agent-dual-engine"
+          runbook: "docs/observability/agent-metrics.md"
+
+      - alert: AgentEngineNoTraffic
+        expr: |
+          sum by (engine_mode) (increase(rag_agent_run_total[15m])) == 0
+        for: 15m
+        labels:
+          severity: info
+          component: agent-engine
+        annotations:
+          summary: "引擎 {{ $labels.engine_mode }} 15 分钟无调用"
+          description: "确认流量是否被切走或引擎不可用；看板 /grafana/d/rag-agent-dual-engine"

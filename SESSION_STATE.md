@@ -31,6 +31,7 @@
 > 2026-11-23 十五追加（P24）：**检索负反馈闭环 + 样本自动回流训练集完成**（`backend/rag-kb` 新增 `com.rag.kb.feedback`：五类反馈 THUMB_UP/IRRELEVANT/HALLUCINATION/INCOMPLETE/DOC_ERROR + 可选备注，绑定 sessionId/messageId/kbId/query/traceId/expId/version/strategySig/experimentSig/cacheStatus/latencyMs；同步受理只做校验+入队（不查样本表），异步消费写 `rag_retrieval_sample`（`source=USER_FEEDBACK`，Flyway **V12** 追加 source/feedback_type/session_id/message_id/feedback_operator 五列，存量回填 AUTO_SAMPLE）；回流门槛 = `reflow-enabled` → 负反馈 → `editor-reflow-only`（EDITOR+）→ 去重窗口 → 单空间日上限；队列满/写库重试耗尽只丢样本、绝不阻塞问答；权限 = 本人会话可提交、空间 ADMIN+ 看汇总、EDITOR+ 看 backlog，越权统一 200+code=1003；13 键 `rag.retrieval.feedback.*` Nacos 热生效；审计 `tool_name=kb-feedback`；**913 测试全绿**（867 + 46 新增），E2E 10/10），详见 docs/adr/ADR-17-retrieval-feedback-loop.md 与 docs/nacos-container-guide.md §28。
 > 2026-11-24 十六追加（P25）：**检索异常诊断引擎 + 自动告警工单 + 根因归类完成**（backend/rag-kb 新增 `com.rag.kb.diagnose`：21 类（5 规则实现 / 7 根因 / 聚合 / 工单服务 / 推送门面 / 审计 / 指标 / EPP+配置）+ Flyway **V13** `rag_alarm_ticket`；窗口聚合按 空间×实验组×策略签名 统计召回/负反馈/缓存命中/P95/超时/零召回；规则异常逐条隔离、诊断在 `scheduling-1` 独立线程、DB 表锁期间问答 p95=32ms；去噪合并/静默/上限丢弃、RBAC（READER 只读、写与导出需 ADMIN、全局工单仅平台管理员）、Log/Webhook 推送渠道；`rag.diagnose.*` 28 键 + `rag.alarm.push.*` 5 键 Nacos 热生效（`fixed-delay-ms`/`initial-delay-ms` 需重启）；**986 测试全绿**（913 + 73 新增）、E2E 9/10（唯一 FAIL 为 Open-Meteo 外网不可达），详见 docs/adr/ADR-18-diagnose-alarm-engine.md 与 docs/nacos-container-guide.md §29。
 > 2026-11-24 十七追加（P26）：**双编排引擎完成**（默认 Spring AI Alibaba `ReactAgent` 主线 + 自研状态机 `self-built` 可选；`AgentFacade` 门面 + `ToolAdapter` 双向工具适配 + `AgentApprovalAspect`+`rag_agent_snapshot`(V14) HITL 快照续跑 + 流式桥接 + `rag_agent_engine_*{agent_engine}` 双引擎指标；`rag.agent.engine-mode` Nacos 热切换免重启；**1034 测试全绿**（986 + 48），双引擎 E2E 各 11/11（`scripts/e2e-agent-engine.ps1`），详见 docs/adr/ADR-19-dual-agent-engine.md 与 docs/nacos-container-guide.md §30。
+> 2026-11-25 十八追加（P27）：**双引擎可观测体系标准化完成**（`backend/agent-service/src/main/java/com/rag/agent/metrics`：`AgentMetricsService`（run/tool/approval/snapshot/engine-switch 七组指标，标签 `engine-mode`/`tool-name`/`approval-status`/`snapshot-status`）+ `AgentMetricsAspect`（门面/工具/审批/快照四处埋点，关闭态零开销短路）+ `AgentTraceTags`（MDC + Micrometer Tracer 动态标签）+ `AgentMetricsConfiguration`（公共标签/直方图/噪声过滤）；`/actuator/prometheus` 导出 + Grafana 预置看板 + Prometheus 告警规则 + 告警联动 P25 工单（`AGENT_*` 规则工单自动附 metrics/dashboard 链接）；`rag.agent.metrics.*` 10 键 Nacos 热生效免重启；**1048 测试全绿**（1035 + 13），双引擎 E2E 各 11/11），详见 docs/observability/agent-metrics.md、docs/adr/ADR-19-dual-agent-engine.md §15、docs/nacos-container-guide.md §31。
 
 ---
 
@@ -1448,7 +1449,97 @@ P15 之后新流（`/internal/agent/stream/chat`）已标准化，但缺灰度�
 ### 遗留 / 风险
 
 - 快照行只置终态不自动清理（可按 `create_time` 归档，未实现）。
-- actuator 仅暴露 `health`，Micrometer 指标未走 HTTP；验收依赖单测 + `/internal/agent/engine` 内存快照 + 日志。
+- actuator 仅暴露 `health`，Micrometer 指标未走 HTTP；验收依赖单测 + `/internal/agent/engine` 内存快照 + 日志。**（P27 已解决：暴露 health,info,prometheus,metrics，见 ADR-19 §15）**
 - 双引擎 `steps` 结构不同（主线工具选择交给模型），但 `reply`/审批/审计契约一致。
 - `spring-ai-alibaba-agent-framework` 升级需复核 `ReactAgent.call/streamMessages` 签名（已集中封装）。
 - 回滚：Nacos 切 `self-built` 或 `spring-ai.enabled=false`（免重启）；`git revert` 回 P25 `f8999a1`；清表 `DROP TABLE rag_agent_snapshot`（不影响业务表）。
+
+---
+
+## P27 双引擎可观测体系标准化（2026-11-25）
+
+**分支** `feature/springai-alibaba-agent-main`，基线 `b3a06f7`（P26）→ 本次提交；`main` 仍 `b65c475`。
+
+### 交付物
+
+| 交付物 | 路径 |
+|---|---|
+| 指标枚举/服务 | `backend/agent-service/src/main/java/com/rag/agent/metrics/AgentMetricsService.java` |
+| 埋点切面 | `backend/agent-service/src/main/java/com/rag/agent/metrics/AgentMetricsAspect.java` |
+| 链路标签 | `backend/agent-service/src/main/java/com/rag/agent/metrics/AgentTraceTags.java` |
+| 开关与导出配置 | `backend/agent-service/src/main/java/com/rag/agent/metrics/AgentMetricsSettings.java`、`AgentMetricsConfiguration.java` |
+| 告警评估/入口 | `backend/gateway-service/src/main/java/com/rag/gateway/obs/AgentMetricsAlertEvaluator.java`、`AgentMetricsController.java` |
+| Grafana 看板 | `deploy/observability/grafana/rag-agent-dual-engine-dashboard.json`（uid `rag-agent-dual-engine`） |
+| Prometheus 规则 | `deploy/observability/prometheus/rag-agent-alerts.yml`、`prometheus.yml` |
+| 观测栈编排 | `deploy/observability/docker-compose.observability.yml` |
+| 文档 | `docs/observability/agent-metrics.md`（指标字典 10 节）、ADR-19 §15、nacos-guide §31 |
+
+### 指标字典（Micrometer → Prometheus）
+
+| Micrometer | Prometheus | 标签 |
+|---|---|---|
+| `rag.agent.run` | `rag_agent_run_total` | `engine_mode`、`mode`、`outcome` |
+| `rag.agent.run.duration` | `rag_agent_run_duration_seconds`（含 `_bucket`） | `engine_mode`、`mode` |
+| `rag.agent.tool.calls` | `rag_agent_tool_calls_total` | `tool_name`、`engine_mode`、`outcome` |
+| `rag.agent.tool.duration` | `rag_agent_tool_duration_seconds` | `tool_name`、`engine_mode` |
+| `rag.agent.approval` | `rag_agent_approval_total` | `approval_status`（created/approved/rejected/error） |
+| `rag.agent.snapshot` | `rag_agent_snapshot_total` | `snapshot_status`（pending/resumed/rejected） |
+| `rag.agent.engine.switch` | `rag_agent_engine_switch_total` | `from_engine`、`to_engine` |
+
+### 配置键（Nacos `rag-gateway.yaml`，热生效）
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `rag.agent.metrics.enabled` | `true` | 总开关，false 时不产生 meter、切面直接短路 |
+| `rag.agent.metrics.alert-enabled` | `true` | 告警评估开关 |
+| `rag.agent.metrics.window-seconds` | `300` | 内存窗口长度（最小 30） |
+| `rag.agent.metrics.min-samples` | `5` | 触发告警最小样本（最小 1） |
+| `rag.agent.metrics.error-rate-threshold` | `0.2` | 错误率阈值（0~1） |
+| `rag.agent.metrics.p95-threshold-ms` | `5000` | P95 阈值 |
+| `rag.agent.metrics.evaluate-interval-ms` | `30000` | 评估周期（≥5000） |
+| `rag.agent.metrics.alert-cooldown-seconds` | `300` | 同引擎同规则冷却 |
+| `rag.agent.metrics.dashboard-url` | `/grafana/d/rag-agent-dual-engine` | 工单/详情里回链 |
+
+### 门禁证据
+
+| 门禁 | 结果 | 实测 |
+|---|---|---|
+| ① 指标导出 | ✅ | `GET /actuator/prometheus` 含 `rag_agent_run_total{engine_mode="spring-ai-alibaba",…}`、tool/approval/snapshot/switch 全组；`application="rag-gateway"`、`component="agent-engine"` 公共标签 |
+| ② 开关热生效 | ✅ | Nacos 发布 `enabled=false` → 4s 后 `/internal/agent/metrics` 返回 `enabled=false`、pid 20044 不变、计数停增（1.0 → 1.0）；发布 `true` 后计数恢复（→2.0），业务答复长度 54/48/42 |
+| ③ 链路标签 | ✅ | 日志行 `[traceId] [eng=spring-ai-alibaba tool=weather_forecast appr= snap=]`、`appr=created`/`appr=approved`、`snap=pending`；MDC 与 Tracer span 同时打标签 |
+| ④ 双引擎隔离 | ✅ | `rag_agent_run_total` 两条序列：`spring-ai-alibaba`=6、`self-built`=4；`tool_calls_total` 按引擎分桶；`engine_switch_total{from=spring-ai-alibaba,to=self-built}`=1；E2E 两方向各 11/11 |
+| ⑤ 看板可用 | ✅ | rag-prometheus healthy（19090）、rag-grafana 11.2.0（13000）；targets `host.docker.internal:18180` health=up；规则组 3 条加载；看板 uid 可查，8 个面板表达式经 `/api/ds/query` 实测 1/2/4/8 有数据、3/5/6/7 为 0（无失败/无切换时符合预期） |
+| ⑥ 告警联动 P25 | ✅ | 评估器自动开工单 #25 `AGENT_P95_LATENCY`（`links.metrics=/actuator/prometheus`、`links.dashboard=/grafana/d/rag-agent-dual-engine`、detail 含 engine/窗口/样本）；Alertmanager 载荷 POST `/internal/agent/metrics/alerts` 开工单 #26（`engine=self-built`） |
+| ⑦ 回归稳定 | ✅ | 全量单测 **1048**（common 55 / ai-bridge 83 / agent-toolkit 146 / rag-service 189 / rag-kb 367 / agent-service 100 / gateway 108），BUILD SUCCESS；双引擎 E2E 各 11/11 |
+
+### 运维命令
+
+```powershell
+# 起观测栈（项目外挂命名卷，不碰业务容器）
+docker compose -f deploy/observability/docker-compose.observability.yml up -d
+# 抓取与规则
+Invoke-RestMethod http://127.0.0.1:19090/api/v1/targets
+Invoke-RestMethod http://127.0.0.1:19090/api/v1/rules
+# 看板与指标状态
+Start-Process http://127.0.0.1:13000/d/rag-agent-dual-engine   # Grafana admin/ragadmin2026
+Invoke-RestMethod http://127.0.0.1:18180/internal/agent/metrics -Headers @{ 'X-Internal-Token'='rag-internal-2026' }
+# 手动触发一次评估 / 接收 Alertmanager 回调
+Invoke-RestMethod -Method Post http://127.0.0.1:18180/internal/agent/metrics/evaluate -Headers @{ 'X-Internal-Token'='rag-internal-2026' }
+```
+
+### 坑
+
+1. `run_code` 里用 `Start-Process` 起的 java 会随程序结束被杀 → 长驻进程必须 `tools.pwsh run_in_background`；`job_kill` 不会杀 java 子进程，需 `Stop-Process -Id`。
+2. 只打包 gateway（`-pl gateway-service`）会用本地仓库旧 agent-service jar，报「程序包 com.rag.agent.metrics 不存在」→ 必须 `-am`。
+3. jar 被运行进程锁定时 repackage 失败（无法 rename `.jar.original`）→ 先停进程再打包。
+4. `UserContextFilter` 白名单前缀写成 `/internal/agent/metrics/`（带尾斜杠）会拦掉 `GET /internal/agent/metrics`（controller 映射 `""`）→ 两个前缀都要加（§31 已记录）。
+5. Prometheus 抓取用 `host.docker.internal:18180`（容器在 `rag-agent-net`，`extra_hosts` 映射 host-gateway）；`/actuator` 已在 UserContextFilter 白名单，鉴权由 InternalAuthFilter 兜底。
+
+### 回滚
+
+1. 软回滚：Nacos 发布 `rag.agent.metrics.enabled=false`（免重启，零埋点）。
+2. 局部回退：删 `management.endpoints.web.exposure.include` 中的 `prometheus,metrics`，业务不受影响。
+3. 代码回滚：`git revert` 本次提交 → 回到 P26 `b3a06f7`，双引擎能力保留。
+4. 数据侧：无 DDL、无业务表变更；观测栈 `docker compose down`（命名卷保留）。
+
+

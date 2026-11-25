@@ -41,6 +41,12 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-aop</artifactId>
         </dependency>
+        <!-- P27：Prometheus 指标导出（版本由 Spring Boot BOM 托管，与 micrometer-core 1.15.1 对齐）；
+             挂在 agent-service 上，gateway 聚合进程经模块依赖传递同样具备 /actuator/prometheus -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
         <!-- P4c：审批异步 RabbitMQ（默认 rag.approval.executor=async 不加载任何 MQ Bean） -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

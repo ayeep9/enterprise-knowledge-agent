@@ -481,6 +481,12 @@ public class AlarmTicketService {
             links.put("feedback", "/api/kb/feedback/list?kbId=" + space);
             links.put("sampleBacklog", "/api/kb/feedback/sample-backlog?kbId=" + space);
         }
+        if (t.getTriggerRule() != null && t.getTriggerRule().startsWith("AGENT_")) {
+            // P27：双引擎指标告警（AGENT_ENGINE_ERROR_RATE / AGENT_P95_LATENCY）追加指标时序入口，
+            // 工单可直接跳转看板与 Prometheus 端点做根因下钻（additive，不影响既有 links 断言）。
+            links.put("metrics", "/actuator/prometheus");
+            links.put("dashboard", "/grafana/d/rag-agent-dual-engine");
+        }
         v.put("links", links);
         v.put("metric", parseJson(t.getMetricJson()));
         v.put("samples", parseJson(t.getSampleSnapshot()));

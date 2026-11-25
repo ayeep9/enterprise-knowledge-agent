@@ -227,7 +227,7 @@ finalAnswer 落 approvals.final_answer + chat_messages；steps 追加 RESUME 事
 3. **快照增长**：每次高危挂起一行，审批结束后置终态但不自动清理；后续可按 `create_time` 归档（未在 P26 实现）。
 4. **框架版本**：`spring-ai-alibaba-agent-framework:1.1.2.0` 与 `spring-ai 1.1.2` 对齐；升级需复核
    `ReactAgent.call/streamMessages` 签名（已在 `SpringAiAlibabaAgentEngine` 内集中封装）。
-5. **actuator**：当前仅暴露 `health`，Micrometer 指标未通过 HTTP 暴露；验收以单测 + 引擎日志 + `/internal/agent/engine` 为准。
+5. **actuator**：P26 时仅暴露 `health`，Micrometer 指标未通过 HTTP 暴露；**P27 已解决**（`health,info,prometheus,metrics`，见 §15）。
 
 ## 13. 回滚
 
@@ -252,3 +252,60 @@ finalAnswer 落 approvals.final_answer + chat_messages；steps 追加 RESUME 事
 - 双引擎指标运行时证据（`GET /internal/agent/engine`，X-Internal-Token + X-Auth-Token）：
   `{"mode":"spring-ai-alibaba","activeEngine":"spring-ai-alibaba","metrics":{"self-built":{"runs":1,"failures":0,"avgLatencyMs":20600},"spring-ai-alibaba":{"runs":1,"failures":0,"avgLatencyMs":16789}}}`
   —— 两套引擎各自分桶，无失败；切换前后网关 pid 不变（2272），删除 dataId 后回到默认 `spring-ai-alibaba`。
+
+## 15. 可观测指标层（P27，2026-11-25）
+
+### 15.1 决策
+
+指标层与编排层**解耦**：业务代码（`AgentFacade` / `MainAgent` / `SpringAiAlibabaAgentEngine`）零埋点，全部经
+`AgentMetricsAspect`（AOP）→ `AgentMetricsService`（Micrometer 门面 + 内存窗口）采集。理由：
+
+1. 框架升级（`spring-ai-alibaba-agent-framework`）只影响切面切点所在的公共签名，不动业务实现；
+2. 关闭开关时只需在切面入口短路，即可实现「零 meter、零窗口、零 MDC」的严格零损耗；
+3. 双引擎指标天然隔离：`engine-mode` 标签取自门面出口的 `steps[ENGINE].detail.engine`（实际执行引擎），
+   而不是配置值——主线异常自动回退时只记 `self-built` 一次，不产生虚假的 `spring-ai-alibaba` 计数。
+
+### 15.2 指标与标签
+
+| Micrometer | Prometheus | 标签 |
+|---|---|---|
+| `rag.agent.run` | `rag_agent_run_total` | `engine_mode`, `mode`, `outcome` |
+| `rag.agent.run.duration` | `rag_agent_run_duration_seconds`（含 `_bucket`） | `engine_mode`, `mode` |
+| `rag.agent.tool.calls` | `rag_agent_tool_calls_total` | `tool_name`, `engine_mode`, `outcome` |
+| `rag.agent.tool.duration` | `rag_agent_tool_duration_seconds` | `tool_name`, `engine_mode` |
+| `rag.agent.approval` | `rag_agent_approval_total` | `approval_status` |
+| `rag.agent.snapshot` | `rag_agent_snapshot_total` | `snapshot_status` |
+| `rag.agent.engine.switch` | `rag_agent_engine_switch_total` | `from_engine`, `to_engine` |
+
+标签清单与 P26 既有 `AgentEngineMetrics`（内存快照，指标名 `rag_agent_engine_runs_total` / `rag_agent_engine_latency`）**不同名**，
+两者并存、互不覆盖：前者供 Prometheus 与看板，后者供 `GET /internal/agent/engine` 的轻量运行时视图；
+`engine-mode`（切面实际引擎）与 P26 的 `agent_engine`（引擎内部自记）双轨，可交叉校验无重复计数。
+
+### 15.3 开关与灰度
+
+`rag.agent.metrics.enabled`（默认 `true`）经 `Environment` 实时读取，Nacos 发布即生效、进程不重启；
+关闭时切面入口 `if (!metrics.enabled()) return pjp.proceed();`，评估器与 webhook 同时短路。
+告警独立开关 `rag.agent.metrics.alert-enabled` 支持「只观测不告警」。
+
+### 15.4 告警联动 P25
+
+`AgentMetricsAlertEvaluator`（gateway，`@Scheduled`）读内存窗口（默认 300s、≥5 样本），超阈值调用
+`AlarmTicketService.createOrMerge(RuleFinding)` 开单，规则名 `AGENT_ENGINE_ERROR_RATE` / `AGENT_P95_LATENCY`，
+`rootCauseType` 复用 `UNKNOWN`（**不新增枚举值**，避免破坏 P25 `root-causes` 的 7 类断言）。
+`AlarmTicketService.view()` 对 `AGENT_*` 工单追加 `links.metrics` 与 `links.dashboard`，与 P25 既有链接兼容（additive）。
+Prometheus 规则（`deploy/observability/prometheus/rag-agent-alerts.yml`）触发后经 Alertmanager →
+`POST /internal/agent/metrics/alerts` 回到同一开单逻辑。
+
+### 15.5 导出与看板
+
+- `/actuator/prometheus` 开启（`health,info,prometheus,metrics`），公共标签 `application` / `component=agent-engine`；
+- `rag.agent.*` 计时器开启 `percentiles-histogram`（p50/p95/p99），供 `histogram_quantile`；
+- `MeterFilter` 过滤 `lettuce.` / `rabbitmq.` / `spring.data.repository.` 噪声；
+- Grafana 看板 `rag-agent-dual-engine`（8 面板）与数据源、Prometheus 抓取/规则随 `deploy/observability/` 交付，
+  单命令起停，命名卷持久化，复用 `rag-agent-net`，不新增匿名卷。
+
+### 15.6 影响与回滚
+
+业务接口、SSE、内部接口契约零变更；无 DDL。回滚优先级：`metrics.enabled=false` → `alert-enabled=false` →
+回滚 `management` 暴露配置 → `git revert`（回 `b3a06f7`，双引擎能力保留）。
+

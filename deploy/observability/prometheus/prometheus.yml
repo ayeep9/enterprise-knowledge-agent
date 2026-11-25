@@ -1,0 +1,40 @@
+# ============================================================================
+# P27 双引擎可观测：Prometheus 抓取配置（本地/演示用）
+# ----------------------------------------------------------------------------
+# 抓取目标：
+#   host.docker.internal:18180  gateway 聚合进程（Demo 常驻，含全部 Agent Bean）
+#   host.docker.internal:18181  agent 独立进程（三服务分布式模式时启用，默认注释）
+# 端口约定：Prometheus 容器宿主机映射 19090（见 docker-compose.observability.yml）
+# 规则文件：rag-agent-alerts.yml（错误率/P95 告警，联动 P25 告警工单）
+# ============================================================================
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    stack: rag-agent
+    env: local
+
+rule_files:
+  - /etc/prometheus/rag-agent-alerts.yml
+
+# 未部署 Alertmanager 时注释掉；部署后取消注释即可把告警推给 gateway webhook
+# alerting:
+#   alertmanagers:
+#     - static_configs:
+#         - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  - job_name: rag-gateway
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["host.docker.internal:18180"]
+        labels:
+          service: rag-gateway
+
+  # 分布式三服务模式下再启用（agent-service 独立进程）
+  # - job_name: rag-agent
+  #   metrics_path: /actuator/prometheus
+  #   static_configs:
+  #     - targets: ["host.docker.internal:18181"]
+  #       labels:
+  #         service: rag-agent

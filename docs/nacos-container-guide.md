@@ -2066,3 +2066,60 @@ pwsh -File scripts\e2e-agent-engine.ps1 -Engine spring-ai-alibaba -SkipDemo
 3. 代码回滚：`git revert <P26 commit>` → 回 P25 `f8999a1`；
 4. 数据清理：`rag_agent_snapshot` 先导出再 `DROP TABLE`，不影响 `sessions/chat_messages/approvals/rag_alarm_ticket`。
 
+## 31. P27 双引擎可观测指标开关（`rag.agent.metrics.*`，2026-11-25）
+
+> 指标字典、PromQL、看板与告警手册见 [docs/observability/agent-metrics.md](observability/agent-metrics.md)。
+
+### 31.1 配置键（10 个，全部 Nacos 热刷新，前缀 `rag.agent.metrics.`）
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | `true` | 总开关；`false` 时切面直接放行，零 meter / 零窗口 / 零 MDC，评估器与 webhook 同时短路 |
+| `alert-enabled` | `true` | 内置告警评估器开关（可只观测不告警） |
+| `window-seconds` | `300` | 内存滑动窗口（≥30），用于错误率/P95 评估 |
+| `min-samples` | `5` | 评估样本下限，低于不开单 |
+| `error-rate-threshold` | `0.2` | 错误率阈值（0–1） |
+| `p95-threshold-ms` | `5000` | P95 阈值（毫秒） |
+| `evaluate-interval-ms` | `30000` | 评估周期（≥5000，同时作为 `@Scheduled` fixedDelay 占位） |
+| `initial-delay-ms` | `20000` | 首次评估延迟 |
+| `alert-cooldown-seconds` | `300` | 同 `engine|rule` 开单冷却 |
+| `dashboard-url` | `/grafana/d/rag-agent-dual-engine` | 写入工单 links 与告警 detail |
+
+### 31.2 灰度关闭 / 恢复（免重启）
+
+```powershell
+$body = @{
+  dataId  = "rag-gateway.yaml"
+  group   = "DEFAULT_GROUP"
+  content = @"
+rag:
+  agent:
+    metrics:
+      enabled: false
+"@
+}
+Invoke-WebRequest -Uri "http://127.0.0.1:8848/nacos/v1/cs/configs" -Method Post -UseBasicParsing -Body $body
+```
+
+- 生效判据：下一请求起 `rag_agent_run_total` 等计数停止增长（`/actuator/prometheus`），且不再新增 `AGENT_*` 工单；
+- 恢复：发布 `enabled: true`（下一请求即恢复采集，无需重启）；
+- 注意：Nacos **删除 dataId** 不会让运行进程回退默认值，必须显式发布 `true`（与 §30 `engine-mode` 同坑）。
+
+### 31.3 三服务（分布式）模式
+
+- gateway 进程与独立 agent 进程**各自**暴露 `/actuator/prometheus`（18180 / 18181），指标标签 `application` 区分；
+- 默认只抓 gateway（聚合进程含全部 Agent Bean，Demo 与 local 模式即此形态）；
+- 分布式模式启用 `deploy/observability/prometheus/prometheus.yml` 中被注释的 `rag-agent` job（18181）；
+- Nacos 中 `rag-gateway.yaml` 与 `rag-agent.yaml` 都可下发 `rag.agent.metrics.*`，两进程各自热生效。
+
+### 31.4 验证与回滚
+
+```powershell
+# 指标导出（门禁①）
+curl.exe -s http://127.0.0.1:18180/actuator/prometheus | Select-String "rag_agent_run_total"
+# 运行时状态（开关/阈值/窗口/双引擎桶）
+curl.exe -s http://127.0.0.1:18180/internal/agent/metrics -H "X-Internal-Token: rag-internal-2026"
+```
+
+回滚顺序：`enabled=false`（软） → `alert-enabled=false`（仅停告警） → 回滚 `management` 暴露配置 → `git revert <P27 commit>`。
+
