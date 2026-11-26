@@ -747,6 +747,42 @@ public class DocService {
     }
 
     /**
+     * P29：增量重索引单文档（重切分 → 重向量化 → 旧切片下线）。
+     * <p>
+     * 与 restore 的区别：不改变 deleted_at，仅刷新切片；用于难例挖掘触发的知识库重建。
+     * 幂等：先删 Milvus/BM25 旧切片再重插，重复调用不会产生重复向量。
+     * 软删文档直接跳过（返回 0），避免把回收站内容重新索引回检索可见集。
+     * </p>
+     *
+     * @param docId 文档 ID
+     * @return 重建后的切片数；文档不存在或已软删返回 0
+     * @throws IllegalStateException 解析/分片/Embedding/写入失败
+     */
+    public int reindexDocument(Long docId) {
+        if (docId == null) {
+            return 0;
+        }
+        DocEntity doc = docRepo.findById(docId).orElse(null);
+        if (doc == null || doc.getDeletedAt() != null) {
+            log.info("[DocService] P29 重索引跳过 docId={}（不存在或已软删）", docId);
+            return 0;
+        }
+        if (doc.getFilePath() == null || doc.getFilePath().isBlank()) {
+            throw new IllegalStateException("文档无 MinIO file_path，无法重索引: docId=" + docId);
+        }
+        try {
+            vectorStore.deleteByDocId(docId);
+            bm25Index.removeByDocId(docId);
+            reindexFromMinio(doc);
+            docRepo.save(doc);
+            log.info("[DocService] P29 重索引完成 docId={} chunks={}", docId, chunkOf(doc));
+            return chunkOf(doc);
+        } catch (Exception e) {
+            throw new IllegalStateException("重索引失败 docId=" + docId + ": " + e.getMessage(), e);
+        }
+    }
+
+    /**
      * P9：从 Milvus 反查全部切片并全量重建 BM25 索引（运维脚本 /internal/bm25/rebuild 调用）。
      *
      * @return 重建后的切片数

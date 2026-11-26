@@ -308,6 +308,39 @@ rag:
       metrics-enabled: ${RAG_RETRIEVAL_FEEDBACK_METRICS_ENABLED:true}
       # 反馈列表分页上限
       max-page-size: ${RAG_RETRIEVAL_FEEDBACK_MAX_PAGE_SIZE:50}
+    # ---------- P29 难例挖掘与检索数据闭环（离线批处理，默认开启；关闭后在线链路与 P28 完全一致） ----------
+  mining:
+    # 挖掘总开关：false=停止调度/标签回写/导出/重索引触发（存量只读）
+    enabled: ${RAG_MINING_ENABLED:true}
+    # 统计窗口（小时）与单空间单轮最多处理样本数
+    window-hours: ${RAG_MINING_WINDOW_HOURS:24}
+    max-samples: ${RAG_MINING_MAX_SAMPLES:5000}
+    # 清洗：问句长度边界（字符）
+    min-query-length: ${RAG_MINING_MIN_QUERY_LENGTH:2}
+    max-query-length: ${RAG_MINING_MAX_QUERY_LENGTH:500}
+    # 难例阈值：三维均分低于该值=LOW_SCORE；召回分片少于该值=ZERO_RECALL
+    low-score-threshold: ${RAG_MINING_LOW_SCORE_THRESHOLD:3.0}
+    min-recall-chunks: ${RAG_MINING_MIN_RECALL_CHUNKS:3}
+    # A/B 分化：分组均分差 >= delta 且每组样本 >= min-group-size
+    ab-divergence-delta: ${RAG_MINING_AB_DIVERGENCE_DELTA:0.2}
+    ab-min-group-size: ${RAG_MINING_AB_MIN_GROUP_SIZE:5}
+    # 自动挖掘：调度器 60s 轮询，实际间隔由本键决定（热生效）
+    auto-mine-enabled: ${RAG_MINING_AUTO_MINE_ENABLED:true}
+    auto-mine-interval-minutes: ${RAG_MINING_AUTO_MINE_INTERVAL_MINUTES:60}
+    # 重索引：坏样本率/难例数/样本数三阈值 + 冷却期 + 单轮文档上限
+    reindex-enabled: ${RAG_MINING_REINDEX_ENABLED:true}
+    reindex-bad-rate-threshold: ${RAG_MINING_REINDEX_BAD_RATE_THRESHOLD:0.3}
+    reindex-min-hard-cases: ${RAG_MINING_REINDEX_MIN_HARD_CASES:5}
+    reindex-min-samples: ${RAG_MINING_REINDEX_MIN_SAMPLES:10}
+    reindex-cooldown-hours: ${RAG_MINING_REINDEX_COOLDOWN_HOURS:24}
+    reindex-max-docs: ${RAG_MINING_REINDEX_MAX_DOCS:50}
+    # 导出：SFT JSONL / CSV 清单，最大行数
+    export-enabled: ${RAG_MINING_EXPORT_ENABLED:true}
+    export-max-rows: ${RAG_MINING_EXPORT_MAX_ROWS:5000}
+    export-system-prompt: ${RAG_MINING_EXPORT_SYSTEM_PROMPT:你是企业知识库问答助手，请严格依据给定资料回答问题，不要编造。}
+    # 审计（tool_name=kb-mining）与 Micrometer（rag_mining_* / rag_dataset_export_* / rag_reindex_*）
+    audit-enabled: ${RAG_MINING_AUDIT_ENABLED:true}
+    metrics-enabled: ${RAG_MINING_METRICS_ENABLED:true}
     # ---------- P25 检索异常诊断 + 告警工单（默认关闭；开启后按窗口异步诊断，不阻塞问答） ----------
     diagnose:
       # 诊断总开关（false=调度直接跳轮、手动触发 503(2023)，检索/反馈/AB 链路不受影响）

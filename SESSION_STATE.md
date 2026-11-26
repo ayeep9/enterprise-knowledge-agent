@@ -98,6 +98,7 @@
      - **P24 基线（2026-11-23）**：`backend/rag-kb` 新增 `com.rag.kb.feedback` 包（`FeedbackTypeEnum`(THUMB_UP/IRRELEVANT/HALLUCINATION/INCOMPLETE/DOC_ERROR，`negative()` 仅后四类为 true)、`FeedbackSubmitRequest`、`UserFeedback`、`UserFeedbackService`、`FeedbackQueueDispatcher`、`FeedbackReflowWriter`、`FeedbackDeduper`、`FeedbackMetrics`、`audit.{FeedbackAuditSink,FeedbackAuditPublisher}`、`config.{FeedbackProperties,FeedbackEnvironmentPostProcessor(order=HIGHEST_PRECEDENCE+42),FeedbackConfiguration}`）；gateway `com.rag.gateway.kb.KbUserFeedbackController`（`/api/kb/feedback/{submit,list,sample-backlog,status}`）；迁移 **V12__retrieval_feedback.sql** 给 `rag_retrieval_sample` 追加 `source`/`feedback_type`/`session_id`/`message_id`/`feedback_operator` 五列 + `idx_sample_source(source,created_at)` / `idx_sample_session(session_id)`，并把存量行回填 `source=AUTO_SAMPLE`（P23 报表/导出零回归）。同步路径只做「开关 → 参数 → RBAC READER → 会话归属 → 指标/审计 → 门槛判定 → 入队」，**不访问样本表**，故 DB 表锁期间提交仍 200；异步单线程消费做「日上限 → INSERT(带全部元数据) → 失败重试」，队列有界（`queue-size` clamp 1–100000），满则 `skipReason=queue-full` 并 `dropped++`。`skipReason` 取值：reflow-disabled / positive / role-below-editor / dedupe / queue-full。空 query 用占位键 `kbId + "|_blank_"` 允许首条回流。审计 `tool_name=kb-feedback`（FEEDBACK_SUBMITTED / FEEDBACK_REFLOED / FEEDBACK_RETRY_FAILED，后者 success=false 便于排查）；指标 `kb.retrieval.feedback.{submit,reflow,dedupe.drop,retry}`；错误码新增 `FEEDBACK_DISABLED` 与 `FEEDBACK_INVALID(2019)`。13 键 `rag.retrieval.feedback.*` 全部 Nacos 热生效（enabled/reflow-enabled/dedupe-window-seconds/daily-reflow-limit-per-kb/queue-size/max-retries/retry-backoff-ms/editor-reflow-only/max-remark-length/sample-top-chunks/audit-enabled/metrics-enabled/max-page-size）；**测试基线 913**（867 + 46）。详见 docs/adr/ADR-17-retrieval-feedback-loop.md、docs/nacos-container-guide.md §28。
     - **P26 基线（2026-11-24）**：分支 `feature/springai-alibaba-agent-main`（自 P25 `f8999a1` 同步）；默认 `rag.agent.engine-mode=spring-ai-alibaba`（Spring AI Alibaba `ReactAgent` 1.1.2.0 + Spring AI 1.1.2），`self-built` 保留原 `MainAgent` 状态机；门面 `AgentFacade` 每请求读 Environment 热切换，`steps[0]=ENGINE{engine,fallback,mode}`；工具仍以 `rag-service ToolRegistry` 为唯一事实源，`ToolAdapter` 双向转换且高危 `delete_doc` 不暴露给模型；HITL 由 `AgentApprovalAspect` 在引擎入口拦截 → `AgentContext + approvals + rag_agent_snapshot(PENDING_APPROVAL)`，审批通过后 `ApprovalExecutionService` 执行工具并回调 `SpringAiAgentResumeHook` 用快照续跑（CAS→RESUMED），拒绝置 REJECTED；流式 `ReactAgent.streamMessages` 增量去重后推原 SSE `delta/step/done`；指标 `rag_agent_engine_runs_total{agent_engine,result}` / `rag_agent_engine_latency{agent_engine}`，运行态 `GET /internal/agent/engine`（X-Internal-Token）；**测试基线 1034**（986 + 48）。软回滚=Nacos `engine-mode=self-built` 或 `spring-ai.enabled=false`。详见 docs/adr/ADR-19-dual-agent-engine.md、docs/nacos-container-guide.md §30、scripts/e2e-agent-engine.ps1。
     - **P25 基线（2026-11-24）**：`backend/rag-kb` 新增 `com.rag.kb.diagnose`（`metric/DiagnoseMetrics`、`rule/{RootCauseType,RuleFinding,GroupMetric,MetricSnapshot,DiagnosisContext,DiagnosisRule,MetricAggregator}`、`rule/impl/{RecallRules,FeedbackRules,PerformanceRules,StrategyRules,ToolCallRule}`、`audit/AlarmAuditPublisher`、`push/{AlarmChannel,LogAlarmChannel,WebhookAlarmChannel,AlarmPushService}`、`AlarmTicketService`、`DiagnosisEngine`、`DiagnosisScheduler`、`config/{DiagnoseProperties,AlarmPushProperties,DiagnoseEnvironmentPostProcessor(order=HIGHEST_PRECEDENCE+42),DiagnoseConfiguration}`）；实体 `com.rag.kb.entity.AlarmTicketEntity` + `repository.AlarmTicketRepository`（放在既有扫描包，免改 GatewayApplication）；gateway `com.rag.gateway.kb.KbDiagnoseController`（`/api/kb/diagnose/{status,tickets,tickets/{id},tickets/{id}/resolve,tickets/{id}/silence,tickets/{id}/suppress,tickets/export,run,root-causes}`）；迁移 **V13__rag_alarm_ticket.sql**（表 `rag_alarm_ticket` + 三索引）。数据流：`rag_retrieval_sample` + `rag_annotation_score` + `agent_tool_audit` → 窗口聚合（尾部 max-samples，按 kb 与 exp|version|strategySig 分组，min-samples 保护）→ 5 个规则实现 → `AlarmTicketService` 去噪/静默/上限 → 落库 + 推送 + 审计（`tool_name=kb-alarm`）。**与口令偏差**：去噪键细化为「空间+根因+规则」（同规则仍严格 dedupe-seconds 一条，避免不同规则被吞），已登记 ADR-18 §6；规则名与根因非一一对应（EXCESSIVE_RECALL/HIGH_SCORE_INVALID/TOOL_CALL_ERROR → UNKNOWN），靠 `trigger_rule` 区分。权限：读 READER、写/导出 ADMIN、全局 `__global__` 仅平台管理员，越权统一 200+code=1003；导出曾误用 READER，已修并加单测。错误码新增 `ALARM_TICKET_NOT_FOUND(2021)`/`ALARM_TICKET_STATE_INVALID(2022)`/`DIAGNOSE_DISABLED(2023)`。**测试基线 986**（913 + 73）。详见 docs/adr/ADR-18-diagnose-alarm-engine.md、docs/nacos-container-guide.md §29。
+    - **P29 基线（2026-11-26）**：`backend/rag-kb` 新增 `com.rag.kb.mining`（`RetrievalSampleCleaner`、`HardCaseMiner`、`DatasetExporter`、`ReindexTrigger`、`MiningService`、`MiningProperties`、`MiningMetrics`、`MiningAuditSink/MiningAuditPublisher`、`MiningConfiguration`、`SampleJson`）与 `config/MiningEnvironmentPostProcessor(order=HIGHEST_PRECEDENCE+44)`；实体/仓库 `com.rag.kb.entity.ReindexTaskEntity` + `com.rag.kb.repository.ReindexTaskRepository`（必须放既有扫描包，放 mining 包会 `No qualifying bean`）；gateway `com.rag.gateway.kb.KbMiningController`（`/api/kb/mining/{report,run,export,reindex/trigger,reindex/tasks,reindex/{id}/cancel,status}`）；迁移 **V16__hardcase_mining.sql**（样本表加 `mining_label/mining_level/export_batch_id` + 两索引，建 `rag_reindex_task`）。四类难例 `ZERO_RECALL/LOW_SCORE/HALLUCINATION/AB_DIVERGENCE` 可叠加，等级 `CRITICAL/HIGH/MEDIUM`；SFT JSONL 携带 `strategySig/experimentSig/expId/version/traceId` 与正负例；重索引按 `kbId+窗口指纹` 幂等、终态冷却 24h、可撤销，逐篇 `DocService.reindexDocument`（先删旧 Milvus/BM25 切片再重建）。22 键 `rag.mining.*` Nacos 热生效。**测试基线 1088**（1073 + 15）。详见 docs/adr/ADR-21-hardcase-mining-data-loop.md、docs/nacos-container-guide.md §33。
 3. 执行 Agent `o_000EMjKVCtT` 可唤醒复用（idle-resumable，P1–P4-2 均已闭环；如任务规模需要直接 send_message 唤醒，或 peek_task_progress 查进度）。
 4. 待命口令：P5 收尾项（Seata db 存储+集群 + mTLS、Sentinel 容器化）；Nacos 容器化已于 2026-10-20 闭环；main 分支新任务仅限 bug 修复/文档微调。
 5. 用户新指令正常处理；遇需用户决策的分叉先报告。
@@ -1612,5 +1613,82 @@ Invoke-RestMethod -Method POST 'http://127.0.0.1:19090/-/reload'   # 重载 Prom
 - 手动覆盖不持久（重启丢失）；
 - 健康探测依赖 `GET {base}/models`，不支持该端点的云端服务需 `health-check: false`；
 - 审计表无自动清理。
+
+---
+
+## P29 难例挖掘与检索数据闭环（2026-11-26，feature/springai-alibaba-agent-main）
+
+### 目标
+
+复用 P23/P24 的 `rag_retrieval_sample`，补「清洗 → 四类难例分级 → SFT JSONL/CSV 导出 → 坏样本触发增量重索引」的离线闭环，在线检索/问答/反馈链路零改动。
+
+### 交付物
+
+| 类别 | 文件 |
+|---|---|
+| 清洗/挖掘/导出 | `backend/rag-kb/src/main/java/com/rag/kb/mining/{RetrievalSampleCleaner,HardCaseMiner,DatasetExporter,SampleJson}.java` |
+| 重索引/编排 | `mining/{ReindexTrigger,MiningService,MiningConfiguration,MiningProperties,MiningMetrics,MiningAuditSink,MiningAuditPublisher}.java` |
+| 实体/仓库 | `com.rag.kb.entity.ReindexTaskEntity`、`com.rag.kb.repository.ReindexTaskRepository` |
+| 配置 | `backend/rag-kb/src/main/java/com/rag/kb/config/MiningEnvironmentPostProcessor.java`（`META-INF/spring.factories` 已注册） |
+| 迁移 | `backend/gateway-service/src/main/resources/db/migration/V16__hardcase_mining.sql`、`init/mysql/init.sql` |
+| 接口 | `backend/gateway-service/src/main/java/com/rag/gateway/kb/KbMiningController.java` |
+| 检索侧 | `backend/rag-service/src/main/java/com/rag/rag/doc/DocService.java#reindexDocument`（先删 Milvus/BM25 旧切片） |
+| 单测 | `backend/rag-kb/src/test/java/com/rag/kb/mining/{RetrievalSampleCleanerTest,HardCaseMinerTest,DatasetExporterTest,ReindexTriggerTest}.java`、`backend/gateway-service/src/test/java/com/rag/gateway/kb/KbMiningControllerTest.java`（15 例） |
+| 文档 | `docs/adr/ADR-21-hardcase-mining-data-loop.md`、`docs/nacos-container-guide.md` §33 |
+
+### 关键实现
+
+- **清洗**：规范化去重、空/过短/过长过滤、空融合标 `lowQuality` 但保留、同 `docId+chunkIndex` 留最高分。
+- **分级**：`ZERO_RECALL`（召回 < min-recall-chunks / 融合空 / hitCount<=0）、`LOW_SCORE`（三维均分 < 阈值或 badSample）、`HALLUCINATION`（反馈或标注）、`AB_DIVERGENCE`（`expId@version` 分组，最差组打标）。等级 `CRITICAL`（幻觉或 ≥3 标签）/`HIGH`（零召回或 2 标签）/`MEDIUM`。
+- **导出**：JSONL `messages[system,user,assistant]` + `metadata`（含 strategySig/experimentSig/expId/version/traceId、positive/negative）；CSV 清单 16 列；批次号回写 `export_batch_id`，内容 SHA-256。零召回无正例不导出。
+- **重索引**：`PENDING→RUNNING→SUCCESS|FAILED`，人工 `CANCELLED`；幂等键 `SHA-256(kbId#windowHours#epochBucket)` 前 32 位；活动任务仅 `PENDING/RUNNING` 去重，终态靠 `cooldownUntil` 防重；逐篇重查状态支持撤销；失败联动 P25 `MINING_REINDEX_FAILED` 工单。
+- **异步**：`miningExecutor` 单线程（1/1/queue200），`/run` 只提交不等待；`@Scheduled(fixedDelay=60s)` + `autoMineIntervalMinutes` 节流。
+
+### 门禁证据
+
+| 门禁 | 结果 | 实测 |
+|---|---|---|
+| ① 离线异步不阻塞 | ✅ | `/run` 10 次 18–27ms（均值 20.6ms）；挖掘队列积压时 `/api/chat` `code=0`（9.4s，模型热）、`/report` 31ms；task1 失败生成工单 #32，在线不中断 |
+| ② 难例分级准确 | ✅ | 24 条夹具 → hard=15，`ZERO_RECALL=4/LOW_SCORE=8/HALLUCINATION=4/AB_DIVERGENCE=5`，`CRITICAL=4/HIGH=8/MEDIUM=3`；9006–9010 双标签，规则文本含 `avg=2.0,best=5.0,delta=3.0` |
+| ③ 导出合规 | ✅ | JSONL 11 行 3 messages，元信息齐全，5 行含 negative(docId=299)；CSV 表头 16 列；`X-Export-Batch=batch-20261126202239-38a30b`、Rows=11、SHA-256 返回 |
+| ④ 幂等 | ✅ | task1 FAILED → task2 CANCELLED → task3 SUCCESS 2/2；重复触发 DUPLICATE、冷却期 COOLDOWN、撤销 15s 后可重建 |
+| ⑤ 权限 | ✅ | bob READER report OK，export/trigger/cancel 全 1003；EDITOR 仍不可导出；非成员 report 1003；alice `__all__` 导出 11 行 |
+| ⑥ 热生效+降级 | ✅ | interval 60→1 立即生效；enabled=false 后 run 9999/report 只读；reindex=false 返回 DISABLED；low-score 1.5 时 LOW_SCORE 8→3；恢复后回正，pid 24756 未变 |
+| ⑦ 回归 | ✅ | 全量 **1088**（common 55 / ai-bridge 83 / agent-toolkit 146 / rag-service 189 / rag-kb 377 / agent-service 125 / gateway 113）；双引擎 E2E 通过 |
+
+### 运维命令
+
+```powershell
+$t=(Invoke-RestMethod -Method Post 'http://127.0.0.1:18180/api/auth/login' -ContentType 'application/json' -Body (@{userId='alice';password='rag123456'}|ConvertTo-Json)).data.token
+$h=@{'X-Auth-Token'=$t;'X-Device-Fingerprint'='ops'}
+Invoke-RestMethod 'http://127.0.0.1:18180/api/kb/mining/report?kbId=kb-alice' -Headers $h | ConvertTo-Json -Depth 5
+Invoke-RestMethod -Method Post 'http://127.0.0.1:18180/api/kb/mining/run' -Headers $h -ContentType 'application/json' -Body (@{kbId='kb-alice'}|ConvertTo-Json)
+Invoke-WebRequest 'http://127.0.0.1:18180/api/kb/mining/export?kbId=kb-alice&format=jsonl' -Headers $h -OutFile '.\mining.jsonl'
+```
+
+### 坑
+
+1. `ReindexTaskEntity/Repository` 放 `com.rag.kb.mining` 会因 `GatewayApplication` 只扫 `com.rag.kb.entity / com.rag.kb.repository` 启动失败 → 必须移到既有扫描包。
+2. `countActiveByFingerprint` 若用 `status <> 'CANCELLED'`，FAILED/SUCCESS 会永久占指纹导致冷却后无法重试 → 只统计 `PENDING/RUNNING`。
+3. `DatasetExporter` 行数上限若用 `lines.size()`，CSV 模式恒 0 不生效 → 用 `exported.size()`。
+4. `KbRbacService.require(...)` 返回 `KbSpaceEntity`，Mockito 不能 `doNothing()`，要 `thenReturn(mock(KbSpaceEntity.class))`；READER 拒绝用 `doThrow`。
+5. Docker MySQL 客户端必须用长选项 `--host=127.0.0.1`，短选项 `-h127.0.0.1` 会被 PowerShell 拆坏。
+6. 中文路径写库必须走 `.sql` 文件 `docker cp` + `source`，直接在 `-e` 里传中文会被控制台编码替换成 `?`。
+7. Nacos 覆盖式发布，改 `rag.mining.*` 时要保留整份 `rag-gateway.yaml`；删除 dataId 不会让运行进程回落默认值。
+
+### 回滚
+
+1. 软回滚：Nacos `rag.mining.enabled=false`（免重启）。
+2. 局部关闭：`reindex-enabled=false` / `export-enabled=false`。
+3. 代码回滚：`git revert <P29 commit>` → 回 P28 `cd13b61`。
+4. 数据侧：`rag_reindex_task` 可导出后清空；样本表三列可置空，不动样本本体。
+
+### 风险
+
+- 单线程批处理，超大空间只处理窗口内前 `max-samples` 条；
+- 重索引期间单文档切片短暂缺失，建议低峰执行；
+- 导出含 query 与分片正文（≤2000 字符），仅 ADMIN 可下载；
+- 规则阈值极端配置会放大/缩小难例量，报表 `thresholds` 可用于对齐。
+
 
 

@@ -62,6 +62,20 @@ public interface RetrievalSampleRepository
     /** P24：某来源全局样本数（待回流/汇总统计）。 */
     long countBySource(String source);
 
+    /** P29：时间窗内单空间样本，按样本 ID 升序（挖掘主查询）。 */
+    List<RetrievalSampleEntity> findByKbIdAndCreatedAtBetweenOrderBySampleIdAsc(String kbId, LocalDateTime from,
+                                                                                LocalDateTime to);
+
+    /** P29：已挖出难例的样本（报表/导出回查）。 */
+    List<RetrievalSampleEntity> findByKbIdAndMiningLevelIsNotNullOrderBySampleIdAsc(String kbId);
+
+    /** P29：某导出批次的样本（CSV 清单回查）。 */
+    List<RetrievalSampleEntity> findByExportBatchIdOrderBySampleIdAsc(String exportBatchId);
+
+    /** P29：全部有样本的空间（定时批量挖掘）。 */
+    @Query("select distinct s.kbId from RetrievalSampleEntity s where s.kbId is not null")
+    List<String> findDistinctKbIds();
+
     /** 把未绑定样本批量绑定到任务。 */
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Transactional

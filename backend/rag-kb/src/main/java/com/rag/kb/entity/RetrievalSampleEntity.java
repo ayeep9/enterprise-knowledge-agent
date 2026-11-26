@@ -29,7 +29,9 @@ import java.time.LocalDateTime;
         @Index(name = "idx_sample_task", columnList = "task_id"),
         @Index(name = "idx_sample_exp", columnList = "exp_id, version"),
         @Index(name = "idx_sample_source", columnList = "source, created_at"),
-        @Index(name = "idx_sample_session", columnList = "session_id")
+        @Index(name = "idx_sample_session", columnList = "session_id"),
+        @Index(name = "idx_sample_mining", columnList = "mining_label"),
+        @Index(name = "idx_sample_export", columnList = "export_batch_id")
 })
 public class RetrievalSampleEntity {
 
@@ -116,4 +118,16 @@ public class RetrievalSampleEntity {
     /** 反馈提交人（P24）。 */
     @Column(name = "feedback_operator", length = 64)
     private String operator;
+
+    /** P29 难例标签（逗号分隔，可多标签：ZERO_RECALL/LOW_SCORE/HALLUCINATION/AB_DIVERGENCE）。 */
+    @Column(name = "mining_label", length = 128)
+    private String miningLabel;
+
+    /** P29 难例等级：CRITICAL / HIGH / MEDIUM（null=非难例）。 */
+    @Column(name = "mining_level", length = 16)
+    private String miningLevel;
+
+    /** P29 导出批次 ID（同批导出的样本共享，用于回查 CSV 清单）。 */
+    @Column(name = "export_batch_id", length = 64)
+    private String exportBatchId;
 }

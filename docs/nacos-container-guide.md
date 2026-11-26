@@ -2185,3 +2185,91 @@ curl.exe -s http://127.0.0.1:18180/actuator/prometheus | Select-String 'rag_mode
 
 `rag.model.route.enabled=false`（4s 生效）→ 清空 `pools` → `git revert <P28 commit>`；观测侧删除 Prometheus `rag-model-pool` 组与 Grafana 4 个面板。
 
+---
+
+## 33. P29 难例挖掘与检索数据闭环配置（`rag.mining.*`，22 键，全部热刷新，2026-11-26）
+
+### 33.1 键位表
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `rag.mining.enabled` | `true` | 总开关；false = 停止调度/手动挖掘，报表与存量标签仍可读（软回滚） |
+| `rag.mining.window-hours` | `24` | 挖掘窗口（按样本 `created_at`），clamp 1–720 |
+| `rag.mining.max-samples` | `5000` | 单次挖掘/导出最大样本数，clamp 1–50000 |
+| `rag.mining.min-query-length` | `2` | 清洗：query 最小长度 |
+| `rag.mining.max-query-length` | `500` | 清洗：query 最大长度 |
+| `rag.mining.low-score-threshold` | `3.0` | `LOW_SCORE` 三维均分阈值，clamp 1–5 |
+| `rag.mining.min-recall-chunks` | `3` | `ZERO_RECALL` 原始召回片数下限，clamp 0–50 |
+| `rag.mining.ab-divergence-delta` | `0.2` | A/B 分组均分差阈值（归一后），clamp 0.01–1 |
+| `rag.mining.ab-min-group-size` | `5` | A/B 分组最小样本数，clamp 2–1000 |
+| `rag.mining.auto-mine-enabled` | `true` | 定时扫描总开关 |
+| `rag.mining.auto-mine-interval-minutes` | `60` | 自动挖掘间隔（内存节流；重启后先跑一次） |
+| `rag.mining.reindex-enabled` | `true` | 重索引触发开关；false = 只标记难例 |
+| `rag.mining.bad-rate-threshold` | `0.3` | 坏样本率阈值（0–1） |
+| `rag.mining.min-hard-cases` | `5` | 难例绝对数下限 |
+| `rag.mining.min-samples` | `10` | 触发所需最小样本数 |
+| `rag.mining.cooldown-hours` | `24` | 任务终态后冷却期 |
+| `rag.mining.max-docs` | `50` | 单次重索引最大文档数 |
+| `rag.mining.export-enabled` | `true` | 数据集导出开关；false 时导出返回 1001 |
+| `rag.mining.export-max-rows` | `5000` | 单次导出行数上限（JSONL 与 CSV 都生效） |
+| `rag.mining.export-system-prompt` | 企业问答助手提示词 | SFT JSONL 的 system 消息 |
+| `rag.mining.audit-enabled` | `true` | 审计开关（tool_name=`kb-mining`） |
+| `rag.mining.metrics-enabled` | `true` | 指标开关 |
+
+> 阈值在 `MiningProperties.effectiveXxx()` 内做区间收敛，Nacos 误配不会把批处理拖垮。
+
+### 33.2 发布样例（追加到 `rag-gateway.yaml`，覆盖式写入，勿丢其他键）
+
+```powershell
+$yaml = @'
+rag:
+  mining:
+    enabled: true
+    window-hours: 24
+    auto-mine-interval-minutes: 60
+    reindex-enabled: true
+    reindex-bad-rate-threshold: 0.3
+    reindex-min-hard-cases: 5
+    reindex-min-samples: 10
+    reindex-cooldown-hours: 24
+    export-enabled: true
+    export-max-rows: 5000
+'@
+Invoke-WebRequest -UseBasicParsing -Method POST 'http://127.0.0.1:18848/nacos/v1/cs/configs' `
+  -Body @{ dataId='rag-gateway.yaml'; group='DEFAULT_GROUP'; type='yaml'; content=$yaml }
+```
+
+### 33.3 生效判据
+
+```powershell
+$t=(Invoke-RestMethod -Method Post 'http://127.0.0.1:18180/api/auth/login' -ContentType 'application/json' `
+  -Body (@{userId='alice';password='rag123456'}|ConvertTo-Json)).data.token
+$h=@{'X-Auth-Token'=$t;'X-Device-Fingerprint'='ops'}
+Invoke-RestMethod 'http://127.0.0.1:18180/api/kb/mining/status?kbId=kb-alice' -Headers $h | ConvertTo-Json -Depth 4
+Invoke-RestMethod 'http://127.0.0.1:18180/api/kb/mining/report?kbId=kb-alice' -Headers $h | ConvertTo-Json -Depth 5
+```
+
+- 改 `auto-mine-interval-minutes` 后 `/status` 立即返回新值（实测 60→1，gateway pid 不变）；
+- `enabled=false` → `/status.enabled=false`，`POST /run` 返回 `code=9999`，`/report` 仍 `code=0`；
+- `reindex-enabled=false` → `/reindex/trigger` 返回 `status=DISABLED`；
+- `low-score-threshold=1.5` → `/report.byType.LOW_SCORE` 由 8 降为 3，恢复 3.0 后回 8。
+
+### 33.4 运维命令
+
+```powershell
+# 手工挖掘（ADMIN）
+Invoke-RestMethod -Method Post 'http://127.0.0.1:18180/api/kb/mining/run' -Headers $h -ContentType 'application/json' -Body (@{kbId='kb-alice'}|ConvertTo-Json)
+# 导出 SFT JSONL / CSV（文件头带批次与 SHA-256）
+Invoke-WebRequest 'http://127.0.0.1:18180/api/kb/mining/export?kbId=kb-alice&format=jsonl' -Headers $h -OutFile '.\mining.jsonl'
+Invoke-WebRequest 'http://127.0.0.1:18180/api/kb/mining/export?kbId=kb-alice&format=csv' -Headers $h -OutFile '.\mining.csv'
+# 触发/查看/撤销重索引
+Invoke-RestMethod -Method Post 'http://127.0.0.1:18180/api/kb/mining/reindex/trigger' -Headers $h -ContentType 'application/json' -Body (@{kbId='kb-alice'}|ConvertTo-Json)
+Invoke-RestMethod 'http://127.0.0.1:18180/api/kb/mining/reindex/tasks?kbId=kb-alice' -Headers $h | ConvertTo-Json -Depth 5
+Invoke-RestMethod -Method Post 'http://127.0.0.1:18180/api/kb/mining/reindex/3/cancel' -Headers $h -ContentType 'application/json' -Body (@{kbId='kb-alice';reason='ops'}|ConvertTo-Json)
+```
+
+### 33.5 回滚
+
+`rag.mining.enabled=false`（免重启）→ `reindex-enabled=false`（只标记不重建）→ `git revert <P29 commit>`；数据侧可清空 `rag_reindex_task` 与三列挖掘标签，不动样本本体。
+
+
