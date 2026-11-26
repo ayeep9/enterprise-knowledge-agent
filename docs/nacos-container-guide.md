@@ -2272,4 +2272,83 @@ Invoke-RestMethod -Method Post 'http://127.0.0.1:18180/api/kb/mining/reindex/3/c
 
 `rag.mining.enabled=false`（免重启）→ `reindex-enabled=false`（只标记不重建）→ `git revert <P29 commit>`；数据侧可清空 `rag_reindex_task` 与三列挖掘标签，不动样本本体。
 
+## 34. P30 多租户隔离 / 脱敏 / 配额配置（`rag.tenant.*`，11 键，全部热刷新，2026-11-26）
+
+### 34.1 键位表
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `rag.tenant.enabled` | `true` | 租户隔离总闸；false = 解析器统一回退 `tenant-default`，`TenantGuard` 放行（软回滚） |
+| `rag.tenant.default-tenant` | `tenant-default` | 存量数据归属租户；老 token 无 tenantId 时回退到此值 |
+| `rag.tenant.grayscale-tenants` | `[]` | 灰度名单；非空时仅名单内租户启用 P30 隔离/配额/脱敏管控 |
+| `rag.tenant.desensitize.enabled` | `true` | 全局脱敏开关 |
+| `rag.tenant.desensitize.disabled-tenants` | `[]` | 按租户关闭脱敏 |
+| `rag.tenant.desensitize.custom-patterns` | `[]` | 自定义脱敏正则，命中整体替换 `***`；非法正则跳过 |
+| `rag.tenant.quota.doc-limit` | `1000` | 文档总量兜底（`rag_tenant.doc_limit` 为空/0 时生效） |
+| `rag.tenant.quota.chunk-limit` | `100000` | 分片总量兜底 |
+| `rag.tenant.quota.session-limit` | `10000` | 会话总量兜底 |
+| `rag.tenant.quota.export-daily-limit` | `200` | 每日导出次数兜底 |
+| `rag.tenant.quota.model-daily-limit` | `100000` | 每日模型调用次数兜底 |
+| `rag.tenant.quota.alert-ratio` | `0.8` | 达到该比例生成/合并 P25 配额工单 |
+
+> 实际阈值优先取 `rag_tenant` 表列值（`/api/tenant/quota` 可改）；表列为空或 `<=0` 才回退 Nacos 兜底值。
+
+### 34.2 发布样例（追加到 `rag-gateway.yaml`，覆盖式写入，勿丢其他键）
+
+```powershell
+$yaml = @'
+rag:
+  tenant:
+    enabled: true
+    default-tenant: tenant-default
+    grayscale-tenants: []
+    desensitize:
+      enabled: true
+      disabled-tenants: []
+      custom-patterns:
+        - 'EMP-\d{4}'
+    quota:
+      doc-limit: 1000
+      chunk-limit: 100000
+      session-limit: 10000
+      export-daily-limit: 200
+      model-daily-limit: 100000
+      alert-ratio: 0.8
+'@
+Invoke-WebRequest -UseBasicParsing -Method POST 'http://127.0.0.1:18848/nacos/v1/cs/configs' `
+  -Body @{ dataId='rag-gateway.yaml'; group='DEFAULT_GROUP'; type='yaml'; content=$yaml }
+```
+
+### 34.3 生效判据
+
+```powershell
+$t=(Invoke-RestMethod -Method Post 'http://127.0.0.1:18180/api/auth/login' -ContentType 'application/json' `
+  -Body (@{userId='alice';password='rag123456'}|ConvertTo-Json)).data.token
+$h=@{'X-Auth-Token'=$t;'X-Device-Fingerprint'='ops'}
+Invoke-RestMethod 'http://127.0.0.1:18180/api/tenant/list' -Headers $h | ConvertTo-Json -Depth 5
+Invoke-RestMethod 'http://127.0.0.1:18180/api/tenant/overview' -Headers $h | ConvertTo-Json -Depth 5
+```
+
+- 改 `desensitize.enabled=false` → 同一手机号在 SSE/日志/导出中不再掩码（下一请求生效，pid 不变）；
+- 改 `grayscale-tenants=[tenant-default]` → `tenant-b` 用户不再启用 P30 管控（回退空间权限）；
+- 改 `custom-patterns` → 日志出现 `[tenant] 脱敏自定义规则加载完成 source=refresh rules=N`；
+- 改 `quota.export-daily-limit` → 只对 `rag_tenant.export_daily_limit` 为空/0 的租户生效，其余用 `/api/tenant/quota` 改表。
+
+### 34.4 运维命令
+
+```powershell
+# 租户列表 + 配额使用率（平台超管）
+Invoke-RestMethod 'http://127.0.0.1:18180/api/tenant/list' -Headers $h | ConvertTo-Json -Depth 5
+# 调整 tenant-b 配额（写 rag_tenant，立即生效）
+Invoke-RestMethod -Method Post 'http://127.0.0.1:18180/api/tenant/quota' -Headers $h -ContentType 'application/json' `
+  -Body (@{tenantId='tenant-b';docLimit=5;exportDailyLimit=2;modelDailyLimit=10}|ConvertTo-Json)
+# 全局审计 / 导出
+Invoke-RestMethod 'http://127.0.0.1:18180/api/audit/global?tenantId=tenant-b&limit=20' -Headers $h | ConvertTo-Json -Depth 5
+Invoke-WebRequest 'http://127.0.0.1:18180/api/audit/export?tenantId=tenant-b' -Headers $h -OutFile '.\audit.csv'
+```
+
+### 34.5 回滚
+
+`rag.tenant.enabled=false`（免重启，回退空间权限）→ `rag.tenant.desensitize.enabled=false`（仅关脱敏）→ `git revert <P30 commit>`；数据侧 `tenant_id` 列与 `rag_tenant` 表保留不删，重新开启可继续使用。
+
 

@@ -69,6 +69,24 @@ P28 在双引擎与模型之间加一层路由桥接，模型故障不再直接�
 
 ---
 
+## 多租户隔离、脱敏与配额（P30，2026-11-26）
+
+P30 在既有空间 RBAC 之上加一层租户顶层隔离，25 张业务表统一追加 `tenant_id`，隔离、脱敏、配额、审计、指标全部租户化：
+
+| 能力 | 实现 |
+|---|---|
+| 租户上下文 | `TenantContext`（ThreadLocal）+ `TenantInterceptor`/`UserContextFilter` 注入 + MDC `tenant_id`；登录 token 带 `tenantId` |
+| 自动隔离 | 25 个实体 `@TenantId` + `TenantIdentifierResolver`（Hibernate 自动过滤 SELECT/填充 INSERT）；`TenantGuard` 对 kb/会话/文档做跨租户兜底校验 |
+| 全链路脱敏 | `SensitiveMasker`（手机/身份证/邮箱/银行卡 + 自定义正则）、`SensitiveDesensitizeAspect`、`MaskingSseSink`、`logback-spring.xml` `%maskedMsg`、导出/工单脱敏 |
+| 配额管控 | `TenantQuotaService`：文档/分片/会话/导出/模型调用 5 类额度，超限返回 `1010`（HTTP 429），达 80% 生成 P25 工单 |
+| 审计总览 | `GET /api/audit/global`（工具/模型路由/挖掘/重索引 4 类事件 UNION）、`GET /api/audit/export`（CSV + SHA-256） |
+| 租户管理 | `GET/POST /api/tenant/list|save|quota`、`GET /api/tenant/overview`；平台超管看全租户，租户管理员仅本租户 |
+| 指标 | `rag_tenant_quota_usage{tenant_id,quota_type}`、`rag_tenant_cross_tenant_block{source,target}`；P27/P28/P29 指标追加 `tenant` 标签 |
+| 数据迁移 | Flyway V17：25 表加 `tenant_id` + 索引 + 默认租户回填；新增 `rag_tenant`；`users.tenant_role` |
+
+> 一键回退：Nacos 设 `rag.tenant.enabled=false`（回退空间权限，`tenant_id` 数据保留）；脱敏单独关 `rag.tenant.desensitize.enabled=false`。详见 [`docs/multi-tenant-isolation.md`](docs/multi-tenant-isolation.md) 与 [`docs/adr/ADR-22-multi-tenant-isolation.md`](docs/adr/ADR-22-multi-tenant-isolation.md)。
+
+---
 ## 1. 项目简介
 
 面向企业内网的私有知识问答助手：员工把制度文档（员工手册 / 产品手册 / 运维规范等）上传入库，之后用自然语言提问，系统自动完成「意图路由 → 子代理检索 → 上下文隔离合成 → 流式作答」。除知识库问答外，Agent 还能调用外部工具（如天气），并对**删除文档这类高危动作强制走人工审批**，审批通过后才级联执行。
