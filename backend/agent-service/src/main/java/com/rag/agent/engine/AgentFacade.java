@@ -1,5 +1,6 @@
 package com.rag.agent.engine;
 
+import com.rag.agent.modelpool.ModelRouteContext;
 import com.rag.agent.service.agent.MainAgent;
 import com.rag.agent.service.agent.ReActLoop;
 import com.rag.common.llm.Usage;
@@ -58,6 +59,19 @@ public class AgentFacade {
     public MainAgent.MainAgentResult run(String traceId, Long sessionId, String userId,
                                          String query, Set<Long> visibleDocIds,
                                          Consumer<String> onToken) {
+        // P28：写入路由上下文（用户/会话标签路由入参），请求结束清理，避免线程池串号
+        ModelRouteContext.set(userId, sessionId == null ? null : String.valueOf(sessionId), null);
+        try {
+            return runRouted(traceId, sessionId, userId, query, visibleDocIds, onToken);
+        } finally {
+            ModelRouteContext.clear();
+        }
+    }
+
+    /** 路由上下文已就绪后的真实执行体（P28 抽出，签名与行为不变）。 */
+    private MainAgent.MainAgentResult runRouted(String traceId, Long sessionId, String userId,
+                                                String query, Set<Long> visibleDocIds,
+                                                Consumer<String> onToken) {
         String mode = settings.engineMode();
         if (AgentEngineSettings.MODE_SELF_BUILT.equals(mode) || !settings.springAiEnabled()) {
             log.debug("[AgentFacade] 路由自研引擎 mode={}, springAiEnabled={}", mode, settings.springAiEnabled());

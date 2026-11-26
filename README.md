@@ -1,7 +1,7 @@
 # 企业私有知识库 Agent（RAG Agent）
 
 > 一个可本地一键起、容器化隔离的企业私有知识库问答 Agent。
-> **双编排引擎（默认 Spring AI Alibaba ReactAgent，自研 ReAct 状态机可选、Nacos 热切换）** + **RAG 混合检索（向量 + BM25 → RRF → Reranker）** + **工具调用（插件式）** + **子代理上下文隔离** + **高危操作 Human-in-the-loop 人工审批** + **全链路可观测与离线评测**。
+> **双编排引擎（默认 Spring AI Alibaba ReactAgent，自研 ReAct 状态机可选、Nacos 热切换）** + **RAG 混合检索（向量 + BM25 → RRF → Reranker）** + **工具调用（插件式）** + **子代理上下文隔离** + **高危操作 Human-in-the-loop 人工审批** + **多模型池路由（权重/标签/熔断降级）** + **全链路可观测与离线评测**。
 >
 > 设计冻结规范见 [`docs/design-contract.md`](docs/design-contract.md)；本 README 描述的版本号与端口均以 `backend/pom.xml`、`docker-compose.yml`、`backend/src/main/resources/application.yml` 实读为准。
 
@@ -46,6 +46,26 @@ P26 把主 Agent 编排从「唯一自研状态机」升级为「门面 + 双引
 | 双引擎验证 | `scripts/e2e-agent-engine.ps1 -Engine spring-ai-alibaba|self-built`；单测 1034 全绿 |
 
 > 一键回退：Nacos 设 `rag.agent.engine-mode: self-built`（免重启）；总开关 `rag.agent.spring-ai.enabled=false`。
+
+---
+
+## 多模型资源池与路由（P28，2026-11-26）
+
+P28 在双引擎与模型之间加一层路由桥接，模型故障不再直接打穿问答：
+
+| 能力 | 实现 |
+|---|---|
+| 模型池 | `ModelPoolRegistry`：每引擎独立模型列表、权重/优先级、健康探测（默认 30s，`GET {base}/v1/models`） |
+| 路由决策 | `ModelRouteService`：`disabled → manual → sticky → 健康+熔断权重随机 → priority 降级` |
+| 熔断降级 | `ModelCircuitBreaker`（`(engine,modelId)` 粒度，连续失败/窗口失败率/半开探测）；失败自动切备用一次 |
+| 双引擎桥接 | `RoutingChatModel`（Spring AI `ChatModel`）+ `RoutingModelGateway`（自研 `ModelGateway`，`@Primary`） |
+| 热配置 | `rag.model.route.*` 走 Nacos，实测 1466ms 生效、进程不重启 |
+| 运维接口 | `GET /internal/model-pool/list`、`GET /audit`、`POST /manual-switch`、`POST /probe`（`X-Internal-Token`） |
+| 可观测 | `rag_model_route_total{model_id,engine_mode,route_status}`、`rag_model_call_total{outcome}`、`rag_model_call_duration_seconds`、`rag_model_circuit_state`、`rag_model_health` |
+| 告警联动 | 熔断 → P25 工单 `MODEL_CIRCUIT_OPEN`；Prometheus 组 `rag-model-pool` 4 条规则；Grafana 追加 4 面板 |
+| 审计 | Flyway V15 `rag_model_route_event`（CIRCUIT_OPEN/HALF_OPEN/CLOSE、MANUAL_SWITCH、HEALTH_DOWN） |
+
+> 一键回退：Nacos 设 `rag.model.route.enabled=false`（4s 内直连原单模型）；详见 [`docs/model-pool-and-routing.md`](docs/model-pool-and-routing.md) 与 [`docs/adr/ADR-20-model-pool-routing.md`](docs/adr/ADR-20-model-pool-routing.md)。
 
 ---
 

@@ -20,7 +20,9 @@ import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 @EntityScan(basePackages = {"com.rag.common.entity"})
 @EnableJpaRepositories(basePackages = {"com.rag.common.repository"})
 @ConfigurationPropertiesScan({
-        "com.rag.common.config", "com.rag.rag.config", "com.rag.agent.config"})
+        "com.rag.common.config", "com.rag.rag.config", "com.rag.agent.config",
+        // P28：模型池配置（rag.model.route.*，Nacos 热刷新）
+        "com.rag.agent.modelpool"})
 public class AgentApplication {
     public static void main(String[] args) {
         SpringApplication.run(AgentApplication.class, args);

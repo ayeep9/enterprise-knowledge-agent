@@ -60,3 +60,70 @@ groups:
         annotations:
           summary: "引擎 {{ $labels.engine_mode }} 15 分钟无调用"
           description: "确认流量是否被切走或引擎不可用；看板 /grafana/d/rag-agent-dual-engine"
+  # --------------------------------------------------------------------------
+  # P28 模型池告警（新增 group，不影响上面的双引擎规则）
+  # 指标来源：ModelRouteMetrics（rag.model.*）
+  #   rag_model_route_total{model_id,engine_mode,route_status}
+  #   rag_model_call_duration_seconds_bucket{model_id,engine_mode}
+  #   rag_model_circuit_state{model_id,engine_mode}  0=CLOSED 1=HALF_OPEN 2=OPEN
+  #   rag_model_health{model_id,engine_mode}         1=UP/未知 0=DOWN
+  # 落地：熔断事件同时由 gateway ModelCircuitAlertListener 直接开 P25 工单（兜底通道）
+  # --------------------------------------------------------------------------
+  - name: rag-model-pool
+    rules:
+      - alert: ModelCircuitOpen
+        expr: max by (model_id, engine_mode) (rag_model_circuit_state) >= 2
+        for: 30s
+        labels:
+          severity: critical
+          component: model-pool
+          model: "{{ $labels.model_id }}"
+          engine: "{{ $labels.engine_mode }}"
+        annotations:
+          summary: "模型 {{ $labels.model_id }} 熔断打开（{{ $labels.engine_mode }}）"
+          description: "连续失败/失败率触达阈值，已自动切备用模型；审计表 rag_model_route_event 有 CIRCUIT_OPEN 记录"
+          dashboard: "/grafana/d/rag-agent-dual-engine"
+          runbook: "docs/model-pool-and-routing.md"
+
+      - alert: ModelHealthDown
+        expr: min by (model_id, engine_mode) (rag_model_health) == 0
+        for: 1m
+        labels:
+          severity: warning
+          component: model-pool
+          model: "{{ $labels.model_id }}"
+          engine: "{{ $labels.engine_mode }}"
+        annotations:
+          summary: "模型 {{ $labels.model_id }} 健康探测失败"
+          description: "GET {base-url}/models 探测失败或超时，该模型已被路由层判为不可用"
+          dashboard: "/grafana/d/rag-agent-dual-engine"
+          runbook: "docs/model-pool-and-routing.md"
+
+      - alert: ModelP95LatencyHigh
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le, model_id) (rate(rag_model_call_duration_seconds_bucket[5m]))
+          ) > 60
+        for: 2m
+        labels:
+          severity: warning
+          component: model-pool
+          model: "{{ $labels.model_id }}"
+        annotations:
+          summary: "模型 {{ $labels.model_id }} P95 延迟超阈值"
+          description: "5 分钟 P95 {{ $value }}s > 60s（默认 breaker.timeout-ms=60000），持续将触发熔断"
+          dashboard: "/grafana/d/rag-agent-dual-engine"
+          runbook: "docs/model-pool-and-routing.md"
+
+      - alert: ModelFallbackBurst
+        expr: sum by (model_id) (rate(rag_model_route_total{route_status=~"fallback|degraded"}[5m])) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+          component: model-pool
+          model: "{{ $labels.model_id }}"
+        annotations:
+          summary: "模型 {{ $labels.model_id }} 持续走降级路径"
+          description: "路由层 fallback/degraded 速率 > 0.5/s，主模型可能不可用或权重配置失衡"
+          dashboard: "/grafana/d/rag-agent-dual-engine"
+          runbook: "docs/model-pool-and-routing.md"

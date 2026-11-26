@@ -63,7 +63,10 @@ public class UserContextFilter extends OncePerRequestFilter {
             // P27：Prometheus Alertmanager webhook 与指标运维接口（无用户会话），
             // 安全由 InternalAuthFilter 的 X-Internal-Token 统一兜底
             "/internal/agent/metrics",
-            "/internal/agent/metrics/"
+            "/internal/agent/metrics/",
+            // P28：模型池运维接口（内部 token 兜底，无用户会话）
+            "/internal/model-pool",
+            "/internal/model-pool/"
     );
 
     /** 免认证精确路径 */

@@ -1,5 +1,10 @@
 package com.rag.agent.engine;
 
+import com.rag.agent.modelpool.ModelCircuitBreaker;
+import com.rag.agent.modelpool.ModelRouteInterceptor;
+import com.rag.agent.modelpool.ModelRouteMetrics;
+import com.rag.agent.modelpool.ModelRouteSettings;
+import com.rag.agent.modelpool.RoutingChatModel;
 import com.rag.common.config.LlmProperties;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ChatModel;
@@ -30,15 +35,32 @@ public class SpringAiChatModelProvider {
     private final LlmProperties llmProperties;
     private final SpringAiAgentProperties springAiProperties;
 
+    /** P28：模型路由配置（关闭时直接返回原有单模型）。 */
+    private final ModelRouteSettings routeSettings;
+    private final ModelRouteInterceptor routeInterceptor;
+    private final ModelCircuitBreaker circuitBreaker;
+    private final ModelRouteMetrics routeMetrics;
+
+    /** P28：路由 ChatModel（懒构建，内部按端点缓存真实模型）。 */
+    private volatile RoutingChatModel routingModel;
+
     /** 懒构建的兜底模型（volatile 双检，避免并发重复构建） */
     private volatile ChatModel fallbackModel;
 
     public SpringAiChatModelProvider(ObjectProvider<ChatModel> providedChatModel,
                                      LlmProperties llmProperties,
-                                     SpringAiAgentProperties springAiProperties) {
+                                     SpringAiAgentProperties springAiProperties,
+                                     ModelRouteSettings routeSettings,
+                                     ModelRouteInterceptor routeInterceptor,
+                                     ModelCircuitBreaker circuitBreaker,
+                                     ModelRouteMetrics routeMetrics) {
         this.providedChatModel = providedChatModel;
         this.llmProperties = llmProperties;
         this.springAiProperties = springAiProperties;
+        this.routeSettings = routeSettings;
+        this.routeInterceptor = routeInterceptor;
+        this.circuitBreaker = circuitBreaker;
+        this.routeMetrics = routeMetrics;
     }
 
     /**
@@ -47,6 +69,30 @@ public class SpringAiChatModelProvider {
      * @return ChatModel；配置不可用时返回 null（调用方降级自研引擎）
      */
     public ChatModel get() {
+        // P28：模型路由开启 → 返回路由 ChatModel（未配置模型池时内部等价直连）
+        if (routeSettings.enabled()) {
+            RoutingChatModel routed = routingModel;
+            if (routed == null) {
+                synchronized (this) {
+                    routed = routingModel;
+                    if (routed == null) {
+                        routed = new RoutingChatModel(this::defaultModel, routeInterceptor,
+                                circuitBreaker, routeMetrics, llmProperties, routeSettings);
+                        routingModel = routed;
+                    }
+                }
+            }
+            return routed;
+        }
+        return defaultModel();
+    }
+
+    /**
+     * 原有单模型直连（路由关闭/未配置模型池时的默认模型）。
+     *
+     * @return ChatModel；不可用返回 null
+     */
+    public ChatModel defaultModel() {
         ChatModel provided = providedChatModel.getIfAvailable();
         if (provided != null) {
             return provided;

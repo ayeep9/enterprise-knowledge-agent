@@ -31,6 +31,7 @@
 > 2026-11-23 十五追加（P24）：**检索负反馈闭环 + 样本自动回流训练集完成**（`backend/rag-kb` 新增 `com.rag.kb.feedback`：五类反馈 THUMB_UP/IRRELEVANT/HALLUCINATION/INCOMPLETE/DOC_ERROR + 可选备注，绑定 sessionId/messageId/kbId/query/traceId/expId/version/strategySig/experimentSig/cacheStatus/latencyMs；同步受理只做校验+入队（不查样本表），异步消费写 `rag_retrieval_sample`（`source=USER_FEEDBACK`，Flyway **V12** 追加 source/feedback_type/session_id/message_id/feedback_operator 五列，存量回填 AUTO_SAMPLE）；回流门槛 = `reflow-enabled` → 负反馈 → `editor-reflow-only`（EDITOR+）→ 去重窗口 → 单空间日上限；队列满/写库重试耗尽只丢样本、绝不阻塞问答；权限 = 本人会话可提交、空间 ADMIN+ 看汇总、EDITOR+ 看 backlog，越权统一 200+code=1003；13 键 `rag.retrieval.feedback.*` Nacos 热生效；审计 `tool_name=kb-feedback`；**913 测试全绿**（867 + 46 新增），E2E 10/10），详见 docs/adr/ADR-17-retrieval-feedback-loop.md 与 docs/nacos-container-guide.md §28。
 > 2026-11-24 十六追加（P25）：**检索异常诊断引擎 + 自动告警工单 + 根因归类完成**（backend/rag-kb 新增 `com.rag.kb.diagnose`：21 类（5 规则实现 / 7 根因 / 聚合 / 工单服务 / 推送门面 / 审计 / 指标 / EPP+配置）+ Flyway **V13** `rag_alarm_ticket`；窗口聚合按 空间×实验组×策略签名 统计召回/负反馈/缓存命中/P95/超时/零召回；规则异常逐条隔离、诊断在 `scheduling-1` 独立线程、DB 表锁期间问答 p95=32ms；去噪合并/静默/上限丢弃、RBAC（READER 只读、写与导出需 ADMIN、全局工单仅平台管理员）、Log/Webhook 推送渠道；`rag.diagnose.*` 28 键 + `rag.alarm.push.*` 5 键 Nacos 热生效（`fixed-delay-ms`/`initial-delay-ms` 需重启）；**986 测试全绿**（913 + 73 新增）、E2E 9/10（唯一 FAIL 为 Open-Meteo 外网不可达），详见 docs/adr/ADR-18-diagnose-alarm-engine.md 与 docs/nacos-container-guide.md §29。
 > 2026-11-24 十七追加（P26）：**双编排引擎完成**（默认 Spring AI Alibaba `ReactAgent` 主线 + 自研状态机 `self-built` 可选；`AgentFacade` 门面 + `ToolAdapter` 双向工具适配 + `AgentApprovalAspect`+`rag_agent_snapshot`(V14) HITL 快照续跑 + 流式桥接 + `rag_agent_engine_*{agent_engine}` 双引擎指标；`rag.agent.engine-mode` Nacos 热切换免重启；**1034 测试全绿**（986 + 48），双引擎 E2E 各 11/11（`scripts/e2e-agent-engine.ps1`），详见 docs/adr/ADR-19-dual-agent-engine.md 与 docs/nacos-container-guide.md §30。
+> 2026-11-26 十九追加（P28）：**多模型资源池 + 按引擎路由（权重/标签/熔断降级）完成**（`backend/agent-service/src/main/java/com/rag/agent/modelpool`：`ModelPoolRegistry`（健康探测+手动覆盖）、`ModelRouteService`（disabled→manual→sticky→健康+熔断权重→priority 降级）、`ModelCircuitBreaker`（`(engine,modelId)` 粒度，连续失败/窗口失败率/半开探测）、`RoutingChatModel`（Spring AI ChatModel 装饰器）+ `RoutingModelGateway`（自研 ModelGateway 装饰器，@Primary）、`ModelPoolController`（`/internal/model-pool/{list,audit,manual-switch,probe}`）、`rag_model_*` 指标、Flyway **V15** `rag_model_route_event`、网关 `ModelCircuitAlertListener` 联动 P25 工单、Grafana 追加 4 面板、Prometheus `rag-model-pool` 4 条告警；`rag.model.route.*` Nacos 热生效实测 1466ms、开关关闭直连原模型；**1073 测试全绿**（1048 + 25），双引擎 E2E 各 11/11），详见 docs/model-pool-and-routing.md 与 docs/adr/ADR-20-model-pool-routing.md。
 > 2026-11-25 十八追加（P27）：**双引擎可观测体系标准化完成**（`backend/agent-service/src/main/java/com/rag/agent/metrics`：`AgentMetricsService`（run/tool/approval/snapshot/engine-switch 七组指标，标签 `engine-mode`/`tool-name`/`approval-status`/`snapshot-status`）+ `AgentMetricsAspect`（门面/工具/审批/快照四处埋点，关闭态零开销短路）+ `AgentTraceTags`（MDC + Micrometer Tracer 动态标签）+ `AgentMetricsConfiguration`（公共标签/直方图/噪声过滤）；`/actuator/prometheus` 导出 + Grafana 预置看板 + Prometheus 告警规则 + 告警联动 P25 工单（`AGENT_*` 规则工单自动附 metrics/dashboard 链接）；`rag.agent.metrics.*` 10 键 Nacos 热生效免重启；**1048 测试全绿**（1035 + 13），双引擎 E2E 各 11/11），详见 docs/observability/agent-metrics.md、docs/adr/ADR-19-dual-agent-engine.md §15、docs/nacos-container-guide.md §31。
 
 ---
@@ -1541,5 +1542,75 @@ Invoke-RestMethod -Method Post http://127.0.0.1:18180/internal/agent/metrics/eva
 2. 局部回退：删 `management.endpoints.web.exposure.include` 中的 `prometheus,metrics`，业务不受影响。
 3. 代码回滚：`git revert` 本次提交 → 回到 P26 `b3a06f7`，双引擎能力保留。
 4. 数据侧：无 DDL、无业务表变更；观测栈 `docker compose down`（命名卷保留）。
+
+---
+
+## P28 多模型资源池 + 按引擎路由（2026-11-26，feature/springai-alibaba-agent-main）
+
+### 目标
+
+在双编排引擎之上增加模型路由桥接层：多模型池化、双引擎隔离、权重/标签分流、熔断降级、健康探测、Nacos 热配置、模型维度可观测，且**不改 `AgentFacade` 签名**。
+
+### 交付物
+
+| 类别 | 文件 |
+|---|---|
+| 核心 | `backend/agent-service/src/main/java/com/rag/agent/modelpool/{ModelPoolProperties,ModelRouteSettings,ModelRouteContext,ModelRouteService,ModelRouter…,ModelCircuitBreaker,ModelPoolRegistry,ModelRouteMetrics,ModelRouteInterceptor,ModelRouteAuditService,ModelRouteAuditListener,RouteDecision}.java` |
+| 桥接 | `modelpool/RoutingChatModel.java`（Spring AI `ChatModel` 装饰器）、`modelpool/RoutingModelGateway.java`（自研 `ModelGateway` 装饰器，`@Primary`） |
+| 接线 | `engine/SpringAiChatModelProvider.java`（按开关返回路由/原模型）、`engine/AgentFacade.java`（入口写 `ModelRouteContext`，finally 清理） |
+| 接口 | `internal/ModelPoolController.java`：`GET /internal/model-pool/list`、`GET /audit`、`POST /manual-switch`、`POST /probe` |
+| 持久化 | `common-core` `ModelRouteEventEntity` + `ModelRouteEventRepository`；Flyway **V15** `rag_model_route_event` |
+| 告警联动 | `backend/gateway-service/src/main/java/com/rag/gateway/obs/ModelCircuitAlertListener.java`（`MODEL_CIRCUIT_OPEN` → P25 工单，附 metrics/dashboard 链接） |
+| 观测 | `deploy/observability/prometheus/rag-agent-alerts.yml` 新增 `rag-model-pool` 组；`deploy/observability/grafana/rag-agent-dual-engine-dashboard.json` 追加 4 面板 |
+| 文档 | `docs/model-pool-and-routing.md`、`docs/adr/ADR-20-model-pool-routing.md` |
+| 单测 | `backend/agent-service/src/test/java/com/rag/agent/modelpool/{ModelCircuitBreakerTest,ModelRouteServiceTest,ModelRouteSettingsTest,ModelRouteInterceptorTest}.java`（25 例） |
+
+### 配置（Nacos `rag-gateway.yaml`）
+
+`rag.model.route.enabled`（总开关）、`health-interval-seconds`、`breaker.{failure-threshold,failure-rate-threshold,window-size,open-seconds,half-open-probes,timeout-ms}`、`pools.<engine>[]`（id/provider/base-url/model/weight/priority/health-check/temperature）、`sticky[]`（model-id + user-ids/session-ids/spaces）。`ModelRouteSettings` 每秒重绑 + 1s 缓存。
+
+### 门禁证据
+
+| 门禁 | 结果 | 实测 |
+|---|---|---|
+| ① 配置热生效 | ✅ | 新增模型 1466ms 生效；`enabled=false` 后聊天正常且日志 `mdl= rte=` 为空（绕开路由），恢复后 `mdl=sa-main rte=ok` |
+| ② 双引擎隔离 | ✅ | `engine-mode=self-built` + 手动切 `sb-flaky`：连续 3 次失败后 `rag_model_circuit_state{sb-flaky}=2`，同一时刻 `sa-flaky/sa-main/sb-main` 均 `0` |
+| ③ 权重分流 | ✅ | `sa-main:70 / sa-backup:30`，10 次串行问答 `sa-main=7 / sa-backup=3`；sticky（alice→sa-backup）命中 `route_status=sticky` |
+| ④ 熔断+降级 | ✅ | `sa-flaky`（死端口 11999）3 次失败 → OPEN → 请求由 `sa-main` 以 `route_status=fallback` 接管；审计 `CIRCUIT_OPEN`；P25 工单 `#28 MODEL_CIRCUIT_OPEN`；改回地址后半开→`CIRCUIT_CLOSE` 自动回切 |
+| ⑤ 指标/链路 | ✅ | `/actuator/prometheus` 暴露 `rag_model_route_total{mode_id,model_provider,engine_mode,route_status}`、`rag_model_call_total{outcome}`、`rag_model_call_duration_seconds_bucket`、`rag_model_circuit_state`、`rag_model_health`；日志 `[eng=spring-ai-alibaba ... mdl=sa-main rte=ok]` |
+| ⑥ 正交兼容 | ✅ | E2E demo 覆盖登录/会话/上传/RAG/工具/审批/回收站，SSE 与缓存无回归 |
+| ⑦ 单测+E2E | ✅ | 全量 **1073**（common 55 / ai-bridge 83 / agent-toolkit 146 / rag-service 189 / rag-kb 367 / agent-service 125 / gateway 108）；双引擎 E2E 各 11/11 |
+
+### 运维命令
+
+```powershell
+$h = @{ 'X-Internal-Token' = 'rag-internal-2026' }
+Invoke-RestMethod 'http://127.0.0.1:18180/internal/model-pool/list' -Headers $h | ConvertTo-Json -Depth 6
+Invoke-RestMethod -Method POST 'http://127.0.0.1:18180/internal/model-pool/manual-switch' -Headers $h -ContentType 'application/json' `
+  -Body (@{engine='spring-ai-alibaba';modelId='sa-backup';operator='ops';reason='incident'} | ConvertTo-Json)
+Invoke-RestMethod -Method POST 'http://127.0.0.1:19090/-/reload'   # 重载 Prometheus 规则
+```
+
+### 坑
+
+1. Spring AI `OpenAiChatModel` 默认 `RetryTemplate` 10 次指数退避，会把“切备用”拖到分钟级 → `RoutingChatModel.build()` 必须显式 `maxAttempts(1)` + `JdkClientHttpRequestFactory`（连接 3s / 读 `breaker.timeout-ms`）。
+2. Micrometer `Gauge` 对 lambda 只持弱引用，被 GC 后导出 NaN → 健康 Gauge 的 `Supplier` 必须用 Map 强引用保活。
+3. 熔断器窗口失败率分支会被历史失败触发 → 单测里测“连续失败清零”需把 `window-size` 调大、`failure-rate-threshold=1.0`。
+4. Nacos 删除 dataId 不会让运行进程回退默认值（空内容刷新被忽略），要么发布显式默认值，要么重启。
+5. Prometheus 规则文件变更后需 `POST /-/reload`（容器启动参数含 `--web.enable-lifecycle`），否则只加载旧组。
+
+### 回滚
+
+1. 软回滚：Nacos `rag.model.route.enabled=false`（4s 内生效，直连原单模型）。
+2. 清空 `pools` / 删除路由 Bean。
+3. `git revert <P28 commit>` 回 `f92847d`。
+4. 观测侧删除 `rag-model-pool` 告警组与 4 个面板；`rag_model_route_event` 表可保留（无业务依赖）。
+
+### 风险
+
+- 熔断为进程内状态，集群多节点不共享；
+- 手动覆盖不持久（重启丢失）；
+- 健康探测依赖 `GET {base}/models`，不支持该端点的云端服务需 `health-check: false`；
+- 审计表无自动清理。
 
 

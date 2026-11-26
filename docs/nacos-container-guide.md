@@ -2123,3 +2123,65 @@ curl.exe -s http://127.0.0.1:18180/internal/agent/metrics -H "X-Internal-Token: 
 
 回滚顺序：`enabled=false`（软） → `alert-enabled=false`（仅停告警） → 回滚 `management` 暴露配置 → `git revert <P27 commit>`。
 
+## 32. P28 多模型路由配置（`rag.model.route.*`，2026-11-26）
+
+> 完整设计见 [`docs/model-pool-and-routing.md`](model-pool-and-routing.md) 与 [`docs/adr/ADR-20-model-pool-routing.md`](adr/ADR-20-model-pool-routing.md)。网关进程发布到 `rag-gateway.yaml`（dataId 同名，group `DEFAULT_GROUP`）；agent 独立进程可发布到 `rag-agent.yaml`。
+
+### 32.1 键清单（全部热刷新，`ModelRouteSettings` 每秒重绑 + 1s 缓存）
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `rag.model.route.enabled` | `true` | 总开关；false = 直连原单模型（软回滚） |
+| `rag.model.route.health-interval-seconds` | `30` | 健康探测周期，下限 5s |
+| `rag.model.route.breaker.failure-threshold` | `3` | 连续失败阈值 |
+| `rag.model.route.breaker.failure-rate-threshold` | `0.5` | 滑动窗口失败率阈值 |
+| `rag.model.route.breaker.window-size` | `10` | 窗口样本数 |
+| `rag.model.route.breaker.open-seconds` | `30` | 熔断保持时长 |
+| `rag.model.route.breaker.half-open-probes` | `2` | 半开连续成功次数 |
+| `rag.model.route.breaker.timeout-ms` | `60000` | 慢调用判失败阈值 + HTTP 读超时 |
+| `rag.model.route.pools.<engine>[].*` | 空 | 模型端点：`id/provider/base-url/api-key/model/weight/priority/timeout-seconds/temperature/health-check` |
+| `rag.model.route.sticky[].*` | 空 | 标签路由：`name/model-id/user-ids/session-ids/spaces` |
+
+引擎键固定为 `spring-ai-alibaba` 与 `self-built`，两侧模型池完全独立（含熔断状态）。
+
+### 32.2 发布样例
+
+```powershell
+$yaml = @'
+rag:
+  model:
+    route:
+      enabled: true
+      health-interval-seconds: 30
+      pools:
+        spring-ai-alibaba:
+          - { id: sa-main, provider: ollama, base-url: 'http://127.0.0.1:11434/v1', model: 'qwen3-4b:latest', weight: 70, priority: 0 }
+          - { id: sa-backup, provider: ollama, base-url: 'http://127.0.0.1:11434/v1', model: 'qwen3-4b:latest', weight: 30, priority: 1 }
+        self-built:
+          - { id: sb-main, provider: ollama, base-url: 'http://127.0.0.1:11434/v1', model: 'qwen3-4b:latest', weight: 100, priority: 0 }
+'@
+Invoke-WebRequest -UseBasicParsing -Method POST 'http://127.0.0.1:18848/nacos/v1/cs/configs' `
+  -Body @{ dataId='rag-gateway.yaml'; group='DEFAULT_GROUP'; type='yaml'; content=$yaml }
+```
+
+> 发布时 body 必须整份文档（Nacos 覆盖式写入），不要把 `rag.agent.metrics.*` 等其他键丢掉。
+
+### 32.3 生效判据
+
+```powershell
+$h=@{'X-Internal-Token'='rag-internal-2026'}
+(Invoke-RestMethod 'http://127.0.0.1:18180/internal/model-pool/list' -Headers $h).pools | ConvertTo-Json -Depth 5
+curl.exe -s http://127.0.0.1:18180/actuator/prometheus | Select-String 'rag_model_'
+```
+
+- 池列表出现新模型、`health`/`weight` 与配置一致 → 已生效（实测新增模型 1466ms）；
+- 关闭 `enabled` 后日志 `mdl=` 为空、`rag_model_route_total` 停增，业务答复正常。
+
+### 32.4 与 Sentinel / P22 A-B 的关系
+
+顺序：A/B 染色（`rag.retrieval.experiment.*`）→ 模型路由（`rag.model.route.*`）→ 模型调用；Sentinel 在网关 HTTP 层限流，三者互不改写配置。
+
+### 32.5 回滚
+
+`rag.model.route.enabled=false`（4s 生效）→ 清空 `pools` → `git revert <P28 commit>`；观测侧删除 Prometheus `rag-model-pool` 组与 Grafana 4 个面板。
+

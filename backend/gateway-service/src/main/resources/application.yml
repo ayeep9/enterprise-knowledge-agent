@@ -411,6 +411,56 @@ rag:
       alert-cooldown-seconds: ${RAG_AGENT_METRICS_ALERT_COOLDOWN_SECONDS:300}
       # 看板地址（工单 links.dashboard 指向，Grafana 导入 deploy/observability 后可用）
       dashboard-url: ${RAG_AGENT_METRICS_DASHBOARD_URL:/grafana/d/rag-agent-dual-engine}
+    # ---------- P28 多模型池路由（Nacos 热刷新，改配置无需重启） ----------
+    model:
+      route:
+        # 路由总开关：false = 完全回退原有单模型直连（零侵入软回滚）
+        enabled: ${RAG_MODEL_ROUTE_ENABLED:true}
+        # 健康探测周期（秒，最小 5）
+        health-interval-seconds: ${RAG_MODEL_HEALTH_INTERVAL_SECONDS:30}
+        # 熔断参数（单机内存级，按 engine+model 粒度隔离）
+        breaker:
+          # 连续失败次数阈值
+          failure-threshold: ${RAG_MODEL_BREAKER_FAILURE_THRESHOLD:3}
+          # 窗口失败率阈值（0~1，窗口样本不足时只看连续失败）
+          failure-rate-threshold: ${RAG_MODEL_BREAKER_FAILURE_RATE_THRESHOLD:0.5}
+          # 滑动窗口样本数
+          window-size: ${RAG_MODEL_BREAKER_WINDOW_SIZE:10}
+          # 熔断打开时长（秒），到期转半开
+          open-seconds: ${RAG_MODEL_BREAKER_OPEN_SECONDS:30}
+          # 半开探测成功次数，达到即闭合
+          half-open-probes: ${RAG_MODEL_BREAKER_HALF_OPEN_PROBES:2}
+          # 单次调用超时（毫秒），超过即记一次失败（熔断依据）
+          timeout-ms: ${RAG_MODEL_BREAKER_TIMEOUT_MS:60000}
+        # 双引擎模型池隔离：pools 下按引擎各配一份，互不影响
+        # 默认注释态（不配置模型池 = 路由层直连原单模型，行为与 P27 完全一致）
+        # pools:
+        #   spring-ai-alibaba:
+        #     - id: qwen-main
+        #       provider: ollama
+        #       base-url: http://127.0.0.1:11434/v1
+        #       model: qwen3-4b:latest
+        #       weight: 70
+        #       priority: 0
+        #       tags: [main]
+        #     - id: qwen-backup
+        #       provider: ollama
+        #       base-url: http://127.0.0.1:11434/v1
+        #       model: qwen2.5:1.5b
+        #       weight: 30
+        #       priority: 1
+        #       tags: [backup]
+        #   self-built:
+        #     - id: qwen-main
+        #       provider: ollama
+        #       base-url: http://127.0.0.1:11434/v1
+        #       model: qwen3-4b:latest
+        #       weight: 100
+        # 标签路由：按用户/会话/空间强制绑定模型（优先级高于权重）
+        # sticky:
+        #   - name: vip-alice
+        #     model-id: qwen-main
+        #     user-ids: [alice]
 
   # ---------- 天气 API（P2 子代理预留配置，P1 仅读取不调用） ----------
   weather:
@@ -557,9 +607,10 @@ logging:
   # P3：日志注入 MDC traceId（TraceFilter 写入），实现全链路日志串联
   # P27：追加双引擎链路标签（AgentTraceTags 写入），日志平台可按引擎/工具/审批/快照过滤，
   #      与同一条 traceId 关联；空值输出 "-" 便于 grep 对齐。
+  # P28：追加模型路由标签 mdl（model-id）/ rte（route-status），可按模型过滤日志与链路。
   # 演示代码（Demo）：仅 pattern 拼接 traceId；生产推荐接 Micrometer Tracing 透传上下游
   pattern:
-    level: "%5p [%X{traceId:-}] [eng=%X{engine-mode:-} tool=%X{tool-name:-} appr=%X{approval-status:-} snap=%X{snapshot-status:-}]"
+    level: "%5p [%X{traceId:-}] [eng=%X{engine-mode:-} tool=%X{tool-name:-} appr=%X{approval-status:-} snap=%X{snapshot-status:-} mdl=%X{model-id:-} rte=%X{route-status:-}]"
 
 # P5-B Sentinel：入口限流 + Feign 熔断降级；规则 dataId 存 Nacos（SENTINEL_GROUP）。
 # 数据源地址与 bootstrap Nacos 同源（受 nacos.docker-mode 影响：docker->18848 / 外部->8848），
