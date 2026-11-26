@@ -1,7 +1,7 @@
 # P30 阶段性交接（多租户隔离 + 全链路脱敏 + 配额 + 审计总览）
 
 > 状态：**已完成（门禁①–⑦全绿、单测 1138、双引擎 E2E 各 10/10、e2e-demo 10/10），已提交并推送**。
-> 分支：`feature/springai-alibaba-agent-main`（基线 `41c7f08`）｜`main`：`b65c475` 未动
+> 分支：`feature/springai-alibaba-agent-main`（基线 `41c7f08`，P30 提交 `3004341`）｜`main`：`b65c475` 未动
 > 记录时间：2026-11-26 23:00（Asia/Shanghai）｜本文件保留作 P30 交接存档，最新结论见 `docs/multi-tenant-isolation.md` 第 13 节
 
 ---

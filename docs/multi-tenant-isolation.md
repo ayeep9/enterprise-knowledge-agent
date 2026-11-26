@@ -258,6 +258,8 @@ git revert <P30 commit>
 
 ## 13. 门禁证据（本机实测，2026-11-26）
 
+对应提交：`3004341`（P30 主体；基线 `41c7f08`）。
+
 运行环境：gateway 单进程 local 模式 `http://127.0.0.1:18180`（pid 2708），Nacos 容器 `18848`，MySQL `13306`，Redis `16379`；账号 alice（PLATFORM_ADMIN/tenant-default）、carol（TENANT_ADMIN/tenant-b）。
 
 | 门禁 | 实测结论 | 关键证据 |

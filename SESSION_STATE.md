@@ -1711,7 +1711,7 @@ Invoke-WebRequest 'http://127.0.0.1:18180/api/kb/mining/export?kbId=kb-alice&for
 | 单测 | `mvn -B -o test` **BUILD SUCCESS，1138 全绿**（common 76 / ai-bridge 85 / agent-toolkit 146 / rag-service 189 / rag-kb 377 / agent-service 125 / gateway 140） |
 | 运行态门禁①–⑦ | **全部通过**（证据见 `docs/multi-tenant-isolation.md` 第 13 节） |
 | 双引擎 E2E | `-SkipDemo` 各 10/10（spring-ai-alibaba / self-built）；`e2e-demo` 10/10 |
-| Git | P30 提交已 push `origin/feature/springai-alibaba-agent-main`（基线 `41c7f08`） |
+| Git | P30 提交 **`3004341`** 已 push `origin/feature/springai-alibaba-agent-main`（基线 `41c7f08`） |
 | 运行进程 | gateway 单进程 local（18180，pid 2708）；Ollama 运行中 |
 
 ### 已落地能力
