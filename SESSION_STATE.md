@@ -1654,7 +1654,7 @@ Invoke-RestMethod -Method POST 'http://127.0.0.1:19090/-/reload'   # 重载 Prom
 | ④ 幂等 | ✅ | task1 FAILED → task2 CANCELLED → task3 SUCCESS 2/2；重复触发 DUPLICATE、冷却期 COOLDOWN、撤销 15s 后可重建 |
 | ⑤ 权限 | ✅ | bob READER report OK，export/trigger/cancel 全 1003；EDITOR 仍不可导出；非成员 report 1003；alice `__all__` 导出 11 行 |
 | ⑥ 热生效+降级 | ✅ | interval 60→1 立即生效；enabled=false 后 run 9999/report 只读；reindex=false 返回 DISABLED；low-score 1.5 时 LOW_SCORE 8→3；恢复后回正，pid 24756 未变 |
-| ⑦ 回归 | ✅ | 全量 **1088**（common 55 / ai-bridge 83 / agent-toolkit 146 / rag-service 189 / rag-kb 377 / agent-service 125 / gateway 113）；双引擎 E2E 通过 |
+| ⑦ 回归 | ✅ | 全量 **1088**（common 55 / ai-bridge 83 / agent-toolkit 146 / rag-service 189 / rag-kb 377 / agent-service 125 / gateway 113）；双引擎 E2E `-SkipDemo` 各 **10/10**；`e2e-demo` 9/10，唯一失败为天气（Open-Meteo 外网不可达，非 P29 回归） |
 
 ### 运维命令
 
@@ -1675,6 +1675,12 @@ Invoke-WebRequest 'http://127.0.0.1:18180/api/kb/mining/export?kbId=kb-alice&for
 5. Docker MySQL 客户端必须用长选项 `--host=127.0.0.1`，短选项 `-h127.0.0.1` 会被 PowerShell 拆坏。
 6. 中文路径写库必须走 `.sql` 文件 `docker cp` + `source`，直接在 `-e` 里传中文会被控制台编码替换成 `?`。
 7. Nacos 覆盖式发布，改 `rag.mining.*` 时要保留整份 `rag-gateway.yaml`；删除 dataId 不会让运行进程回落默认值。
+
+### 提交与数据清理
+
+- commit **d49c424**（30 files，+3260 / −5），已 push `cd13b61..d49c424` 到 `origin/feature/springai-alibaba-agent-main`；main 保持 `b65c475`。
+- 验证夹具（样本 9001–9024、10 条标注、任务 1–3、告警工单 #32）已清理，`rag_retrieval_sample` 回到 129 条、`mining_level` 非空 0 条、`rag_reindex_task` 0 条。
+- 网关最终进程 pid 6276（`p29-gateway-final.log`），18180 健康 UP，Nacos 无 `engine-mode` 残留。
 
 ### 回滚
 
