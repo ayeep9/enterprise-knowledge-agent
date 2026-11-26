@@ -95,7 +95,7 @@ Invoke-WebRequest -UseBasicParsing -Method POST 'http://127.0.0.1:18848/nacos/v1
 | ④ 审计大盘 | alice `/api/tenant/overview`、`/api/audit/global?from&to`；carol 同接口 | 平台看全租户、租户管理员只本租户；导出 CSV 带 SHA-256 头 |
 | ⑤ 兼容 | 跑 `scripts/e2e-agent-engine.ps1 -SkipSwitch -SkipDemo` 两引擎 + `scripts/e2e-demo.ps1` | 各 10/10 / 10/10（天气可能因外网失败） |
 | ⑥ 热生效 | Nacos 改 `rag.tenant.desensitize.enabled=false`、`grayscale-tenants=[tenant-default]`、`custom-patterns` | 下一请求生效、pid 不变、日志 `[tenant] 脱敏自定义规则加载完成 source=refresh rules=N` |
-| ⑦ 回归 | `mvn -B -o test`（已过：1128）、双引擎 E2E | 全绿 |
+| ⑦ 回归 | `mvn -B -o test`（已过：1138）、双引擎 E2E | 全绿 |
 
 ### 5.4 收尾
 
@@ -124,4 +124,4 @@ Invoke-WebRequest -UseBasicParsing -Method POST 'http://127.0.0.1:18848/nacos/v1
 - 设计：`docs/adr/ADR-22-multi-tenant-isolation.md`、`docs/multi-tenant-isolation.md`
 - Nacos 配置：`docs/nacos-container-guide.md` §34
 - 迁移：`backend/gateway-service/src/main/resources/db/migration/V17__multi_tenant_isolation.sql`
-- 测试日志：`logs/p30-test5.log`（1128 全绿）、`logs/p30-package.log`（打包）
+- 测试日志：`logs/p30-test5.log`（阶段性 1128）、最终 1138 见 `docs/multi-tenant-isolation.md` 第 13 节；`logs/p30-package.log`（打包）
