@@ -86,7 +86,27 @@ P30 在既有空间 RBAC 之上加一层租户顶层隔离，25 张业务表统�
 
 > 一键回退：Nacos 设 `rag.tenant.enabled=false`（回退空间权限，`tenant_id` 数据保留）；脱敏单独关 `rag.tenant.desensitize.enabled=false`。详见 [`docs/multi-tenant-isolation.md`](docs/multi-tenant-isolation.md) 与 [`docs/adr/ADR-22-multi-tenant-isolation.md`](docs/adr/ADR-22-multi-tenant-isolation.md)。
 
+## SLO 管控、慢查询隔离与热点熔断（P31，2026-11-26）
+
+P31 把 SLO 阈值管控、快慢线程池隔离、热点缓存熔断、请求优先级调度做成**网关层前置能力**，不侵入问答主链路；关闭开关即回到 P30 行为：
+
+| 能力 | 实现 |
+|---|---|
+| 多维 SLO 阈值 | `SloRuleEvaluator` 按 引擎 < 租户 < 空间 < 模型 顺序合并 `p95/p99/错误率/QPS/慢阈值`，全部 Nacos 热刷新 |
+| 网关拦截 | `SloGatewayFilter`（`@Order(HIGHEST_PRECEDENCE+20)`）：优先级解析、QPS 预检、流量打标、窗口记账、慢采样、违规打标响应头 `X-Slo-*` |
+| 快慢线程池隔离 | `PriorityThreadPoolExecutor` + `SloThreadPoolManager`：正常池 / 慢查询池各自并发度与队列，动态扩容，线程名 `slo-normal-*` / `slo-slow-*` |
+| 热点熔断 | `HotKeyDetector`（Caffeine 本地窗口 + Redis 共享计数）+ `SloHotkeyBypassCache`：热点旁路返回缓存兜底，无缓存则 `1014` 限流 |
+| 请求优先级 | `SloPriorityService`：平台超管 0 > 租户管理员 1 > 普通用户 2；池饱和时低优先级 `1012`（HTTP 429），高优先级直通 |
+| 慢查询采样/回放 | `SlowQuerySampler` 有界队列异步落库（含栈快照、脱敏后 query）；平台超管按 traceId 检索并回放，`replay_count` 累加 |
+| 运维接口 | `GET /api/slo/overview|rules|pool|hotkey/list`、`GET /api/slo/slow-query/list`、`POST /api/slo/slow-query/replay` |
+| 指标 | `rag_slo_breach_total{dim_type,dim_id,reason}`、`rag_slo_request_duration_seconds{tenant_id,kb_id,engine_mode,model_id,priority,slow_flag,hotkey_flag,outcome}`、`rag_slow_query_total`、`rag_hotkey_trigger_total`、`rag_slo_pool_active|queue` |
+| 告警联动 | 网关内 `SloAlertEvaluator`（15s）与 Prometheus 规则组 `rag-slo`：`SLO_P95_BREACH`/`SLO_ERROR_RATE`/`SLO_SLOW_RATIO`/`SLO_HOTKEY_STORM`/`SLO_POOL_SATURATION` → P25 工单 |
+| 数据迁移 | Flyway V18 `rag_slow_query_sample`（`tenant_id`、`kb_id`、`trace_id`、耗时、栈快照、`replay_count`） |
+
+> 一键回退：Nacos 设 `rag.slo.enabled=false`（不拦截/不进池/不采样/不告警）；可局部关 `hotkey.enabled`/`slow-sample.enabled`/`priority.enabled`/`pool.enabled`。详见 [`docs/slo-operations.md`](docs/slo-operations.md) 与 [`docs/adr/ADR-23-slo-and-slow-query-isolation.md`](docs/adr/ADR-23-slo-and-slow-query-isolation.md)。
+
 ---
+
 ## 1. 项目简介
 
 面向企业内网的私有知识问答助手：员工把制度文档（员工手册 / 产品手册 / 运维规范等）上传入库，之后用自然语言提问，系统自动完成「意图路由 → 子代理检索 → 上下文隔离合成 → 流式作答」。除知识库问答外，Agent 还能调用外部工具（如天气），并对**删除文档这类高危动作强制走人工审批**，审批通过后才级联执行。

@@ -2352,3 +2352,142 @@ Invoke-WebRequest 'http://127.0.0.1:18180/api/audit/export?tenantId=tenant-b' -H
 `rag.tenant.enabled=false`（免重启，回退空间权限）→ `rag.tenant.desensitize.enabled=false`（仅关脱敏）→ `git revert <P30 commit>`；数据侧 `tenant_id` 列与 `rag_tenant` 表保留不删，重新开启可继续使用。
 
 
+
+## 35. P31 SLO 管控 / 快慢池 / 热点熔断 / 慢采样配置（`rag.slo.*`，2026-11-26）
+
+### 35.1 键位表
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `rag.slo.enabled` | `true` | 总闸；false = 不拦截、不进池、不采样、不告警，回到 P30 基线（软回滚） |
+| `rag.slo.window-seconds` | `60` | 滑动统计窗口（P95/P99/错误率/慢占比） |
+| `rag.slo.slow-threshold-ms` | `800` | 全局慢请求阈值（毫秒） |
+| `rag.slo.min-samples` | `5` | 窗口内最少样本数，不足不判违规 |
+| `rag.slo.alert-enabled` | `true` | 是否生成 `SLO_*` 工单 |
+| `rag.slo.alert-cooldown-seconds` | `60` | 同维度同规则告警冷却 |
+| `rag.slo.slow-ratio-threshold` | `0.3` | 慢请求占比告警阈值（0~1） |
+| `rag.slo.dashboard-url` | `/index.html#slo` | 工单详情引用的大盘地址 |
+| `rag.slo.evaluate-interval-ms` | `15000` | 网关内告警评估间隔（改后需重启） |
+| `rag.slo.initial-delay-ms` | `20000` | 首次评估延迟 |
+| `rag.slo.defaults.p95-ms` | `3000` | 基础 P95 阈值 |
+| `rag.slo.defaults.p99-ms` | `6000` | 基础 P99 阈值 |
+| `rag.slo.defaults.error-rate` | `0.2` | 基础错误率阈值 |
+| `rag.slo.defaults.qps` | `200` | 基础单租户 QPS 上限 |
+| `rag.slo.defaults.slow-ms` | `800` | 基础慢阈值 |
+| `rag.slo.engines.<engine>` | 空 | 引擎维度覆盖（`spring-ai-alibaba` / `self-built`） |
+| `rag.slo.tenants.<tenantId>` | 空 | 租户维度覆盖 |
+| `rag.slo.kbs.<kbId>` | 空 | 空间维度覆盖 |
+| `rag.slo.models.<modelId>` | 空 | 模型维度覆盖（P28 路由模型 ID） |
+| `rag.slo.pool.enabled` | `true` | 快慢池隔离开关 |
+| `rag.slo.pool.normal-concurrency` | `32` | 正常池并发度（热调整） |
+| `rag.slo.pool.slow-concurrency` | `4` | 慢池并发度（热调整） |
+| `rag.slo.pool.queue-capacity` | `200` | 每池排队上限（热调整） |
+| `rag.slo.pool.keep-alive-seconds` | `60` | 空闲线程回收 |
+| `rag.slo.pool.timeout-ms` | `120000` | 单请求池内最长等待 |
+| `rag.slo.hotkey.enabled` | `true` | 热点检测开关 |
+| `rag.slo.hotkey.threshold` | `20` | 窗口内触发次数阈值 |
+| `rag.slo.hotkey.window-seconds` | `60` | 本地热点窗口 |
+| `rag.slo.hotkey.ttl-seconds` | `300` | 热点标记保留 |
+| `rag.slo.hotkey.bypass-enabled` | `true` | 无缓存时是否直接 1014 拒绝（false=只记录不拦截） |
+| `rag.slo.hotkey.bypass-ttl-seconds` | `60` | 旁路缓存 TTL |
+| `rag.slo.hotkey.redis-enabled` | `true` | 是否叠加 Redis 共享计数（异常自动降级本地） |
+| `rag.slo.slow-sample.enabled` | `true` | 慢查询采样开关（独立灰度） |
+| `rag.slo.slow-sample.threshold-ms` | `800` | 采样阈值 |
+| `rag.slo.slow-sample.max-stack-chars` | `2000` | 栈快照最大字符 |
+| `rag.slo.slow-sample.queue-capacity` | `200` | 采样队列长度（满则丢弃） |
+| `rag.slo.priority.enabled` | `true` | 优先级调度开关（false=全部按 2 处理） |
+
+`engines/tenants/kbs/models` 的子键与 `defaults` 相同：`p95-ms/p99-ms/error-rate/qps/slow-ms`，只需写要覆盖的字段；合并顺序 `engine < tenant < kb < model`。
+
+### 35.2 发布样例（追加到 `rag-gateway.yaml`，覆盖式写入，勿丢其他键）
+
+```powershell
+$yaml = @'
+rag:
+  slo:
+    enabled: true
+    window-seconds: 60
+    slow-threshold-ms: 800
+    min-samples: 5
+    alert-enabled: true
+    alert-cooldown-seconds: 60
+    slow-ratio-threshold: 0.3
+    defaults:
+      p95-ms: 3000
+      p99-ms: 6000
+      error-rate: 0.2
+      qps: 200
+      slow-ms: 800
+    engines:
+      spring-ai-alibaba:
+        p95-ms: 4000
+    tenants:
+      tenant-b:
+        p95-ms: 1500
+        qps: 50
+    kbs:
+      "1":
+        p95-ms: 2000
+    models:
+      sa-main:
+        p95-ms: 2500
+    pool:
+      enabled: true
+      normal-concurrency: 32
+      slow-concurrency: 4
+      queue-capacity: 200
+      keep-alive-seconds: 60
+      timeout-ms: 120000
+    hotkey:
+      enabled: true
+      threshold: 20
+      window-seconds: 60
+      ttl-seconds: 300
+      bypass-enabled: true
+      bypass-ttl-seconds: 60
+      redis-enabled: true
+    slow-sample:
+      enabled: true
+      threshold-ms: 800
+      max-stack-chars: 2000
+      queue-capacity: 200
+    priority:
+      enabled: true
+'@
+Invoke-WebRequest -UseBasicParsing -Method POST 'http://127.0.0.1:18848/nacos/v1/cs/configs' `
+  -Body @{ dataId='rag-gateway.yaml'; group='DEFAULT_GROUP'; type='yaml'; content=$yaml }
+```
+
+### 35.3 生效判据
+
+```powershell
+$t=(Invoke-RestMethod -Method Post 'http://127.0.0.1:18180/api/auth/login' -ContentType 'application/json' `
+  -Body (@{userId='alice';password='rag123456'}|ConvertTo-Json)).data.token
+$h=@{'X-Auth-Token'=$t;'X-Device-Fingerprint'='ops'}
+Invoke-RestMethod 'http://127.0.0.1:18180/api/slo/rules' -Headers $h | ConvertTo-Json -Depth 6
+Invoke-RestMethod 'http://127.0.0.1:18180/api/slo/overview' -Headers $h | ConvertTo-Json -Depth 6
+```
+
+- 改任意 `rag.slo.*` → 日志出现 `[slo] 配置热刷新完成`，`/api/slo/rules` 立即返回新值，进程 pid 不变；
+- 改 `enabled=false` → 响应不再带 `X-Slo-Pool` 等头，`/api/slo/overview` 中 `enabled=false`，业务行为回到 P30；
+- 改 `hotkey.threshold` → 下一次请求即按新阈值判定（无需重启）；
+- 改 `pool.normal-concurrency` → `/api/slo/pool` 的 `concurrency` 立即变化。
+
+### 35.4 运维命令
+
+```powershell
+# 大盘 / 慢查询 / 回放 / 热点 / 线程池
+Invoke-RestMethod 'http://127.0.0.1:18180/api/slo/overview' -Headers $h | ConvertTo-Json -Depth 8
+Invoke-RestMethod 'http://127.0.0.1:18180/api/slo/slow-query/list?limit=20' -Headers $h | ConvertTo-Json -Depth 6
+Invoke-RestMethod -Method Post 'http://127.0.0.1:18180/api/slo/slow-query/replay' -Headers $h `
+  -ContentType 'application/json' -Body (@{id=1}|ConvertTo-Json)
+Invoke-RestMethod 'http://127.0.0.1:18180/api/slo/hotkey/list' -Headers $h | ConvertTo-Json -Depth 6
+Invoke-RestMethod 'http://127.0.0.1:18180/api/slo/pool' -Headers $h | ConvertTo-Json -Depth 6
+# Prometheus 规则重载与查询
+Invoke-RestMethod -Method Post 'http://127.0.0.1:19090/-/reload'
+Invoke-RestMethod 'http://127.0.0.1:19090/api/v1/query?query=rag_slo_breach_total' | ConvertTo-Json -Depth 6
+```
+
+### 35.5 回滚
+
+`rag.slo.enabled=false`（免重启，完全回退）→ 局部 `hotkey.enabled=false` / `slow-sample.enabled=false` / `priority.enabled=false` / `pool.enabled=false` → `git revert <P31 commit>`；数据侧 `rag_slow_query_sample` 可直接 `TRUNCATE`，不影响业务表。
