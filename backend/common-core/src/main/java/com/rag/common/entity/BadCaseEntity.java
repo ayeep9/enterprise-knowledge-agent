@@ -7,6 +7,7 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import lombok.Data;
+import org.hibernate.annotations.TenantId;
 
 import java.time.LocalDateTime;
 
@@ -30,6 +31,11 @@ import java.time.LocalDateTime;
 @Entity
 @Table(name = "bad_cases")
 public class BadCaseEntity {
+    /** P30：所属租户（Hibernate @TenantId 自动过滤/回填，禁止跨租户 JOIN） */
+    @TenantId
+    @Column(name = "tenant_id", nullable = false, length = 64)
+    private String tenantId;
+
 
     /** 坏例 ID（自增主键） */
     @Id

@@ -8,6 +8,7 @@ import com.rag.common.entity.ChatMessageEntity;
 import com.rag.common.entity.SessionEntity;
 import com.rag.common.repository.ChatMessageRepository;
 import com.rag.common.repository.SessionRepository;
+import com.rag.common.tenant.TenantGuard;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -157,6 +158,10 @@ public class SessionService {
      * @return 会话实体
      */
     public SessionEntity mustGetOwned(Long sessionId, String userId) {
+        TenantGuard guard = TenantGuard.get();
+        if (guard != null) {
+            guard.checkSession(sessionId);
+        }
         return sessionRepo.findBySessionIdAndUserId(sessionId, userId)
                 .orElseThrow(() -> new BizException(ErrorCode.SESSION_NOT_FOUND, "sessionId=" + sessionId));
     }

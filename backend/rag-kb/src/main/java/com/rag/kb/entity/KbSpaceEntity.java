@@ -1,5 +1,6 @@
 package com.rag.kb.entity;
 
+import org.hibernate.annotations.TenantId;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
@@ -20,6 +21,11 @@ import java.time.LocalDateTime;
 @Entity
 @Table(name = "kb_space")
 public class KbSpaceEntity {
+    /** P30：所属租户（Hibernate @TenantId 自动过滤/回填，禁止跨租户 JOIN） */
+    @TenantId
+    @Column(name = "tenant_id", nullable = false, length = 64)
+    private String tenantId;
+
 
     /** 知识库 ID（业务主键，如 kb-alice）。 */
     @Id

@@ -1,5 +1,6 @@
 package com.rag.common.entity;
 
+import org.hibernate.annotations.TenantId;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
@@ -27,6 +28,11 @@ import java.time.LocalDateTime;
 @Entity
 @Table(name = "rag_agent_snapshot")
 public class AgentSnapshotEntity {
+    /** P30：所属租户（Hibernate @TenantId 自动过滤/回填，禁止跨租户 JOIN） */
+    @TenantId
+    @Column(name = "tenant_id", nullable = false, length = 64)
+    private String tenantId;
+
 
     /** 快照 ID（自增主键） */
     @Id

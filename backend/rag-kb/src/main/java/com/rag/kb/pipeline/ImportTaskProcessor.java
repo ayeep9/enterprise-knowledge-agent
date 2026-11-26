@@ -195,6 +195,13 @@ public class ImportTaskProcessor {
             texts.add(c.content());
         }
 
+        // P30：写入分片前校验租户分片配额（超限抛 TENANT_QUOTA_EXCEEDED，任务失败并联动 P25 工单）。
+        com.rag.common.tenant.TenantQuotaHook quotaHook = com.rag.common.tenant.TenantQuotaHook.get();
+        if (quotaHook != null) {
+            String tenant = doc.getTenantId() == null
+                    ? com.rag.common.tenant.TenantContext.DEFAULT_TENANT : doc.getTenantId();
+            quotaHook.checkChunk(tenant, kept.size());
+        }
         markStatus(task, ImportTaskStatus.EMBEDDING, start);
         List<List<Float>> vectors = embeddingClient.embed(texts);
         if (vectors == null || vectors.size() != texts.size()) {

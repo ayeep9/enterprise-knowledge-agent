@@ -1,5 +1,6 @@
 package com.rag.agent.toolkit.session;
 
+import org.hibernate.annotations.TenantId;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
@@ -30,6 +31,11 @@ import java.time.LocalDateTime;
         @Index(name = "idx_msg_session_time", columnList = "session_id, created_at")
 })
 public class SessionMessageEntity {
+    /** P30：所属租户（Hibernate @TenantId 自动过滤/回填，禁止跨租户 JOIN） */
+    @TenantId
+    @Column(name = "tenant_id", nullable = false, length = 64)
+    private String tenantId;
+
 
     /** 主键（自增）。 */
     @Id

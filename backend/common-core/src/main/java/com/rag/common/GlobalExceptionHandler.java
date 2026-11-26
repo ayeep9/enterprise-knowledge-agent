@@ -26,6 +26,13 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(BizException.class)
     public ResponseEntity<ApiResponse<Void>> handleBiz(BizException e) {
         log.warn("[BizException] code={}, msg={}", e.getErrorCode().getCode(), e.getMessage());
+        // P30：租户越权/停用按 HTTP 403 返回，便于网关/前端按状态码统一拦截；
+        // 其余业务异常保持既有契约（HTTP 200 + 业务码）。
+        if (e.getErrorCode() == ErrorCode.TENANT_FORBIDDEN
+                || e.getErrorCode() == ErrorCode.TENANT_DISABLED) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(ApiResponse.fail(e.getErrorCode().getCode(), e.getMessage()));
+        }
         return ResponseEntity.ok(ApiResponse.fail(e.getErrorCode().getCode(), e.getMessage()));
     }
 

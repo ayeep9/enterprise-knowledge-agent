@@ -13,6 +13,7 @@ import com.rag.bridge.langchain4j.stream.SseStreamRequest;
 import com.rag.bridge.langchain4j.stream.SseStreamSink;
 import com.rag.bridge.langchain4j.stream.StreamProperties;
 import com.rag.common.error.AiErrorCodeEnum;
+import com.rag.gateway.tenant.MaskingSseSink;
 import com.rag.common.error.AiErrorCodeMapper;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.UserMessage;
@@ -129,7 +130,7 @@ public class AgentStreamService {
     public SseEmitter open(String userId, Long sessionId, String query) {
         SseEmitter emitter = new SseEmitter(streamProperties.clampedSseTimeoutSeconds() * 1000L);
         SseAgentStreamAdapter adapter = adapters.getIfAvailable();
-        SseEmitterSink sink = new SseEmitterSink(emitter);
+        SseStreamSink sink = new MaskingSseSink(new SseEmitterSink(emitter));
         String traceId = traceId();
         // P16：调试面板开启时以装饰器记录每条报文的 seq/间隔/字数（关闭时原样返回，零开销）
         SseStreamSink out = debugRecorder.wrap(traceId, sessionId, userId, query, sink);

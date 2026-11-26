@@ -1,5 +1,6 @@
 package com.rag.agent.toolkit.audit;
 
+import org.hibernate.annotations.TenantId;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
@@ -34,6 +35,11 @@ import java.time.LocalDateTime;
         @Index(name = "idx_audit_create_time", columnList = "create_time")
 })
 public class ToolAuditEntity {
+    /** P30：所属租户（Hibernate @TenantId 自动过滤/回填，禁止跨租户 JOIN） */
+    @TenantId
+    @Column(name = "tenant_id", nullable = false, length = 64)
+    private String tenantId;
+
 
     /** 主键（自增）。 */
     @Id

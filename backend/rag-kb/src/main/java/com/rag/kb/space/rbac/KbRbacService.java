@@ -3,6 +3,7 @@ package com.rag.kb.space.rbac;
 import com.rag.common.BizException;
 import com.rag.common.ErrorCode;
 import com.rag.common.repository.UserRepository;
+import com.rag.common.tenant.TenantGuard;
 import com.rag.kb.config.KbSpaceProperties;
 import com.rag.kb.entity.KbSpaceEntity;
 import com.rag.kb.entity.KbSpaceMemberEntity;
@@ -193,6 +194,10 @@ public class KbRbacService {
     public KbSpaceEntity require(String kbId, String userId, KbRole required, boolean write,
                                  String action, String traceId) {
         String resolved = resolveKbId(kbId, userId);
+        TenantGuard guard = TenantGuard.get();
+        if (guard != null) {
+            guard.checkKb(resolved);
+        }
         KbSpaceEntity space = spaceRepository.findById(resolved).orElse(null);
         if (space == null) {
             if (!resolved.equals(DEFAULT_PREFIX + userId)) {

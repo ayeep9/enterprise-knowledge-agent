@@ -14,11 +14,13 @@ package com.rag.gateway.auth;
  * @param issuedAt          签发时刻 epoch millis
  * @param ttlSeconds        签发时的满额 TTL（秒），滑动续期据此重置
  * @param pwdEpoch          签发时的「密码纪元」：改密后纪元号 +1，旧 token 即刻失效（无黑名单方案）
+ * @param tenantId          P30 租户 ID；老 token 该字段为 null，解析时回退默认租户
  */
 public record TokenSession(String userId,
                            String deviceFingerprint,
                            String loginIp,
                            long issuedAt,
                            long ttlSeconds,
-                           long pwdEpoch) {
+                           long pwdEpoch,
+                           String tenantId) {
 }

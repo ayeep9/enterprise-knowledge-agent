@@ -4,7 +4,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rag.common.ApiResponse;
 import com.rag.common.BizException;
 import com.rag.common.context.UserContext;
+import com.rag.common.tenant.TenantContext;
+import com.rag.common.tenant.TenantProperties;
 import com.rag.gateway.auth.AuthService;
+import com.rag.gateway.auth.TokenSession;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -14,6 +17,7 @@ import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.slf4j.MDC;
 
 import java.io.IOException;
 import java.util.List;
@@ -52,6 +56,9 @@ public class UserContextFilter extends OncePerRequestFilter {
     /** 统一响应序列化 */
     private final ObjectMapper objectMapper;
 
+    /** P30：租户配置（Nacos 热刷新） */
+    private final TenantProperties tenantProperties;
+
     /** 免认证白名单（前缀匹配） */
     private static final List<String> WHITELIST_PREFIXES = List.of(
             "/api/health",
@@ -81,10 +88,12 @@ public class UserContextFilter extends OncePerRequestFilter {
      *
      * @param authService   认证服务
      * @param objectMapper  ObjectMapper（写 401 JSON）
+     * @param tenantProperties P30 租户配置
      */
-    public UserContextFilter(AuthService authService, ObjectMapper objectMapper) {
+    public UserContextFilter(AuthService authService, ObjectMapper objectMapper, TenantProperties tenantProperties) {
         this.authService = authService;
         this.objectMapper = objectMapper;
+        this.tenantProperties = tenantProperties;
     }
 
     /**
@@ -102,6 +111,8 @@ public class UserContextFilter extends OncePerRequestFilter {
                                     FilterChain chain) throws ServletException, IOException {
         String path = request.getRequestURI();
         try {
+            // P30：白名单/未认证请求也先落到默认租户，避免 Hibernate 解析器拿到 null
+            applyTenant(tenantProperties.getDefaultTenant());
             // 0) CORS 预检 / 白名单路径直接放行（不写 UserContext）
             if ("OPTIONS".equalsIgnoreCase(request.getMethod()) || isWhitelisted(path)) {
                 chain.doFilter(request, response);
@@ -116,8 +127,9 @@ public class UserContextFilter extends OncePerRequestFilter {
                     // IP 按 X-Forwarded-For 首跳解析（代理部署注意，见 AuthService.clientIp 注释）。
                     String fp = request.getHeader("X-Device-Fingerprint");
                     String clientIp = AuthService.clientIp(request);
-                    String userId = authService.resolveUserId(token.trim(), fp, clientIp);
-                    UserContext.set(userId);
+                    TokenSession session = authService.resolveSession(token.trim(), fp, clientIp);
+                    UserContext.set(session.userId());
+                    applyTenant(session.tenantId());
                 } catch (BizException e) {
                     // Filter 层异常不会被 @RestControllerAdvice 捕获，这里直接写 401 JSON
                     log.info("[UserContextFilter] 认证失败 path={}, code={}, msg={}", path, e.getErrorCode().getCode(), e.getMessage());
@@ -136,6 +148,7 @@ public class UserContextFilter extends OncePerRequestFilter {
                 log.warn("[UserContextFilter] 使用 @Deprecated 兼容头 X-User-Id={} 访问 {}，请改用 POST /api/auth/login 换取 X-Auth-Token",
                         legacyUserId, path);
                 UserContext.set(legacyUserId.trim());
+                applyTenant(tenantProperties.getDefaultTenant());
                 chain.doFilter(request, response);
                 return;
             }
@@ -144,9 +157,25 @@ public class UserContextFilter extends OncePerRequestFilter {
             writeUnauthorized(response, com.rag.common.ErrorCode.UNAUTHORIZED,
                     "未携带 X-Auth-Token（演示兼容头 X-User-Id 已废弃）");
         } finally {
-            // 必须清理：Tomcat 线程复用，否则下一个请求会读到上一个用户
+            // 必须清理：Tomcat 线程复用，否则下一个请求会读到上一个用户/租户
             UserContext.clear();
+            TenantContext.clear();
+            MDC.remove("tenant_id");
         }
+    }
+
+    /**
+     * 写入租户上下文与 MDC（P30）。
+     *
+     * @param tenantId token 中的租户；为空回退默认租户
+     */
+    private void applyTenant(String tenantId) {
+        String id = (tenantId == null || tenantId.isBlank())
+                ? tenantProperties.getDefaultTenant() : tenantId.trim();
+        boolean enabled = tenantProperties.isEnabled() && tenantProperties.isGrayscale(id);
+        boolean desensitize = tenantProperties.isDesensitizeEnabled(id);
+        TenantContext.set(id, enabled, desensitize);
+        MDC.put("tenant_id", id);
     }
 
     /**

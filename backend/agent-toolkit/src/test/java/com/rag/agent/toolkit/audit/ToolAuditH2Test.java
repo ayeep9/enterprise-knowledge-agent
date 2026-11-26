@@ -34,6 +34,7 @@ class ToolAuditH2Test {
     /** 最小 JPA 上下文（模块内没有 @SpringBootApplication，需显式声明）。 */
     @SpringBootConfiguration
     @EnableAutoConfiguration
+    @org.springframework.context.annotation.Import(com.rag.common.tenant.TenantHibernateConfiguration.class)
     @EntityScan(basePackageClasses = ToolAuditEntity.class)
     @EnableJpaRepositories(basePackageClasses = ToolAuditRepository.class)
     static class Config {

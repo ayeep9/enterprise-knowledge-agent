@@ -12,6 +12,7 @@ import com.rag.gateway.chat.ChatService;
 import com.rag.gateway.chat.RemoteChatStreamClient;
 import com.rag.gateway.chat.SseProperties;
 import com.rag.gateway.chat.SseSessionRegistry;
+import com.rag.gateway.tenant.StreamingMaskSupport;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -107,6 +108,8 @@ public class ChatController {
     private SseEmitter streamLocal(Long sessionId, String message, String userId) {
         SseEmitter emitter = new SseEmitter(sseProps.getTimeoutMs());
         registry.register(sessionId + "-" + userId, emitter);
+        // P30：脱敏开关在请求线程固化——delta 回调可能跑在 Agent 线程池，ThreadLocal 会丢
+        StreamingMaskSupport mask = new StreamingMaskSupport();
         try {
             String reply;
             Usage usage = Usage.EMPTY;
@@ -120,17 +123,29 @@ public class ChatController {
                 if (direct.length() > 0) {
                     reply = direct.toString();
                     emitter.send(SseEmitter.event().name("step").data(Map.of("type", "ANSWER", "detail", Map.of("mode", "direct"))));
-                    emitter.send(SseEmitter.event().name("delta").data(Map.of("text", reply)));
+                    // P30：直接回复同样脱敏（权限提示虽不含 PII，统一出口避免遗漏）
+                    emitter.send(SseEmitter.event().name("delta")
+                            .data(Map.of("text", mask.maskText(reply))));
                 } else {
+                    // P30：local 逐 token 路径绕过 AgentStreamService，这里单独做“边界安全”脱敏
                     MainAgent.MainAgentResult result =
                             agentChatPort.runStream(traceId, sessionId, userId, message, ctx.visibleDocIds(),
                                     token -> {
                                         try {
-                                            emitter.send(SseEmitter.event().name("delta").data(Map.of("text", token)));
+                                            String masked = mask.accept(token);
+                                            if (!masked.isEmpty()) {
+                                                emitter.send(SseEmitter.event().name("delta")
+                                                        .data(Map.of("text", masked)));
+                                            }
                                         } catch (Exception ex) {
                                             throw new RuntimeException("client-disconnect", ex);
                                         }
                                     });
+                    // 扣留的尾巴（可能是不完整手机号）在流尾补发，避免丢字
+                    String tail = mask.flush();
+                    if (!tail.isEmpty()) {
+                        emitter.send(SseEmitter.event().name("delta").data(Map.of("text", tail)));
+                    }
                     // steps 在最终答案之后补发（与 remote agent 端一致）
                     if (result.steps() != null) {
                         for (var s : result.steps()) {
@@ -166,15 +181,24 @@ public class ChatController {
                         new Usage(0, resp.getTokens().completion(), resp.getTokens().total());
                 latencyMs = resp.getLatencyMs();
                 traceId = resp.getTraceId();
+                // P30：回放路径同样走边界安全脱敏（分片回放也可能切断敏感串）
                 int chunkSize = 20;
                 for (int i = 0; i < reply.length(); i += chunkSize) {
                     String piece = reply.substring(i, Math.min(i + chunkSize, reply.length()));
-                    emitter.send(SseEmitter.event().name("delta").data(Map.of("text", piece)));
+                    String masked = mask.accept(piece);
+                    if (!masked.isEmpty()) {
+                        emitter.send(SseEmitter.event().name("delta").data(Map.of("text", masked)));
+                    }
+                }
+                String tail = mask.flush();
+                if (!tail.isEmpty()) {
+                    emitter.send(SseEmitter.event().name("delta").data(Map.of("text", tail)));
                 }
             }
             reply = reply == null ? "" : reply;
             Map<String, Object> done = new LinkedHashMap<>();
-            done.put("reply", reply);
+            // P30：done.reply 是全文，整串掩码兜底（DB 落库仍为明文）
+            done.put("reply", mask.maskText(reply));
             done.put("tokens", Map.of("prompt", usage.promptTokens(),
                     "completion", usage.completionTokens(),
                     "total", usage.totalTokens()));
@@ -226,9 +250,10 @@ public class ChatController {
         if (direct.length() > 0) {
             String reply = direct.toString();
             try {
+                String masked = new StreamingMaskSupport().maskText(reply);
                 emitter.send(SseEmitter.event().name("step").data(Map.of("type", "ANSWER", "detail", Map.of("mode", "direct"))));
-                emitter.send(SseEmitter.event().name("delta").data(Map.of("text", reply)));
-                emitter.send(SseEmitter.event().name("done").data(Map.of("reply", reply)));
+                emitter.send(SseEmitter.event().name("delta").data(Map.of("text", masked)));
+                emitter.send(SseEmitter.event().name("done").data(Map.of("reply", masked)));
                 emitter.send("[DONE]");
             } catch (Exception ignored) {
             }

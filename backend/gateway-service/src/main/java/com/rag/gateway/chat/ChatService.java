@@ -13,6 +13,8 @@ import com.rag.common.llm.Usage;
 import com.rag.common.obs.MetricsService;
 import com.rag.rag.retrieve.PermissionFilter;
 import com.rag.common.session.SessionService;
+import com.rag.common.tenant.TenantContext;
+import com.rag.gateway.tenant.TenantQuotaService;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
 import org.springframework.stereotype.Service;
@@ -99,6 +101,10 @@ public class ChatService {
         }
         // 校验会话归属（P1 契约不变）
         sessionService.mustGetOwned(sessionId, userId);
+        TenantQuotaService quota = TenantQuotaService.get();
+        if (quota != null) {
+            quota.consumeModel(TenantContext.currentTenant());
+        }
         // 1) 用户问题落库
         sessionService.appendMessage(sessionId, "user", message, TokenCounter.estimate(message));
         // 2) 权限集合：该用户可见 doc_id（P3 项9：再过滤掉已软删）

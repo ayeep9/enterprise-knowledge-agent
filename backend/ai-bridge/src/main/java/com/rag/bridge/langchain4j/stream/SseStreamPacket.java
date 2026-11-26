@@ -1,7 +1,10 @@
 package com.rag.bridge.langchain4j.stream;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 
 /**
  * ============================================================================
@@ -129,6 +132,38 @@ public final class SseStreamPacket {
 
     public long getTimestamp() {
         return timestamp;
+    }
+
+    /**
+     * 复制报文并对 message / data 中所有字符串做变换（P30 脱敏用）。
+     *
+     * @param mapper 字符串变换（如掩码）
+     * @return 新报文，原报文不变
+     */
+    public SseStreamPacket mapTexts(UnaryOperator<String> mapper) {
+        Map<String, Object> copy = new LinkedHashMap<>();
+        data.forEach((k, v) -> copy.put(k, mapValue(v, mapper)));
+        return new SseStreamPacket(SseStreamEvent.of(event), traceId, sessionId, seq, code, type,
+                message == null ? null : mapper.apply(message), copy, timestamp);
+    }
+
+    private static Object mapValue(Object value, UnaryOperator<String> mapper) {
+        if (value instanceof String s) {
+            return mapper.apply(s);
+        }
+        if (value instanceof Map<?, ?> map) {
+            Map<Object, Object> out = new LinkedHashMap<>();
+            map.forEach((k, v) -> out.put(k, mapValue(v, mapper)));
+            return out;
+        }
+        if (value instanceof List<?> list) {
+            List<Object> out = new ArrayList<>(list.size());
+            for (Object item : list) {
+                out.add(mapValue(item, mapper));
+            }
+            return out;
+        }
+        return value;
     }
 
     /**

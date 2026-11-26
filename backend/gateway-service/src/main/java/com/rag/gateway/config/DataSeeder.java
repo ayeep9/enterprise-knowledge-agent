@@ -4,6 +4,7 @@ import com.rag.common.entity.UserEntity;
 import com.rag.common.repository.UserRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.CommandLineRunner;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 
@@ -32,6 +33,9 @@ public class DataSeeder implements CommandLineRunner {
     /** 认证配置（读取演示默认密码） */
     private final AuthProperties authProps;
 
+    /** 原生 SQL（P30：跨租户种子用户/平台角色） */
+    private final JdbcTemplate jdbcTemplate;
+
     /**
      * Spring 构造注入。
      *
@@ -39,10 +43,12 @@ public class DataSeeder implements CommandLineRunner {
      * @param passwordEncoder BCrypt 编码器
      * @param authProps      认证配置
      */
-    public DataSeeder(UserRepository userRepository, PasswordEncoder passwordEncoder, AuthProperties authProps) {
+    public DataSeeder(UserRepository userRepository, PasswordEncoder passwordEncoder, AuthProperties authProps,
+                      JdbcTemplate jdbcTemplate) {
         this.userRepo = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.authProps = authProps;
+        this.jdbcTemplate = jdbcTemplate;
     }
 
     /**
@@ -54,6 +60,33 @@ public class DataSeeder implements CommandLineRunner {
     public void run(String... args) {
         ensureUser("alice", "爱丽丝", "ADMIN");
         ensureUser("bob", "鲍勃", "MEMBER");
+        // P30：固定平台角色（V17 对新库已写，这里兼容老库）
+        jdbcTemplate.update("UPDATE users SET tenant_role = 'PLATFORM_ADMIN', tenant_id = 'tenant-default' "
+                + "WHERE user_id = 'alice'");
+        jdbcTemplate.update("UPDATE users SET tenant_role = 'MEMBER', tenant_id = 'tenant-default' "
+                + "WHERE user_id = 'bob'");
+        ensureTenantUser("carol", "卡罗尔", "tenant-b", "TENANT_ADMIN");
+    }
+
+    /**
+     * 幂等写入跨租户种子用户（P30 演示：carol 属于 tenant-b 的租户管理员）。
+     *
+     * @param userId      用户 ID
+     * @param displayName 展示名
+     * @param tenantId    租户
+     * @param tenantRole  平台角色
+     */
+    private void ensureTenantUser(String userId, String displayName, String tenantId, String tenantRole) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM users WHERE user_id = ?", Integer.class, userId);
+        if (count != null && count > 0) {
+            return;
+        }
+        jdbcTemplate.update("INSERT INTO users (user_id, display_name, role, password_hash, tenant_id, tenant_role) "
+                        + "VALUES (?,?,?,?,?,?)",
+                userId, displayName, "MEMBER", passwordEncoder.encode(authProps.getSeedDemoPassword()),
+                tenantId, tenantRole);
+        log.info("[DataSeeder] 跨租户种子用户已写入: {}({}/{})", userId, tenantId, tenantRole);
     }
 
     /**

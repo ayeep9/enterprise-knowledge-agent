@@ -1,5 +1,6 @@
 package com.rag.agent.toolkit.session;
 
+import org.hibernate.annotations.TenantId;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -38,6 +39,11 @@ import java.time.LocalDateTime;
         @Index(name = "idx_session_status", columnList = "status")
 })
 public class SessionEntity {
+    /** P30：所属租户（Hibernate @TenantId 自动过滤/回填，禁止跨租户 JOIN） */
+    @TenantId
+    @Column(name = "tenant_id", nullable = false, length = 64)
+    private String tenantId;
+
 
     /** 会话 ID（自增主键，同时作为 LangChain4j memoryId 的字符串形式）。 */
     @Id

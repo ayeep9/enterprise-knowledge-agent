@@ -3,7 +3,10 @@ package com.rag.gateway.controller;
 import com.rag.common.ApiResponse;
 import com.rag.common.context.UserContext;
 import com.rag.common.dto.response.DocDTO;
+import com.rag.common.tenant.TenantContext;
+import com.rag.common.tenant.TenantGuard;
 import com.rag.gateway.doc.DocOpsPort;
+import com.rag.gateway.tenant.TenantQuotaService;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -53,6 +56,10 @@ public class DocController {
                                        @RequestParam(value = "title", required = false) String title) {
         // 当前上传者 = 认证上下文用户（不再接受任何客户端传参）
         String userId = UserContext.currentUserId();
+        TenantQuotaService quota = TenantQuotaService.get();
+        if (quota != null) {
+            quota.checkDoc(TenantContext.currentTenant());
+        }
         return ApiResponse.ok(docOps.upload(file, title, userId));
     }
 
@@ -79,6 +86,11 @@ public class DocController {
     public ApiResponse<Void> delete(@PathVariable Long docId) {
         // P1 项1：删除 ?userId= 参数，身份只能来自认证上下文
         String uid = UserContext.currentUserId();
+        // P30：跨租户删除在进入业务层前显式拦截（403 + cross_tenant_block 指标），不依赖 @TenantId 过滤后的“不存在”
+        TenantGuard guard = TenantGuard.get();
+        if (guard != null) {
+            guard.checkDoc(docId);
+        }
         docOps.softDelete(docId, uid);
         return ApiResponse.ok();
     }

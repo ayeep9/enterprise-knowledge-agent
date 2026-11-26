@@ -7,6 +7,7 @@ import com.rag.gateway.config.AuthProperties;
 import com.rag.common.dto.response.LoginResult;
 import com.rag.common.entity.UserEntity;
 import com.rag.common.repository.UserRepository;
+import com.rag.common.tenant.TenantContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -86,7 +87,7 @@ class AuthServiceTest {
 
     /** 把结构化会话序列化为 Redis 里的 JSON 字符串 */
     private String sessionJson(String userId, String fp, String ip, long epoch) throws Exception {
-        TokenSession s = new TokenSession(userId, fp, ip, System.currentTimeMillis(), 86400L, epoch);
+        TokenSession s = new TokenSession(userId, fp, ip, System.currentTimeMillis(), 86400L, epoch, TenantContext.DEFAULT_TENANT);
         return objectMapper.writeValueAsString(s);
     }
 
@@ -94,7 +95,7 @@ class AuthServiceTest {
 
     @Test
     void login_correctPassword_issuesStructuredToken() {
-        when(userRepo.findById("alice")).thenReturn(Optional.of(aliceWithHash()));
+        when(userRepo.findAnyTenantById("alice")).thenReturn(Optional.of(aliceWithHash()));
         // 改密纪元缺省 0
         when(ops.get(props.getTokenEpochKeyPrefix() + "alice")).thenReturn(null);
 
@@ -117,7 +118,7 @@ class AuthServiceTest {
 
     @Test
     void login_wrongPassword_throwsAuthFailed() {
-        when(userRepo.findById("alice")).thenReturn(Optional.of(aliceWithHash()));
+        when(userRepo.findAnyTenantById("alice")).thenReturn(Optional.of(aliceWithHash()));
 
         BizException e = assertThrows(BizException.class,
                 () -> service.login("alice", "wrong-pass", null, "127.0.0.1"));
@@ -127,7 +128,7 @@ class AuthServiceTest {
 
     @Test
     void login_unknownUser_throwsSameAuthFailedAsWrongPassword() {
-        when(userRepo.findById("ghost")).thenReturn(Optional.empty());
+        when(userRepo.findAnyTenantById("ghost")).thenReturn(Optional.empty());
 
         BizException e = assertThrows(BizException.class,
                 () -> service.login("ghost", "whatever", null, "127.0.0.1"));
@@ -139,7 +140,7 @@ class AuthServiceTest {
     void login_userWithoutHash_throwsPasswordNotSet() {
         UserEntity noHash = aliceWithHash();
         noHash.setPasswordHash(null);
-        when(userRepo.findById("alice")).thenReturn(Optional.of(noHash));
+        when(userRepo.findAnyTenantById("alice")).thenReturn(Optional.of(noHash));
 
         BizException e = assertThrows(BizException.class,
                 () -> service.login("alice", "rag123456", null, "127.0.0.1"));

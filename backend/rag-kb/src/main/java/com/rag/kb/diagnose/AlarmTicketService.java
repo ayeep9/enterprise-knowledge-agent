@@ -460,12 +460,13 @@ public class AlarmTicketService {
         v.put("thresholdValue", t.getThresholdValue());
         v.put("currentValue", t.getCurrentValue());
         v.put("status", t.getStatus());
-        v.put("operator", t.getOperator());
+        // P30：工单里的人名/备注/指标样本可能含敏感信息，读接口统一脱敏（开关随租户）。
+        v.put("operator", com.rag.common.tenant.SensitiveMasker.maskIfEnabled(t.getOperator()));
         v.put("createTime", fmt(t.getCreateTime()));
         v.put("lastSeenTime", fmt(t.getLastSeenTime()));
         v.put("silenceUntil", fmt(t.getSilenceUntil()));
         v.put("resolvedAt", fmt(t.getResolvedAt()));
-        v.put("handleNote", t.getHandleNote());
+        v.put("handleNote", com.rag.common.tenant.SensitiveMasker.maskIfEnabled(t.getHandleNote()));
         v.put("repeatCount", t.getRepeatCount());
         v.put("pushState", t.getPushState());
         v.put("scope", scopeOf(t));
@@ -489,8 +490,8 @@ public class AlarmTicketService {
             links.put("dashboard", "/grafana/d/rag-agent-dual-engine");
         }
         v.put("links", links);
-        v.put("metric", parseJson(t.getMetricJson()));
-        v.put("samples", parseJson(t.getSampleSnapshot()));
+        v.put("metric", com.rag.common.tenant.SensitiveMasker.maskObject(parseJson(t.getMetricJson())));
+        v.put("samples", com.rag.common.tenant.SensitiveMasker.maskObject(parseJson(t.getSampleSnapshot())));
         return v;
     }
 

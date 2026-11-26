@@ -586,6 +586,28 @@ rag:
   # P4-1：内部服务间静态 token（Demo；生产换 mTLS）
   internal:
     token: rag-internal-2026
+  # ---------- P30 多租户隔离 / 脱敏 / 配额（Nacos 可热刷新，全部键支持环境变量兜底） ----------
+  #   enabled=false              → 解析器统一回退 tenant-default，TenantGuard 放行（软回滚）
+  #   grayscale-tenants          → 非空时仅名单内租户启用 P30 管控，其余保持原有空间权限
+  #   desensitize.enabled=false  → 全局关闭脱敏（局部关闭用 disabled-tenants）
+  #   desensitize.custom-patterns→ 自定义脱敏正则，命中整体替换 ***
+  tenant:
+    enabled: ${RAG_TENANT_ENABLED:true}
+    default-tenant: ${RAG_TENANT_DEFAULT:tenant-default}
+    grayscale-tenants: []
+    desensitize:
+      enabled: ${RAG_TENANT_DESENSITIZE_ENABLED:true}
+      disabled-tenants: []
+      custom-patterns: []
+    quota:
+      # 以下为 rag_tenant 表未配置时的兜底阈值
+      doc-limit: ${RAG_TENANT_DOC_LIMIT:1000}
+      chunk-limit: ${RAG_TENANT_CHUNK_LIMIT:100000}
+      session-limit: ${RAG_TENANT_SESSION_LIMIT:10000}
+      export-daily-limit: ${RAG_TENANT_EXPORT_DAILY_LIMIT:200}
+      model-daily-limit: ${RAG_TENANT_MODEL_DAILY_LIMIT:100000}
+      # 达到该比例即生成/合并 P25 配额告警工单
+      alert-ratio: ${RAG_TENANT_ALERT_RATIO:0.8}
 
 # P4-1：gateway→agent 调用模式（local=进程内 MainAgent/HumanApprovalService；openfeign=远程 rag-agent 18181）
 agent:

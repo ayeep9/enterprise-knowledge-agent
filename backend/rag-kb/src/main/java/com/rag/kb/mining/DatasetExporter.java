@@ -3,6 +3,8 @@ package com.rag.kb.mining;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.rag.common.tenant.SensitiveMasker;
+import com.rag.common.tenant.TenantContext;
 import com.rag.kb.entity.RetrievalSampleEntity;
 import com.rag.kb.repository.RetrievalSampleRepository;
 import lombok.extern.slf4j.Slf4j;
@@ -68,13 +70,15 @@ public class DatasetExporter {
         LocalDateTime now = LocalDateTime.now();
         String fmt = format == null ? "jsonl" : format.toLowerCase(Locale.ROOT);
         int maxRows = properties.effectiveExportMaxRows();
+        // P30：导出文件自动带 tenant_id，且按当前租户脱敏开关对正文做掩码。
+        String tenantId = TenantContext.currentTenant();
         List<RetrievalSampleEntity> ordered = new ArrayList<>(samples);
         ordered.sort(Comparator.comparing(RetrievalSampleEntity::getSampleId));
         List<String> lines = new ArrayList<>();
         List<String> csvLines = new ArrayList<>();
         List<Long> exported = new ArrayList<>();
-        csvLines.add("sampleId,query,kbId,expId,version,strategySig,experimentSig,traceId,miningLabel,miningLevel,"
-                + "positiveDocId,positiveChunkIndex,negativeDocId,negativeChunkIndex,exportBatchId,exportedAt");
+        csvLines.add("sampleId,query,kbId,tenantId,expId,version,strategySig,experimentSig,traceId,miningLabel,"
+                + "miningLevel,positiveDocId,positiveChunkIndex,negativeDocId,negativeChunkIndex,exportBatchId,exportedAt");
 
         for (RetrievalSampleEntity sample : ordered) {
             if (exported.size() >= maxRows) {
@@ -97,9 +101,9 @@ public class DatasetExporter {
                     .min(Comparator.comparingDouble(SampleJson.Chunk::score))
                     .orElse(null);
             if ("csv".equals(fmt)) {
-                csvLines.add(csvRow(sample, positive, negative, batchId, now));
+                csvLines.add(csvRow(sample, positive, negative, batchId, now, tenantId));
             } else {
-                lines.add(jsonLine(sample, positive, negative));
+                lines.add(jsonLine(sample, positive, negative, tenantId));
             }
             exported.add(sample.getSampleId());
         }
@@ -122,14 +126,16 @@ public class DatasetExporter {
         return new ExportResult(batchId, fmt, exported.size(), content, sha, exported, now);
     }
 
-    private String jsonLine(RetrievalSampleEntity sample, SampleJson.Chunk positive, SampleJson.Chunk negative) {
+    private String jsonLine(RetrievalSampleEntity sample, SampleJson.Chunk positive, SampleJson.Chunk negative,
+                            String tenantId) {
         ObjectNode root = mapper.createObjectNode();
         ArrayNode messages = root.putArray("messages");
         messages.addObject().put("role", "system").put("content", properties.getExportSystemPrompt());
-        messages.addObject().put("role", "user").put("content", sample.getQueryText());
-        messages.addObject().put("role", "assistant").put("content", positive.content());
+        messages.addObject().put("role", "user").put("content", SensitiveMasker.maskIfEnabled(sample.getQueryText()));
+        messages.addObject().put("role", "assistant").put("content", SensitiveMasker.maskIfEnabled(positive.content()));
         ObjectNode meta = root.putObject("metadata");
         meta.put("kbId", sample.getKbId());
+        meta.put("tenantId", tenantId);
         meta.put("sampleId", sample.getSampleId());
         meta.put("expId", sample.getExpId());
         meta.put("version", sample.getVersion());
@@ -154,16 +160,17 @@ public class DatasetExporter {
         node.put("title", chunk.title());
         node.put("score", chunk.score());
         if (chunk.content() != null) {
-            node.put("content", chunk.content().length() > 2000
-                    ? chunk.content().substring(0, 2000) : chunk.content());
+            node.put("content", SensitiveMasker.maskIfEnabled(chunk.content().length() > 2000
+                    ? chunk.content().substring(0, 2000) : chunk.content()));
         }
         return node;
     }
 
     private String csvRow(RetrievalSampleEntity s, SampleJson.Chunk p, SampleJson.Chunk n,
-                          String batchId, LocalDateTime now) {
+                          String batchId, LocalDateTime now, String tenantId) {
         return String.join(",",
-                str(s.getSampleId()), esc(s.getQueryText()), esc(s.getKbId()), esc(s.getExpId()),
+                str(s.getSampleId()), esc(SensitiveMasker.maskIfEnabled(s.getQueryText())), esc(s.getKbId()),
+                esc(tenantId), esc(s.getExpId()),
                 esc(s.getVersion()), esc(s.getStrategySig()), esc(s.getExperimentSig()), esc(s.getTraceId()),
                 esc(s.getMiningLabel()), esc(s.getMiningLevel()),
                 str(p.docId()), str(p.chunkIndex()),

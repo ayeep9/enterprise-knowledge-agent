@@ -8,6 +8,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
 import lombok.Data;
+import org.hibernate.annotations.TenantId;
 
 /**
  * ============================================================================
@@ -21,6 +22,11 @@ import lombok.Data;
 @Table(name = "doc_permission",
         uniqueConstraints = @UniqueConstraint(columnNames = {"doc_id", "user_id"}))
 public class DocPermissionEntity {
+    /** P30：所属租户（Hibernate @TenantId 自动过滤/回填，禁止跨租户 JOIN） */
+    @TenantId
+    @Column(name = "tenant_id", nullable = false, length = 64)
+    private String tenantId;
+
 
     /** 主键 */
     @Id

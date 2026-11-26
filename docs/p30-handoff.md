@@ -1,8 +1,8 @@
 # P30 阶段性交接（多租户隔离 + 全链路脱敏 + 配额 + 审计总览）
 
-> 状态：**代码完成、单测全绿；运行态门禁①–⑦未执行；未提交、未推送**。
+> 状态：**已完成（门禁①–⑦全绿、单测 1138、双引擎 E2E 各 10/10、e2e-demo 10/10），已提交并推送**。
 > 分支：`feature/springai-alibaba-agent-main`（基线 `41c7f08`）｜`main`：`b65c475` 未动
-> 记录时间：2026-11-26 21:30（Asia/Shanghai）｜工作树：67 项变更（55 改 + 12 新增路径）
+> 记录时间：2026-11-26 23:00（Asia/Shanghai）｜本文件保留作 P30 交接存档，最新结论见 `docs/multi-tenant-isolation.md` 第 13 节
 
 ---
 
@@ -12,13 +12,13 @@
 |---|---|
 | 代码 | 已完成（隔离 / 脱敏 / 配额 / 审计 / 指标 / V17 / 单测 / 文档） |
 | 编译 | `mvn -B -o -DskipTests package` → **EXIT=0**（8 模块 SUCCESS，jar 已是最新代码） |
-| 单测 | `mvn -B -o test` → **BUILD SUCCESS，1128 全绿**（common 76 / ai-bridge 85 / agent-toolkit 146 / rag-service 189 / rag-kb 377 / agent-service 125 / gateway 130；基线 1088 + 新增 40） |
-| 运行态门禁①–⑦ | **未做**（gap：需重建并启动 gateway、发布 Nacos `rag.tenant.*`、逐条取证） |
-| 双引擎 E2E | **未跑** |
-| Git | **未 commit、未 push**；67 项变更全部在工作树 |
-| gateway 进程 | **已停止**（旧 pid 24328 已 kill，端口 18180 空闲） |
+| 单测 | `mvn -B -o test` → **BUILD SUCCESS，1138 全绿**（common 76 / ai-bridge 85 / agent-toolkit 146 / rag-service 189 / rag-kb 377 / agent-service 125 / gateway 140；基线 1088 + 新增 50） |
+| 运行态门禁①–⑦ | **已执行并全部通过**，证据见 `docs/multi-tenant-isolation.md` 第 13 节 |
+| 双引擎 E2E | `e2e-agent-engine.ps1 -SkipDemo` 各 10/10；`e2e-demo.ps1` 10/10 |
+| Git | P30 提交已 push 到 `origin/feature/springai-alibaba-agent-main` |
+| gateway 进程 | 运行中（单进程 local，18180，pid 2708） |
 | Ollama | 运行中（bge-m3 1024 维，供 RAG 用） |
-| Nacos | 18848 可达，`rag-gateway.yaml` **尚无 `rag.tenant.*` 键** |
+| Nacos | 18848 可达，`rag-gateway.yaml` 已含 `rag.tenant.*`（enabled=true、disabled-tenants=[]、默认配额） |
 
 ## 2. 数据库当前状态（已不可回退到 V16）
 

@@ -1,5 +1,6 @@
 package com.rag.agent.modelpool;
 
+import com.rag.common.tenant.TenantContext;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
 import io.micrometer.core.instrument.Timer;
@@ -52,6 +53,9 @@ public class ModelRouteMetrics {
     /** 标签：路由状态（route_status：ok/sticky/fallback/degraded/manual/disabled/default）。 */
     public static final String TAG_ROUTE_STATUS = "route-status";
 
+    /** P30 租户标签（计数/耗时按租户分桶；Gauge 仍是全局单实例，避免重复注册）。 */
+    public static final String TAG_TENANT = "tenant";
+
     private final ObjectProvider<MeterRegistry> registryProvider;
 
     /** 已注册 Gauge 的 key，防重复注册。 */
@@ -90,7 +94,8 @@ public class ModelRouteMetrics {
                     TAG_MODEL_ID, nullSafe(modelId),
                     TAG_MODEL_PROVIDER, nullSafe(provider),
                     TAG_ENGINE_MODE, nullSafe(engine),
-                    TAG_ROUTE_STATUS, nullSafe(routeStatus)).increment();
+                    TAG_ROUTE_STATUS, nullSafe(routeStatus),
+                    TAG_TENANT, tenant()).increment();
         } catch (Exception e) {
             log.debug("[ModelRoute] 路由指标记录失败: {}", e.getMessage());
         }
@@ -111,14 +116,15 @@ public class ModelRouteMetrics {
         }
         try {
             Timer.builder(METRIC_CALL)
-                    .tags(TAG_MODEL_ID, nullSafe(modelId), TAG_ENGINE_MODE, nullSafe(engine))
+                    .tags(TAG_MODEL_ID, nullSafe(modelId), TAG_ENGINE_MODE, nullSafe(engine), TAG_TENANT, tenant())
                     .publishPercentileHistogram()
                     .register(registry)
                     .record(Math.max(0L, durationMs), TimeUnit.MILLISECONDS);
             registry.counter(METRIC_CALL_TOTAL,
                     TAG_MODEL_ID, nullSafe(modelId),
                     TAG_ENGINE_MODE, nullSafe(engine),
-                    "outcome", success ? "success" : "failure").increment();
+                    "outcome", success ? "success" : "failure",
+                    TAG_TENANT, tenant()).increment();
         } catch (Exception e) {
             log.debug("[ModelRoute] 调用指标记录失败: {}", e.getMessage());
         }
@@ -175,5 +181,10 @@ public class ModelRouteMetrics {
 
     private String nullSafe(String v) {
         return v == null || v.isBlank() ? "unknown" : v;
+    }
+
+    /** P30：当前租户（无上下文回退默认租户）。 */
+    private String tenant() {
+        return TenantContext.currentTenant();
     }
 }

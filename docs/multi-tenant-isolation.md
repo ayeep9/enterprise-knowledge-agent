@@ -256,7 +256,38 @@ git revert <P30 commit>
 # 4) 数据：tenant_id 列与 rag_tenant 表保留，重新开启即可继续使用
 ```
 
-<!--GATE_EVIDENCE-->
+## 13. 门禁证据（本机实测，2026-11-26）
+
+运行环境：gateway 单进程 local 模式 `http://127.0.0.1:18180`（pid 2708），Nacos 容器 `18848`，MySQL `13306`，Redis `16379`；账号 alice（PLATFORM_ADMIN/tenant-default）、carol（TENANT_ADMIN/tenant-b）。
+
+| 门禁 | 实测结论 | 关键证据 |
+|---|---|---|
+| ① 租户数据隔离 | 通过 | alice `/api/sessions` 200/263 条；carol 200/`[]`（@TenantId 自动过滤，未写 SQL 也不跨租户）；carol 查 tenant-default 会话/文档/KB 全部 `code=1009`（`session=266`、`doc=206`、`kb=kb-alice`），配套 `rag_tenant_cross_tenant_block_total{source="tenant-b",target="tenant-default"}=3`；carol `/api/tenant/list`、跨租户 `/api/audit/global` 均 403 |
+| ② 全链路脱敏 | 通过 | 日志：`query=…手机 138****5678，邮箱 z***@example.com，身份证 110101********1234，卡号 6222********0123`，行首 `[tenant=tenant-default]`；SSE 开：`sse_has_masked_phone=True plain=False`，delta 分片 `138****5678`、done.reply 全掩码；导出 JSONL/CSV：`masked_phone=True plain=False`、`masked_mail=True`；审计 CSV 掩码 + `X-Content-Sha256`；DB 仍为明文（`db_plain_rows=2`）；`disabled-tenants:[tenant-default]` 热发布后 SSE/导出转明文，恢复后立即回掩码，进程不重启 |
+| ③ 配额拦截 | 通过 | Nacos 热改 `session-limit=1` 后 carol 建会话 `code=1010 session used=3 limit=1`；导出 `HTTP 429 code=1010 export used=6 limit=1`；模型调用 `code=1010 model used=6 limit=1`；P25 工单 `rag_alarm_ticket` #34（tenant-b，repeat 1）/ #35（tenant-default，repeat 2）；指标 `rag_tenant_quota_usage{quota_type=session,tenant_id=tenant-b}=3`；热改 `session-limit=5` 后同一进程立即建会话成功 |
+| ④ 全局审计 | 通过 | alice `/api/audit/global?limit=200` 200，聚合到 `tenant-b,tenant-default` 两类事件；carol 仅见 tenant-b，跨租户 403；时间过滤 `from/to` 生效；CSV 导出 3 行、同范围同 SHA-256（`67010677…5ab5480`），tenant-b 明细 `139****2222` 无明文 |
+| ⑤ P22/P28/P29 兼容 | 通过 | `/api/kb/spaces` 3 个空间；P29 `/api/kb/mining/report?kbId=kb-alice` code=0（14 个字段齐全），carol 跨租户 `code=1009`；指标自动带租户：`rag_agent_run_total{tenant=…}`、`rag_model_call_total{tenant=…,model_id=sb-main/sa-backup}`、`rag_mining_mined_total{tenant=…,kbId=kb-alice}` |
+| ⑥ 热刷新与灰度 | 通过 | Nacos 改 `rag.tenant.enabled=false` → 刷新日志 `enabled=false`，新会话落入 `tenant-default`（#272，软回滚等价旧单租户）；改回 true → 新会话 `tenant-b`（#273）；`disabled-tenants` 单租户脱敏开关、`quota.*` 均热生效，gateway 进程未重启 |
+| ⑦ 回归 | 通过 | `mvn -B -o test`：**1138** 用例全绿（common 76 / ai-bridge 85 / agent-toolkit 146 / rag-service 189 / rag-kb 377 / agent-service 125 / gateway 140；基线 1088 + 新增 50）；双引擎 E2E `scripts/e2e-agent-engine.ps1 -SkipDemo` 各 10/10（spring-ai-alibaba / self-built，pid 2708 未重启）；`scripts/e2e-demo.ps1` 10/10 |
+
+### 13.1 门禁过程中修复的缺陷
+
+1. `TenantAdminService.audit` 的 UNION 报 `Illegal mix of collations`（`agent_tool_audit` 是 `utf8mb4_general_ci`）：对 5 个字符串列显式 `COLLATE utf8mb4_0900_ai_ci`；
+2. local 流式路径 `ChatController.streamLocal` 绕过 `MaskingSseSink` 且逐 token 会切断手机号：新增 `StreamingMaskSupport`（边界安全缓冲，`MAX_PENDING=64`），SSE/remote 转发/done 全接线，开关在请求线程固化；
+3. `@Sensitive` 切面对 `ApiResponse` 未解包，审计列表 detail 仍明文：切面改为只对 `data` 递归掩码并保留 code/message；
+4. `TenantConfigRefresher` 只刷新自定义正则，未回绑 `TenantProperties`，导致开关/配额热更新不生效：`Binder.bind("rag.tenant", Bindable.ofInstance(properties))` + 单测断言。
+
+### 13.2 复核命令
+
+```powershell
+# 审计（平台视角）
+Invoke-RestMethod 'http://127.0.0.1:18180/api/audit/global?limit=200' -Headers @{ 'X-Auth-Token' = $aliceToken }
+# 配额指标
+(Invoke-WebRequest 'http://127.0.0.1:18180/actuator/prometheus' -UseBasicParsing).Content -split "`n" | Select-String 'rag_tenant_quota_usage|rag_tenant_cross_tenant_block_total'
+# 单测
+mvn -B -o test
+```
+
 
 ## 14. 风险与遗留
 

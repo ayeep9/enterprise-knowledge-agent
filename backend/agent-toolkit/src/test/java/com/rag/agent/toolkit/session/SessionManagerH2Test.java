@@ -42,6 +42,7 @@ class SessionManagerH2Test {
     /** 最小 JPA 上下文（模块内没有 @SpringBootApplication）。 */
     @SpringBootConfiguration
     @EnableAutoConfiguration
+    @org.springframework.context.annotation.Import(com.rag.common.tenant.TenantHibernateConfiguration.class)
     @EntityScan(basePackageClasses = SessionEntity.class)
     @EnableJpaRepositories(basePackageClasses = AgentSessionRepository.class)
     static class Config {

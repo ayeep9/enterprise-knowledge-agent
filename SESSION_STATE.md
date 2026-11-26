@@ -34,7 +34,7 @@
 > 2026-11-26 十九追加（P28）：**多模型资源池 + 按引擎路由（权重/标签/熔断降级）完成**（`backend/agent-service/src/main/java/com/rag/agent/modelpool`：`ModelPoolRegistry`（健康探测+手动覆盖）、`ModelRouteService`（disabled→manual→sticky→健康+熔断权重→priority 降级）、`ModelCircuitBreaker`（`(engine,modelId)` 粒度，连续失败/窗口失败率/半开探测）、`RoutingChatModel`（Spring AI ChatModel 装饰器）+ `RoutingModelGateway`（自研 ModelGateway 装饰器，@Primary）、`ModelPoolController`（`/internal/model-pool/{list,audit,manual-switch,probe}`）、`rag_model_*` 指标、Flyway **V15** `rag_model_route_event`、网关 `ModelCircuitAlertListener` 联动 P25 工单、Grafana 追加 4 面板、Prometheus `rag-model-pool` 4 条告警；`rag.model.route.*` Nacos 热生效实测 1466ms、开关关闭直连原模型；**1073 测试全绿**（1048 + 25），双引擎 E2E 各 11/11），详见 docs/model-pool-and-routing.md 与 docs/adr/ADR-20-model-pool-routing.md。
 > 2026-11-25 十八追加（P27）：**双引擎可观测体系标准化完成**（`backend/agent-service/src/main/java/com/rag/agent/metrics`：`AgentMetricsService`（run/tool/approval/snapshot/engine-switch 七组指标，标签 `engine-mode`/`tool-name`/`approval-status`/`snapshot-status`）+ `AgentMetricsAspect`（门面/工具/审批/快照四处埋点，关闭态零开销短路）+ `AgentTraceTags`（MDC + Micrometer Tracer 动态标签）+ `AgentMetricsConfiguration`（公共标签/直方图/噪声过滤）；`/actuator/prometheus` 导出 + Grafana 预置看板 + Prometheus 告警规则 + 告警联动 P25 工单（`AGENT_*` 规则工单自动附 metrics/dashboard 链接）；`rag.agent.metrics.*` 10 键 Nacos 热生效免重启；**1048 测试全绿**（1035 + 13），双引擎 E2E 各 11/11），详见 docs/observability/agent-metrics.md、docs/adr/ADR-19-dual-agent-engine.md §15、docs/nacos-container-guide.md §31。
 
-> 2026-11-26 二十追加（P30，进行中）：**多租户顶层隔离 + 全链路脱敏 + 租户配额 + 全局审计总览**（25 表追加 `tenant_id`（Flyway **V17**）+ `rag_tenant` + `users.tenant_role`；Hibernate `@TenantId` 自动隔离 + `TenantGuard` 跨租户兜底；`SensitiveMasker` 覆盖日志/SSE/JSONL/CSV/工单；`TenantQuotaService` 5 类额度超限 429 并联动 P25 工单；`/api/tenant/*` 与 `/api/audit/{global,export}`；指标追加 `tenant` 标签与新 `rag_tenant_*`；**1128 单测全绿**（1088 基线 + 40 新增）；**代码完成、门禁①–⑦与双引擎 E2E 未跑、未提交未推送**，交接见 `docs/p30-handoff.md`）。
+> 2026-11-26 二十追加（P30，进行中）：**多租户顶层隔离 + 全链路脱敏 + 租户配额 + 全局审计总览**（25 表追加 `tenant_id`（Flyway **V17**）+ `rag_tenant` + `users.tenant_role`；Hibernate `@TenantId` 自动隔离 + `TenantGuard` 跨租户兜底；`SensitiveMasker` 覆盖日志/SSE/JSONL/CSV/工单；`TenantQuotaService` 5 类额度超限 429 并联动 P25 工单；`/api/tenant/*` 与 `/api/audit/{global,export}`；指标追加 `tenant` 标签与新 `rag_tenant_*`；**1138 单测全绿**（1088 基线 + 50 新增）；**门禁①–⑦全绿、双引擎 E2E 各 10/10、`e2e-demo` 10/10，已提交并推送**，证据见 `docs/multi-tenant-isolation.md` 第 13 节，交接存档 `docs/p30-handoff.md`）。
 
 ---
 
@@ -101,7 +101,7 @@
     - **P26 基线（2026-11-24）**：分支 `feature/springai-alibaba-agent-main`（自 P25 `f8999a1` 同步）；默认 `rag.agent.engine-mode=spring-ai-alibaba`（Spring AI Alibaba `ReactAgent` 1.1.2.0 + Spring AI 1.1.2），`self-built` 保留原 `MainAgent` 状态机；门面 `AgentFacade` 每请求读 Environment 热切换，`steps[0]=ENGINE{engine,fallback,mode}`；工具仍以 `rag-service ToolRegistry` 为唯一事实源，`ToolAdapter` 双向转换且高危 `delete_doc` 不暴露给模型；HITL 由 `AgentApprovalAspect` 在引擎入口拦截 → `AgentContext + approvals + rag_agent_snapshot(PENDING_APPROVAL)`，审批通过后 `ApprovalExecutionService` 执行工具并回调 `SpringAiAgentResumeHook` 用快照续跑（CAS→RESUMED），拒绝置 REJECTED；流式 `ReactAgent.streamMessages` 增量去重后推原 SSE `delta/step/done`；指标 `rag_agent_engine_runs_total{agent_engine,result}` / `rag_agent_engine_latency{agent_engine}`，运行态 `GET /internal/agent/engine`（X-Internal-Token）；**测试基线 1034**（986 + 48）。软回滚=Nacos `engine-mode=self-built` 或 `spring-ai.enabled=false`。详见 docs/adr/ADR-19-dual-agent-engine.md、docs/nacos-container-guide.md §30、scripts/e2e-agent-engine.ps1。
     - **P25 基线（2026-11-24）**：`backend/rag-kb` 新增 `com.rag.kb.diagnose`（`metric/DiagnoseMetrics`、`rule/{RootCauseType,RuleFinding,GroupMetric,MetricSnapshot,DiagnosisContext,DiagnosisRule,MetricAggregator}`、`rule/impl/{RecallRules,FeedbackRules,PerformanceRules,StrategyRules,ToolCallRule}`、`audit/AlarmAuditPublisher`、`push/{AlarmChannel,LogAlarmChannel,WebhookAlarmChannel,AlarmPushService}`、`AlarmTicketService`、`DiagnosisEngine`、`DiagnosisScheduler`、`config/{DiagnoseProperties,AlarmPushProperties,DiagnoseEnvironmentPostProcessor(order=HIGHEST_PRECEDENCE+42),DiagnoseConfiguration}`）；实体 `com.rag.kb.entity.AlarmTicketEntity` + `repository.AlarmTicketRepository`（放在既有扫描包，免改 GatewayApplication）；gateway `com.rag.gateway.kb.KbDiagnoseController`（`/api/kb/diagnose/{status,tickets,tickets/{id},tickets/{id}/resolve,tickets/{id}/silence,tickets/{id}/suppress,tickets/export,run,root-causes}`）；迁移 **V13__rag_alarm_ticket.sql**（表 `rag_alarm_ticket` + 三索引）。数据流：`rag_retrieval_sample` + `rag_annotation_score` + `agent_tool_audit` → 窗口聚合（尾部 max-samples，按 kb 与 exp|version|strategySig 分组，min-samples 保护）→ 5 个规则实现 → `AlarmTicketService` 去噪/静默/上限 → 落库 + 推送 + 审计（`tool_name=kb-alarm`）。**与口令偏差**：去噪键细化为「空间+根因+规则」（同规则仍严格 dedupe-seconds 一条，避免不同规则被吞），已登记 ADR-18 §6；规则名与根因非一一对应（EXCESSIVE_RECALL/HIGH_SCORE_INVALID/TOOL_CALL_ERROR → UNKNOWN），靠 `trigger_rule` 区分。权限：读 READER、写/导出 ADMIN、全局 `__global__` 仅平台管理员，越权统一 200+code=1003；导出曾误用 READER，已修并加单测。错误码新增 `ALARM_TICKET_NOT_FOUND(2021)`/`ALARM_TICKET_STATE_INVALID(2022)`/`DIAGNOSE_DISABLED(2023)`。**测试基线 986**（913 + 73）。详见 docs/adr/ADR-18-diagnose-alarm-engine.md、docs/nacos-container-guide.md §29。
     - **P29 基线（2026-11-26）**：`backend/rag-kb` 新增 `com.rag.kb.mining`（`RetrievalSampleCleaner`、`HardCaseMiner`、`DatasetExporter`、`ReindexTrigger`、`MiningService`、`MiningProperties`、`MiningMetrics`、`MiningAuditSink/MiningAuditPublisher`、`MiningConfiguration`、`SampleJson`）与 `config/MiningEnvironmentPostProcessor(order=HIGHEST_PRECEDENCE+44)`；实体/仓库 `com.rag.kb.entity.ReindexTaskEntity` + `com.rag.kb.repository.ReindexTaskRepository`（必须放既有扫描包，放 mining 包会 `No qualifying bean`）；gateway `com.rag.gateway.kb.KbMiningController`（`/api/kb/mining/{report,run,export,reindex/trigger,reindex/tasks,reindex/{id}/cancel,status}`）；迁移 **V16__hardcase_mining.sql**（样本表加 `mining_label/mining_level/export_batch_id` + 两索引，建 `rag_reindex_task`）。四类难例 `ZERO_RECALL/LOW_SCORE/HALLUCINATION/AB_DIVERGENCE` 可叠加，等级 `CRITICAL/HIGH/MEDIUM`；SFT JSONL 携带 `strategySig/experimentSig/expId/version/traceId` 与正负例；重索引按 `kbId+窗口指纹` 幂等、终态冷却 24h、可撤销，逐篇 `DocService.reindexDocument`（先删旧 Milvus/BM25 切片再重建）。22 键 `rag.mining.*` Nacos 热生效。**测试基线 1088**（1073 + 15）。详见 docs/adr/ADR-21-hardcase-mining-data-loop.md、docs/nacos-container-guide.md §33。
-    - **P30 基线（2026-11-26，进行中）**：`backend/common-core` 新增 `com.rag.common.tenant`（`TenantContext`/`TenantIdentifierResolver`/`TenantHibernateConfiguration`/`TenantProperties`/`TenantGuard`/`TenantHeaders`+`TenantHeaderFilter`/`SensitiveMasker`/`MaskingMessageConverter`/`TenantQuotaHook`），`backend/gateway-service` 新增 `com.rag.gateway.tenant`（`TenantInterceptor`/`TenantWebConfig`/`Sensitive`+`SensitiveDesensitizeAspect`/`MaskingSseSink`/`TenantMetrics`/`TenantQuotaService`/`TenantAdminService`/`TenantController`/`GlobalAuditController`/`TenantConfigRefresher`）；25 个实体加 Hibernate `@TenantId`（自动 SELECT 过滤 + INSERT 填充），Flyway **V17** 为 25 表加 `tenant_id`+索引、新建 `rag_tenant`、`users.tenant_role`；登录 token 带 `tenantId`（老 token 回退默认租户），`/internal/**` 走 `X-Tenant-Id` 透传；脱敏 5 类规则 + `%maskedMsg` 日志 + SSE `mapTexts` + 导出/工单；配额 5 类（文档/分片/会话/导出/模型日额度）超限 `1010`→HTTP 429 + P25 工单；`/api/tenant/{list,save,quota,overview}`、`/api/audit/{global,export}`；指标 `rag_tenant_quota_usage`/`rag_tenant_cross_tenant_block`，P27/P28/P29 指标追加 `tenant` 标签；`rag.tenant.*` 11 键 Nacos 热刷新（开关关闭即回退空间权限）；**1128 单测全绿**（1088 + 40），门禁①–⑦与双引擎 E2E 未跑、未提交未推送，恢复步骤见 `docs/p30-handoff.md`。
+    - **P30 基线（2026-11-26，已完成）**：`backend/common-core` 新增 `com.rag.common.tenant`（`TenantContext`/`TenantIdentifierResolver`/`TenantHibernateConfiguration`/`TenantProperties`/`TenantGuard`/`TenantHeaders`+`TenantHeaderFilter`/`SensitiveMasker`/`MaskingMessageConverter`/`TenantQuotaHook`），`backend/gateway-service` 新增 `com.rag.gateway.tenant`（`TenantInterceptor`/`TenantWebConfig`/`Sensitive`+`SensitiveDesensitizeAspect`/`MaskingSseSink`/`TenantMetrics`/`TenantQuotaService`/`TenantAdminService`/`TenantController`/`GlobalAuditController`/`TenantConfigRefresher`）；25 个实体加 Hibernate `@TenantId`（自动 SELECT 过滤 + INSERT 填充），Flyway **V17** 为 25 表加 `tenant_id`+索引、新建 `rag_tenant`、`users.tenant_role`；登录 token 带 `tenantId`（老 token 回退默认租户），`/internal/**` 走 `X-Tenant-Id` 透传；脱敏 5 类规则 + `%maskedMsg` 日志 + SSE `mapTexts` + 导出/工单；配额 5 类（文档/分片/会话/导出/模型日额度）超限 `1010`→HTTP 429 + P25 工单；`/api/tenant/{list,save,quota,overview}`、`/api/audit/{global,export}`；指标 `rag_tenant_quota_usage`/`rag_tenant_cross_tenant_block`，P27/P28/P29 指标追加 `tenant` 标签；`rag.tenant.*` 11 键 Nacos 热刷新（开关关闭即回退空间权限）；**1138 单测全绿**（1088 + 50），门禁①–⑦全绿、双引擎 E2E 各 10/10，证据见 `docs/multi-tenant-isolation.md` 第 13 节。
 3. 执行 Agent `o_000EMjKVCtT` 可唤醒复用（idle-resumable，P1–P4-2 均已闭环；如任务规模需要直接 send_message 唤醒，或 peek_task_progress 查进度）。
 4. 待命口令：P5 收尾项（Seata db 存储+集群 + mTLS、Sentinel 容器化）；Nacos 容器化已于 2026-10-20 闭环；main 分支新任务仅限 bug 修复/文档微调。
 5. 用户新指令正常处理；遇需用户决策的分叉先报告。
@@ -1699,7 +1699,7 @@ Invoke-WebRequest 'http://127.0.0.1:18180/api/kb/mining/export?kbId=kb-alice&for
 - 导出含 query 与分片正文（≤2000 字符），仅 ADMIN 可下载；
 - 规则阈值极端配置会放大/缩小难例量，报表 `thresholds` 可用于对齐。
 
-## P30 多租户隔离 + 全链路脱敏 + 配额 + 全局审计总览（2026-11-26，进行中）
+## P30 多租户隔离 + 全链路脱敏 + 配额 + 全局审计总览（2026-11-26，已完成）
 
 ### 状态
 
@@ -1708,11 +1708,11 @@ Invoke-WebRequest 'http://127.0.0.1:18180/api/kb/mining/export?kbId=kb-alice&for
 | 分支 / 基线 | `feature/springai-alibaba-agent-main`，基线 `41c7f08`；`main`=`b65c475` 未动 |
 | 代码 | 完成（隔离 / 脱敏 / 配额 / 审计 / 指标 / V17 / 40 个新单测 / 文档） |
 | 编译打包 | `mvn -B -o -DskipTests package` EXIT=0（8 模块 SUCCESS，jar 已最新） |
-| 单测 | `mvn -B -o test` **BUILD SUCCESS，1128 全绿**（common 76 / ai-bridge 85 / agent-toolkit 146 / rag-service 189 / rag-kb 377 / agent-service 125 / gateway 130） |
-| 运行态门禁①–⑦ | 未执行 |
-| 双引擎 E2E | 未执行 |
-| Git | **未 commit / 未 push**，67 项变更在工作树 |
-| 运行进程 | gateway 已停止（18180 空闲）；Ollama 运行中 |
+| 单测 | `mvn -B -o test` **BUILD SUCCESS，1138 全绿**（common 76 / ai-bridge 85 / agent-toolkit 146 / rag-service 189 / rag-kb 377 / agent-service 125 / gateway 140） |
+| 运行态门禁①–⑦ | **全部通过**（证据见 `docs/multi-tenant-isolation.md` 第 13 节） |
+| 双引擎 E2E | `-SkipDemo` 各 10/10（spring-ai-alibaba / self-built）；`e2e-demo` 10/10 |
+| Git | P30 提交已 push `origin/feature/springai-alibaba-agent-main`（基线 `41c7f08`） |
+| 运行进程 | gateway 单进程 local（18180，pid 2708）；Ollama 运行中 |
 
 ### 已落地能力
 
@@ -1730,9 +1730,11 @@ Invoke-WebRequest 'http://127.0.0.1:18180/api/kb/mining/export?kbId=kb-alice&for
 - carol（tenant-b / TENANT_ADMIN）越权三连：`/api/tenant/list` 1009、`/api/audit/global?tenantId=tenant-default` 1009、`/api/sessions` 空集（@TenantId 生效）；`/api/tenant/overview` 200 scope=tenant-b；
 - 修复：审计聚合 MINING 段 `operator`→`feedback_operator`（原 `Unknown column 'operator'`）。
 
-### 未完成 / 恢复入口
+### 验证结果
 
-门禁①–⑦ 取证、双引擎 E2E、`docs/multi-tenant-isolation.md` 第 13 节证据替换、commit/push、交付回执。**完整恢复步骤与坑位见 `docs/p30-handoff.md`**（含启动命令、Nacos 发布脚本、逐门禁做法、回滚）。
+- 门禁①–⑦全部通过：跨租户 403/1009 + `rag_tenant_cross_tenant_block_total=3`；日志/SSE/JSONL/CSV/审计 CSV 全掩码（DB 明文保留），`disabled-tenants` 热开关生效；配额 5 类拦截（会话 1010、导出 429、模型 1010）并生成 P25 工单 #34/#35；平台审计聚合与租户视角隔离；P22/P28/P29 指标自动带 `tenant` 标签；`rag.tenant.enabled` 热切换落库租户正确（#272 默认 / #273 tenant-b）。
+- 过程中修复 4 个缺陷：审计 UNION collation、local SSE 绕过脱敏且切词漏掩（新增 `StreamingMaskSupport`）、`@Sensitive` 未解包 `ApiResponse`、`TenantConfigRefresher` 未回绑 `TenantProperties`。
+- 复核命令与逐条证据见 `docs/multi-tenant-isolation.md` 第 13 节；坑位与启动步骤见 `docs/p30-handoff.md`。
 
 ### 回滚
 

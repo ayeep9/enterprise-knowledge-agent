@@ -203,4 +203,4 @@ ORDER BY event_time DESC LIMIT ?
 
 ## 8. 验证记录（2026-11-26）
 
-见 `docs/multi-tenant-isolation.md` 第 9 节「门禁实测证据」。
+见 `docs/multi-tenant-isolation.md` 第 13 节「门禁证据（本机实测）」：门禁①–⑦全部通过，单测 1138、双引擎 E2E 各 10/10、`e2e-demo` 10/10。

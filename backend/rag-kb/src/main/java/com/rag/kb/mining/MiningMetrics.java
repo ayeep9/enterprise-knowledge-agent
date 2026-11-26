@@ -1,7 +1,9 @@
 package com.rag.kb.mining;
 
+import com.rag.common.tenant.TenantContext;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Tags;
 import io.micrometer.core.instrument.Timer;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
@@ -82,7 +84,9 @@ public class MiningMetrics {
             if (registry == null) {
                 return;
             }
-            Counter.builder(name).tags(tags).register(registry).increment(amount);
+            // P30：P29 挖掘/导出/重索引指标自动追加 tenant 标签。
+            Counter.builder(name).tags(Tags.of(tags).and("tenant", TenantContext.currentTenant()))
+                    .register(registry).increment(amount);
         } catch (Exception e) {
             log.warn("[Mining] 指标记录失败 name={} err={}", name, e.getMessage());
         }
@@ -95,7 +99,8 @@ public class MiningMetrics {
         try {
             MeterRegistry registry = registryProvider == null ? null : registryProvider.getIfAvailable();
             if (registry != null) {
-                Timer.builder(name).register(registry).record(millis, TimeUnit.MILLISECONDS);
+                Timer.builder(name).tags("tenant", TenantContext.currentTenant())
+                        .register(registry).record(millis, TimeUnit.MILLISECONDS);
             }
         } catch (Exception e) {
             log.warn("[Mining] 耗时指标失败 name={} err={}", name, e.getMessage());

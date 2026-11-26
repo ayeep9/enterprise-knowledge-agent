@@ -41,6 +41,15 @@ public enum ErrorCode {
      */
     TOKEN_DEVICE_MISMATCH(1008, "登录环境与签发时不一致（设备/IP 不匹配），请重新登录"),
 
+    /** P30：跨租户访问被拦截。 */
+    TENANT_FORBIDDEN(1009, "无权访问其他租户的数据"),
+
+    /** P30：租户配额超限。 */
+    TENANT_QUOTA_EXCEEDED(1010, "租户配额已超限"),
+
+    /** P30：租户被停用。 */
+    TENANT_DISABLED(1011, "租户已停用"),
+
     // ---- 2xxx 文档 ----
     /** 文档不存在 */
     DOC_NOT_FOUND(2001, "文档不存在"),

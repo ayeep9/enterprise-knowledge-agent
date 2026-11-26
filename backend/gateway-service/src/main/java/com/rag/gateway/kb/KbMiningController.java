@@ -65,9 +65,16 @@ public class KbMiningController {
         return ResponseEntity.ok(ApiResponse.fail(ErrorCode.FORBIDDEN.getCode(), e.getMessage()));
     }
 
-    /** 参数/业务失败。 */
+    /** 参数/业务失败（P30：租户配额超限保留 1010 业务码并返回 429）。 */
     @ExceptionHandler({BizException.class, IllegalArgumentException.class})
     public ResponseEntity<ApiResponse<Map<String, Object>>> badRequest(RuntimeException e) {
+        if (e instanceof BizException biz) {
+            if (biz.getErrorCode() == ErrorCode.TENANT_QUOTA_EXCEEDED) {
+                return ResponseEntity.status(org.springframework.http.HttpStatus.TOO_MANY_REQUESTS)
+                        .body(ApiResponse.fail(biz.getErrorCode().getCode(), e.getMessage()));
+            }
+            return ResponseEntity.ok(ApiResponse.fail(biz.getErrorCode().getCode(), e.getMessage()));
+        }
         return ResponseEntity.ok(ApiResponse.fail(ErrorCode.BAD_REQUEST.getCode(), e.getMessage()));
     }
 
@@ -109,6 +116,11 @@ public class KbMiningController {
             rbac.require(space, userId, KbRole.ADMIN, true, "mining-export", null);
         }
         String fmt = "csv".equalsIgnoreCase(format) ? "csv" : "jsonl";
+        // P30：导出频次配额（按租户日计数，超限 1010/429 并联动 P25 工单）。
+        com.rag.gateway.tenant.TenantQuotaService quota = com.rag.gateway.tenant.TenantQuotaService.get();
+        if (quota != null) {
+            quota.consumeExport(com.rag.common.tenant.TenantContext.currentTenant());
+        }
         DatasetExporter.ExportResult result = miningService.export(space, fmt, userId);
         byte[] bytes = result.content().getBytes(StandardCharsets.UTF_8);
         if ("csv".equals(fmt)) {

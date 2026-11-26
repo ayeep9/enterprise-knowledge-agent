@@ -5,6 +5,7 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import lombok.Data;
+import org.hibernate.annotations.TenantId;
 
 /**
  * ============================================================================
@@ -17,6 +18,11 @@ import lombok.Data;
 @Entity
 @Table(name = "users")
 public class UserEntity {
+    /** P30：所属租户（Hibernate @TenantId 自动过滤/回填，禁止跨租户 JOIN） */
+    @TenantId
+    @Column(name = "tenant_id", nullable = false, length = 64)
+    private String tenantId;
+
 
     /** 用户 ID（登录名，alice/bob） */
     @Id
@@ -38,4 +44,8 @@ public class UserEntity {
      */
     @Column(name = "password_hash", length = 60)
     private String passwordHash;
+
+    /** P30 平台角色：PLATFORM_ADMIN / TENANT_ADMIN / MEMBER（与旧 role 并存，旧 role 继续管空间）。 */
+    @Column(name = "tenant_role", length = 32)
+    private String tenantRole = "MEMBER";
 }

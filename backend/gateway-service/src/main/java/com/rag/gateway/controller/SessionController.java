@@ -6,6 +6,8 @@ import com.rag.common.dto.request.CreateSessionRequest;
 import com.rag.common.dto.response.MessageDTO;
 import com.rag.common.dto.response.SessionDTO;
 import com.rag.common.session.SessionService;
+import com.rag.common.tenant.TenantContext;
+import com.rag.gateway.tenant.TenantQuotaService;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -50,6 +52,10 @@ public class SessionController {
     public ApiResponse<SessionDTO> create(@RequestBody(required = false) CreateSessionRequest req) {
         // P1 项1：会话归属 = 认证上下文用户；body 里的 userId 一律忽略（不能冒名）
         String uid = UserContext.currentUserId();
+        TenantQuotaService quota = TenantQuotaService.get();
+        if (quota != null) {
+            quota.checkSession(TenantContext.currentTenant());
+        }
         String title = req == null ? null : req.getTitle();
         return ApiResponse.ok(sessionService.createSession(uid, title));
     }

@@ -1,5 +1,6 @@
 package com.rag.agent.metrics;
 
+import com.rag.common.tenant.TenantContext;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
@@ -70,6 +71,9 @@ public class AgentMetricsService {
     /** 快照状态标签。 */
     public static final String TAG_SNAPSHOT_STATUS = "snapshot-status";
 
+    /** P30 租户标签：所有 P27 指标自动带上 tenant_id，按租户分桶。 */
+    public static final String TAG_TENANT = "tenant";
+
     /** 单引擎窗口样本上限（防内存膨胀；超出丢最旧）。 */
     private static final int MAX_WINDOW_SAMPLES = 5000;
 
@@ -113,8 +117,9 @@ public class AgentMetricsService {
         MeterRegistry registry = registry();
         if (registry != null) {
             try {
-                registry.counter(METRIC_RUN, TAG_ENGINE_MODE, e, "mode", m, "outcome", outcome).increment();
-                registry.timer(METRIC_RUN_DURATION, TAG_ENGINE_MODE, e, "mode", m)
+                registry.counter(METRIC_RUN, TAG_ENGINE_MODE, e, "mode", m, "outcome", outcome,
+                        TAG_TENANT, tenant()).increment();
+                registry.timer(METRIC_RUN_DURATION, TAG_ENGINE_MODE, e, "mode", m, TAG_TENANT, tenant())
                         .record(ms, TimeUnit.MILLISECONDS);
             } catch (RuntimeException ex) {
                 // 指标失败绝不影响业务（与 DiagnoseMetrics 同风格）
@@ -148,8 +153,8 @@ public class AgentMetricsService {
         if (registry != null) {
             try {
                 registry.counter(METRIC_TOOL_CALLS, TAG_TOOL_NAME, tool, TAG_ENGINE_MODE, e,
-                        "outcome", outcome(success)).increment();
-                registry.timer(METRIC_TOOL_DURATION, TAG_TOOL_NAME, tool, TAG_ENGINE_MODE, e)
+                        "outcome", outcome(success), TAG_TENANT, tenant()).increment();
+                registry.timer(METRIC_TOOL_DURATION, TAG_TOOL_NAME, tool, TAG_ENGINE_MODE, e, TAG_TENANT, tenant())
                         .record(ms, TimeUnit.MILLISECONDS);
             } catch (RuntimeException ex) {
                 log.debug("[AgentMetrics] 记录工具指标失败: {}", ex.getMessage());
@@ -172,7 +177,7 @@ public class AgentMetricsService {
             return;
         }
         try {
-            registry.counter(METRIC_APPROVAL, TAG_APPROVAL_STATUS, s).increment();
+            registry.counter(METRIC_APPROVAL, TAG_APPROVAL_STATUS, s, TAG_TENANT, tenant()).increment();
         } catch (RuntimeException ex) {
             log.debug("[AgentMetrics] 记录审批指标失败: {}", ex.getMessage());
         }
@@ -193,7 +198,7 @@ public class AgentMetricsService {
             return;
         }
         try {
-            registry.counter(METRIC_SNAPSHOT, TAG_SNAPSHOT_STATUS, s).increment();
+            registry.counter(METRIC_SNAPSHOT, TAG_SNAPSHOT_STATUS, s, TAG_TENANT, tenant()).increment();
         } catch (RuntimeException ex) {
             log.debug("[AgentMetrics] 记录快照指标失败: {}", ex.getMessage());
         }
@@ -215,7 +220,7 @@ public class AgentMetricsService {
         }
         try {
             registry.counter(METRIC_ENGINE_SWITCH, "from-engine", engine(fromEngine),
-                    "to-engine", engine(toEngine)).increment();
+                    "to-engine", engine(toEngine), TAG_TENANT, tenant()).increment();
         } catch (RuntimeException ex) {
             log.debug("[AgentMetrics] 记录引擎切换指标失败: {}", ex.getMessage());
         }
@@ -325,6 +330,11 @@ public class AgentMetricsService {
         } catch (RuntimeException ex) {
             return null;
         }
+    }
+
+    /** P30：当前租户标签值（异步/无上下文场景回退默认租户）。 */
+    public static String tenant() {
+        return TenantContext.currentTenant();
     }
 
     /** 引擎名规范化（空值统一 unknown）。 */

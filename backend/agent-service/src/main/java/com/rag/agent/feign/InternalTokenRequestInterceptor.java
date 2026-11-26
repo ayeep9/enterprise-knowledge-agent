@@ -1,6 +1,8 @@
 package com.rag.agent.feign;
 
 import com.rag.common.internal.InternalAuthFilter;
+import com.rag.common.tenant.TenantContext;
+import com.rag.common.tenant.TenantHeaders;
 import feign.RequestInterceptor;
 import feign.RequestTemplate;
 import io.seata.core.context.RootContext;
@@ -24,6 +26,8 @@ public class InternalTokenRequestInterceptor implements RequestInterceptor {
     @Override
     public void apply(RequestTemplate t) {
         t.header(InternalAuthFilter.HEADER, token);
+        // P30：租户上下文跨服务传播（rag 侧 TenantHeaderFilter 还原）
+        t.header(TenantHeaders.HEADER, TenantContext.currentTenant());
         // P4-2：Seata XID 跨 Feign 传播（有全局事务才带，无则空）
         String xid = RootContext.getXID();
         if (xid != null && !xid.isBlank()) {

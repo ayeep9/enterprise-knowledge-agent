@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- P30：日志全局脱敏（%maskedMsg 走 SensitiveMasker），并输出 MDC 中的 tenant_id。 -->
+<configuration>
+    <conversionRule conversionWord="maskedMsg"
+                    converterClass="com.rag.common.tenant.MaskingMessageConverter"/>
+    <property name="RAG_LOG_PATTERN"
+              value="%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%thread] [tenant=%X{tenant_id:-}] %logger{36} - %maskedMsg%n"/>
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>${RAG_LOG_PATTERN}</pattern>
+            <charset>UTF-8</charset>
+        </encoder>
+    </appender>
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+</configuration>

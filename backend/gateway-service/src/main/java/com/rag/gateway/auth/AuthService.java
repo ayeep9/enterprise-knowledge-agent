@@ -103,7 +103,7 @@ public class AuthService {
         String trimmedUserId = userId.trim();
 
         // 2) 查用户；用户不存在 与 密码错误 返回同一个 code（AUTH_FAILED），不泄露账号是否存在
-        UserEntity user = userRepo.findById(trimmedUserId).orElse(null);
+        UserEntity user = userRepo.findAnyTenantById(trimmedUserId).orElse(null);
         if (user == null) {
             // 仍做一次 BCrypt.matches 抹平计时差异（见 DUMMY_BCRYPT_HASH 注释）
             passwordEncoder.matches(password, DUMMY_BCRYPT_HASH);
@@ -137,7 +137,8 @@ public class AuthService {
                 clientIp,
                 System.currentTimeMillis(),
                 ttlSeconds,
-                epoch);
+                epoch,
+                user.getTenantId());
         String key = props.getTokenKeyPrefix() + token;
         try {
             redis.opsForValue().set(key, objectMapper.writeValueAsString(session), Duration.ofSeconds(ttlSeconds));
@@ -196,10 +197,10 @@ public class AuthService {
      * @param token             X-Auth-Token 头值
      * @param deviceFingerprint 当前请求 X-Device-Fingerprint（可空）
      * @param clientIp          当前请求 IP
-     * @return userId
+     * @return 结构化会话（含 tenantId）
      * @throws BizException TOKEN_INVALID/TOKEN_EXPIRED/TOKEN_DEVICE_MISMATCH
      */
-    public String resolveUserId(String token, String deviceFingerprint, String clientIp) {
+    public TokenSession resolveSession(String token, String deviceFingerprint, String clientIp) {
         if (token == null || token.isBlank()) {
             // 空 token 头按无效处理
             throw new BizException(ErrorCode.TOKEN_INVALID, "token 为空");
@@ -264,7 +265,19 @@ public class AuthService {
                         session.userId(), ttl, session.ttlSeconds());
             }
         }
-        return session.userId();
+        return session;
+    }
+
+    /**
+     * 按 token 解析用户 ID（兼容旧调用）。
+     *
+     * @param token             X-Auth-Token 头值
+     * @param deviceFingerprint 当前请求 X-Device-Fingerprint（可空）
+     * @param clientIp          当前请求 IP
+     * @return userId
+     */
+    public String resolveUserId(String token, String deviceFingerprint, String clientIp) {
+        return resolveSession(token, deviceFingerprint, clientIp).userId();
     }
 
     /**
