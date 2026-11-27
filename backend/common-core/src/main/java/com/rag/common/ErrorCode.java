@@ -143,6 +143,10 @@ public enum ErrorCode {
     /** LLM 服务不可用 */
     LLM_UNAVAILABLE(5004, "大模型服务不可用"),
 
+    // ---- 4xxx 客户端资源 ----
+    /** 请求的资源/路由不存在（P29/D9：未知路径统一 404，不再落入 500） */
+    RESOURCE_NOT_FOUND(4040, "资源不存在"),
+
     // ---- 9xxx 兜底 ----
     /** 服务器内部错误 */
     INTERNAL_ERROR(9999, "服务器内部错误");

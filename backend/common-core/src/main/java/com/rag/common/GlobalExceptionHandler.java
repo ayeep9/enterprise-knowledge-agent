@@ -6,6 +6,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /**
  * ============================================================================
@@ -58,6 +59,19 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResponse<Void>> handleUploadSize(MaxUploadSizeExceededException e) {
         return ResponseEntity.ok(ApiResponse.fail(ErrorCode.BAD_REQUEST.getCode(),
                 "上传文件超过大小限制(50MB)"));
+    }
+
+    /**
+     * P29/D9：静态资源/路由不存在 → 404（原兜底逻辑返回 500）。
+     *
+     * @param e 资源不存在异常
+     * @return 404 统一响应
+     */
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<ApiResponse<Void>> handleNoResource(NoResourceFoundException e) {
+        log.warn("[NoResourceFound] path={}", e.getResourcePath());
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(ApiResponse.fail(ErrorCode.RESOURCE_NOT_FOUND.getCode(), ErrorCode.RESOURCE_NOT_FOUND.getMessage()));
     }
 
     /**
