@@ -226,6 +226,9 @@ services:
     image: ${RAG_IMAGE_PREFIX:-rag-agent}/gateway:${RAG_IMAGE_TAG:-1.0.0}
     container_name: rag-prod-gateway
     restart: unless-stopped
+    # P29/D5：与 rag.deploy.graceful-shutdown.drain-timeout-seconds(30s) 对齐，
+    # 留出 MQ/线程池/Nacos 收尾余量，避免 docker 默认 10s 直接 SIGKILL 截断 SSE。
+    stop_grace_period: 45s
     environment:
       SPRING_PROFILES_ACTIVE: prod
       NACOS_SERVER_ADDR: rag-nacos:8848
@@ -356,6 +359,8 @@ services:
   rag-kb:
     image: ${RAG_IMAGE_PREFIX:-rag-agent}/rag:${RAG_IMAGE_TAG:-1.0.0}
     container_name: rag-prod-kb
+    # P29/D5：与代码侧 drain 窗口（30s）对齐，避免默认 10s SIGKILL 截断在途请求
+    stop_grace_period: 45s
     restart: unless-stopped
     environment:
       SPRING_PROFILES_ACTIVE: prod
