@@ -36,6 +36,8 @@
 
 > 2026-11-26 二十追加（P30，进行中）：**多租户顶层隔离 + 全链路脱敏 + 租户配额 + 全局审计总览**（25 表追加 `tenant_id`（Flyway **V17**）+ `rag_tenant` + `users.tenant_role`；Hibernate `@TenantId` 自动隔离 + `TenantGuard` 跨租户兜底；`SensitiveMasker` 覆盖日志/SSE/JSONL/CSV/工单；`TenantQuotaService` 5 类额度超限 429 并联动 P25 工单；`/api/tenant/*` 与 `/api/audit/{global,export}`；指标追加 `tenant` 标签与新 `rag_tenant_*`；**1138 单测全绿**（1088 基线 + 50 新增）；**门禁①–⑦全绿、双引擎 E2E 各 10/10、`e2e-demo` 10/10，已提交并推送**，证据见 `docs/multi-tenant-isolation.md` 第 13 节，交接存档 `docs/p30-handoff.md`）。
 
+> 2026-11-27 二十一追加（P31）：**SLO 全链路阈值管控 + 慢查询异步隔离 + 热点 Key 缓存熔断 + 请求优先级队列 + 慢查询采样回放 + SLO 告警/大盘/指标完成**（`backend/gateway-service/src/main/java/com/rag/gateway/slo`：`SloProperties`/`SloRuleEvaluator`（引擎<租户<空间<模型 覆盖合并）、`SloGatewayFilter`（`@Order(HIGHEST_PRECEDENCE+20)`，QPS 预检 + 优先级 + 窗口记账 + 慢采样 + `X-Slo-*` 取证头）、`PriorityThreadPoolExecutor`+`SloThreadPoolManager`（normal/slow 双池动态扩容，线程名 `slo-normal-*`/`slo-slow-*`）、`HotKeyDetector`（Caffeine+Redis 窗口取 max）+`SloHotkeyBypassCache`、`SlowQueryRegistry`/`SlowQuerySampler`/`SloExecutionService`、`SloAdminService`+`SloController`（`/api/slo/overview|slow-query/list|slow-query/replay|hotkey/list|rules|pool`）、`SloAlertEvaluator`（SLO_* 五规则 → P25 工单）、`SloConfigRefresher`（新实例绑定后整拷，撤回不残留）；Flyway **V18** `rag_slow_query_sample`；指标 `rag_slo_breach_total{dim_type,dim_id,reason}`/`rag_slo_request_duration_seconds{tenant_id,kb_id,engine_mode,model_id,priority,slow_flag,hotkey_flag,outcome}`/`rag_slow_query_total`/`rag_hotkey_trigger_total`/`rag_slo_pool_active|queue`；`rag.slo.*` 全键 Nacos 热刷新；**1186 单测全绿**（1138 基线 + 48 新增），门禁①–⑦全过、双引擎 E2E 各 10/10、e2e-demo 9/10（天气外网超时），详见 `docs/adr/ADR-23-slo-and-slow-query-isolation.md`、`docs/slo-operations.md` 与 `docs/nacos-container-guide.md` §35。
+
 ---
 
 ## 最终结论
@@ -1739,6 +1741,51 @@ Invoke-WebRequest 'http://127.0.0.1:18180/api/kb/mining/export?kbId=kb-alice&for
 ### 回滚
 
 1. `rag.tenant.enabled=false`（免重启回退空间权限）；2. `rag.tenant.desensitize.enabled=false`；3. `git checkout -- .` 丢弃未提交代码回 `41c7f08`（V17 数据保留）。
+
+---
+
+## P31 SLO 管控 + 慢查询隔离 + 热点熔断 + 优先级队列 + 采样回放（2026-11-27，已完成）
+
+### 状态
+
+| 项 | 结果 |
+|---|---|
+| 分支 / 基线 | `feature/springai-alibaba-agent-main`，口令基线 `29c109b`（实际起点 `fdfcc50`，仅 P30 文档差异）；`main`=`b65c475` 本地/远端未动 |
+| 代码 | 完成（slo 包 19 类 + V18 + 48 新单测 + 文档） |
+| 编译打包 | `mvn -B -o -DskipTests package` EXIT=0（8 模块 SUCCESS） |
+| 单测 | `mvn -B -o test` **BUILD SUCCESS，1186 全绿**（common 76 / ai-bridge 85 / agent-toolkit 146 / rag-service 189 / rag-kb 377 / agent-service 125 / gateway 188；基线 1138 + 48） |
+| 运行态门禁①–⑦ | **全部通过**（证据见 `docs/adr/ADR-23-slo-and-slow-query-isolation.md` §11.1 与 `docs/slo-operations.md` §9） |
+| 双引擎 E2E | `-SkipDemo` 各 10/10（spring-ai-alibaba / self-built，pid 17120 未重启）；`e2e-demo` 9/10（唯一 FAIL 为天气 Open-Meteo 外网 12s 超时） |
+| Git | P31 提交 **`1db53a5`**（42 files，+4201/−111）已 push `origin/feature/springai-alibaba-agent-main`；交接存档 `docs/p31-handoff.md` |
+| 运行进程 | gateway 单进程 local（18180，pid 17120，health 全 UP）；Ollama 运行中 |
+
+### 已落地能力
+
+1. **多维度 SLO 阈值**：`SloRuleEvaluator` 按 `engine < tenant < kb < model` 覆盖合并（P95/P99/错误率/QPS/慢阈值），默认 3000/6000/0.2/200/800；`rag.slo.*` 全键 Nacos 热刷新，`SloConfigRefresher` 用「新实例绑定 + 整拷」确保撤回键不残留。
+2. **快慢线程池隔离**：`PriorityThreadPoolExecutor`（PriorityBlockingQueue，`slo-normal-*`/`slo-slow-*`）+ `SloThreadPoolManager` 动态扩容；命中 `SlowQueryRegistry` 的请求走慢池，慢池堆积不挤占正常吞吐。
+3. **热点 Key 熔断**：`HotKeyDetector` Caffeine 本地 + Redis 计数取 `Math.max`（修双计），超阈值走 `SloHotkeyBypassCache` 旁路（`steps=BYPASS`）或 `1014` 拒绝，产出 `rag_hotkey_trigger_total`。
+4. **请求优先级**：`SloPriorityService` PLATFORM_ADMIN=0 / TENANT_ADMIN=1 / MEMBER=2；池满时低优先级 `1012`→429，高优先级直通 `pool=direct`。
+5. **慢查询采样+回放**：`SlowQuerySampler` 有界队列异步落 `rag_slow_query_sample`（V18，含 traceId/入参/上下文/栈/耗时）；`/api/slo/slow-query/list|replay`，回放仅平台 ADMIN、高危 query `1016`、返回 `replayCount`。
+6. **SLO 大盘与告警**：`/api/slo/{overview,rules,pool,hotkey/list}`；`SloAlertEvaluator` 15s 评估 P95/错误率/慢占比/热点风暴/池饱和 → P25 工单；指标 `rag_slo_breach_total`/`rag_slo_request_duration_seconds`/`rag_slow_query_total`/`rag_hotkey_trigger_total`/`rag_slo_pool_active|queue`，标签含 `tenant_id/kb_id/engine_mode/model_id/priority/slow_flag/hotkey_flag`。
+7. **回退**：`rag.slo.enabled=false` 全关（直连 ChatService），可再单关 `rag.slo.hotkey.enabled` / `rag.slo.slow-sample.enabled`；代码 `git revert 1db53a5`；`rag_slow_query_sample` 可清空。
+
+### 验证结果（门禁①–⑦）
+
+- ① 热改 `tenants.tenant-default.p95Ms=1` / 多维阈值立即反映于 `/api/slo/rules`，pid 17120 不变；撤回后默认值 3000/200/{} 与池 32 全复原。
+- ② 同 query 首跳 `pool=normal thread=slo-normal-1`，二跳 `pool=slow thread=slo-slow-1`。
+- ③ `threshold=2` 二跳 `pool=bypass steps=BYPASS breach=HOTKEY_BYPASS code=0`，`rag_hotkey_trigger_total=1`。
+- ④ QPS=1 → 429/1013；pool 1/1 并发 4 条 = 2×200 + 2×429 `code=1012`，`breach=PRIORITY_REJECTED`。
+- ⑤ 采样入库、alice 回放 200、bob 403/1009、高危 403/1016、手机号 `138****5678`。
+- ⑥ 多租户/脱敏/A-B/模型路由/难例挖掘零回归；carol 越权 403/1009；`ENGINE` detail 带 `model=sa-main/sa-backup`。
+- ⑦ 1186 单测全绿、双引擎 E2E 各 10/10、demo 9/10（天气外网）。
+
+### 偏差与遗留
+
+- 慢池为「登记式」隔离：慢请求由 `SlowQueryRegistry` 标记后分流，非按耗时实时抢占；
+- 宿主本轮曾发生容器集体丢失（7 个 rag-* 消失、8 命名卷与网络完好），已 `docker compose up -d` 恢复并核对数据（sessions 284/documents 144）；
+- 采样队列有界，溢出丢弃并计数，不阻塞主链路；
+- `e2e-demo` 天气用例依赖公网 Open-Meteo，内网环境会稳定 FAIL，属环境限制。
+
 
 
 

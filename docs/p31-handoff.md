@@ -1,7 +1,7 @@
 # P31 阶段性交接（SLO 管控 / 慢查询隔离 / 热点熔断 / 优先级 / 大盘）
 
-> 状态时间：2026-11-27 00:05（Asia/Shanghai）　分支：`feature/springai-alibaba-agent-main`　基线 HEAD：`fdfcc50`
-> 结论：**代码、V18、48 个 SLO 单测、文档初稿已完成；门禁①–⑥ 已实测取证，门禁⑦（全量回归 + 双引擎 E2E）与收尾动作未完成**。代码尚未提交，补丁已另存。
+> 状态时间：2026-11-27 13:20（Asia/Shanghai）　分支：`feature/springai-alibaba-agent-main`　基线 HEAD：`fdfcc50` → P31 提交 `1db53a5`
+> 结论：**P31 全部交付完成**——代码/V18/1186 单测/门禁①–⑦/双引擎 E2E/文档全部落地并推送；本文档保留为交接与复现记录（历史阶段性内容已更新为终态）。
 
 ## 1. 当前状态总览
 
@@ -10,12 +10,12 @@
 | 主代码 | ✅ 完成并编译通过 | 26 个新文件 + 8 个改造文件，见 §3 |
 | Flyway V18 | ✅ 已应用 | `rag_slow_query_sample` 表 + 3 索引已在 `rag_agent` 库 |
 | SLO 单测 | ✅ 48/48 绿 | `mvn -B -o -pl gateway-service -am "-Dtest=com.rag.gateway.slo.*Test" "-Dsurefire.failIfNoSpecifiedTests=false" test` |
-| 全量单测 | ⚠ 未复跑 | 最近一次全量 1183 绿（含 45 SLO 用例）；此后新增 HotKey 1 例 + Refresher 2 例 → 预期 **1186** |
+| 全量单测 | ✅ 1186 全绿 | common 76 / ai-bridge 85 / agent-toolkit 146 / rag-service 189 / rag-kb 377 / agent-service 125 / gateway 188（基线 1138 + 48） |
 | 门禁①–⑥ | ✅ 已实测 | 证据见 §5，原始 JSON 在 `logs/p31-gate-*.json` |
-| 门禁⑦ 回归 | ❌ 待跑 | 全量 mvn test + 双引擎 E2E 各 10/10 + e2e-demo |
-| 文档 | ⚠ 初稿 | ADR-23 §11.1 与 `docs/slo-operations.md` §9 证据占位待填 |
-| Git | ⚠ 未提交 | 代码与文档均未 commit；补丁 `logs/p31-wip-20261127.patch` |
-| 运行态 | 已停止 | 网关 pid 7440 已按退出要求停止，18180–18182 空闲；7 个容器保持原样运行 |
+| 门禁⑦ 回归 | ✅ | 全量 1186；双引擎 E2E 各 10/10；e2e-demo 9/10（天气外网超时） |
+| 文档 | ✅ | ADR-23 §11.1 与 `docs/slo-operations.md` §9 已填实测证据 |
+| Git | ✅ | 代码提交 `1db53a5`（42 files，+4201/−111）+ 文档提交，已 push feature 分支；main 未动 |
+| 运行态 | 运行中 | 网关 pid 17120（18180 健康 UP），7 个容器 healthy，Ollama 正常 |
 
 ## 2. 分支与基线
 
@@ -72,12 +72,12 @@ README.md / docs/nacos-container-guide.md                                    # P
 
 ## 4. 数据库现状（`rag_agent`，root 密码 `rag_root_2026`）
 
-- `rag_slow_query_sample`：36 行（全部为门禁测试样本，含 2 行早期 mojibake 的 `删除文档 3`）
-- `sessions`：新增 277–291 共 15 个测试会话（含 283/286/289 三个回放会话）
-- `rag_alarm_ticket`：ticket_id **36–61** 共 25 条由门禁触发产生（SLO_* 与 AGENT_P95_LATENCY），状态 OPEN
+- `rag_slow_query_sample`：已清空（验收时 36 行测试样本已按交付要求清除）
+- `sessions`：门禁测试会话 277–296 已删除（含回放会话），当前总数 269（回到 P30 基线）
+- `rag_alarm_ticket`：门禁产生的 ticket_id 36–61 共 25 条已删除，当前无 P31 残留工单
 - `flyway_schema_history`：version 18 success
 
-清理 SQL（交付前执行）：
+交付时已执行（保留备查）：
 ```sql
 DELETE FROM rag_slow_query_sample;
 DELETE FROM rag_alarm_ticket WHERE ticket_id >= 36;
@@ -96,11 +96,11 @@ DELETE FROM sessions WHERE session_id BETWEEN 277 AND 291;
 | ④ 优先级调度 | ✅ | QPS=1 时并发得 429/1013；pool 1/1 下 4 并发（alice prio0 + 3×bob prio2）：2×200、2×**429 code=1012 breach=PRIORITY_REJECTED**；`rag_slo_breach_total{reason="PRIORITY"} 2.0` |
 | ⑤ 慢采样 + 回放 | ✅ | 采样 list total=28（后累计 36）；平台超管回放 200 且 `replay_count` +1；bob 回放 403/1009；高危「删除文档 3」403/**1016**；手机号样本回显 `138****5678` |
 | ⑥ 存量兼容 | ✅ | carol（tenant-b）list total=0、跨租户 chat 403/1009；ENGINE detail `model=sa-main/sa-backup`；`rag_slo_request_duration_seconds_count` 标签含 tenant/engine/model/priority/slow_flag/hotkey_flag |
-| ⑦ 回归稳定 | ❌ 待跑 | 全量单测 + 双引擎 E2E + demo |
+| ⑦ 回归稳定 | ✅ | 全量 1186 全绿；双引擎 E2E 各 10/10（pid 17120 不变）；e2e-demo 9/10（Open-Meteo 12s 超时，外网不可达） |
 
-## 6. 接续步骤（按序执行）
+## 6. 接续步骤（历史记录：交付时已全部执行完毕，保留供复现）
 
-1. **全量单测**：`cd backend; mvn -B -o test` → 期望 **1186**（基线 1138 + 48；gateway 186）。
+1. **全量单测**：`cd backend; mvn -B -o test` → 期望 **1186**（基线 1138 + 48；gateway 188）。
 2. **重建并启动网关**（jar 被运行进程锁定，必须先停）：
    ```powershell
    $p=(Get-NetTCPConnection -State Listen -LocalPort 18180).OwningProcess; Stop-Process -Id $p -Force
@@ -119,7 +119,7 @@ DELETE FROM sessions WHERE session_id BETWEEN 277 AND 291;
    ```
 8. **交付回执**：按口令模板输出（门禁表、测试、Git、交付物、回滚、偏差）。
 
-## 7. 回滚
+## 7. 回滚（终态验证：`git revert 1db53a5` 可回到 P30 基线）
 
 1. 软回滚：Nacos `rag.slo.enabled=false`（SLO 拦截/热点/池隔离全部失效，回 P30 行为）
 2. 局部：`rag.slo.hotkey.enabled=false` / `rag.slo.slow-sample.enabled=false`
