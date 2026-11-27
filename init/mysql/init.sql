@@ -310,22 +310,10 @@ CREATE TABLE IF NOT EXISTS rag_retrieval_sample (
     recall_json     LONGTEXT     NULL COMMENT '原始召回 JSON（vector[]/bm25[]）',
     fused_json      LONGTEXT     NULL COMMENT '融合结果 JSON（topN 元信息+正文截断）',
     created_at      DATETIME(6)  NOT NULL COMMENT '采样时间',
-    source            VARCHAR(24)  NULL COMMENT 'P24 样本来源 AUTO_SAMPLE/USER_FEEDBACK',
-    feedback_type     VARCHAR(24)  NULL COMMENT 'P24 反馈类型',
-    session_id        VARCHAR(64)  NULL COMMENT 'P24 反馈所属会话',
-    message_id        VARCHAR(128) NULL COMMENT 'P24 反馈所属消息',
-    feedback_operator VARCHAR(64)  NULL COMMENT 'P24 反馈提交人',
-    mining_label      VARCHAR(128) NULL COMMENT 'P29 难例标签(逗号分隔)',
-    mining_level      VARCHAR(16)  NULL COMMENT 'P29 难例等级 CRITICAL/HIGH/MEDIUM',
-    export_batch_id   VARCHAR(64)  NULL COMMENT 'P29 导出批次 ID',
     PRIMARY KEY (sample_id),
     KEY idx_sample_kb_time (kb_id, created_at),
     KEY idx_sample_task (task_id),
-    KEY idx_sample_exp (exp_id, version),
-    KEY idx_sample_source (source, created_at),
-    KEY idx_sample_session (session_id),
-    KEY idx_sample_mining (mining_label),
-    KEY idx_sample_export (export_batch_id)
+    KEY idx_sample_exp (exp_id, version)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'P23/P24/P29 检索样本(含反馈回流/挖掘标签)';
 
 CREATE TABLE IF NOT EXISTS rag_evaluation_task (

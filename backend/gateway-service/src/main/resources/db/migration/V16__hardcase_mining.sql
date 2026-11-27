@@ -4,15 +4,55 @@
 --   1. rag_retrieval_sample 追加挖掘标签/等级/导出批次列 + 索引（复用现有样本，不新增采集）；
 --   2. 新增 rag_reindex_task 增量重索引任务表（幂等指纹/冷却/撤销/进度）。
 -- 回滚：DROP TABLE rag_reindex_task；ALTER TABLE rag_retrieval_sample DROP 三列。
+--
+-- P29/D2：列/索引为幂等 DDL（先查 information_schema 再 ALTER），
+-- 兼容 init.sql 旧版本已预建列的全新实例与已执行过迁移的存量实例。
 -- =============================================================================
 
-ALTER TABLE rag_retrieval_sample
-    ADD COLUMN mining_label    VARCHAR(128) NULL COMMENT 'P29 难例标签（逗号分隔，可多标签）',
-    ADD COLUMN mining_level    VARCHAR(16)  NULL COMMENT 'P29 难例等级 CRITICAL/HIGH/MEDIUM',
-    ADD COLUMN export_batch_id VARCHAR(64)  NULL COMMENT 'P29 导出批次 ID';
+SET @ddl := IF((SELECT COUNT(*) FROM information_schema.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rag_retrieval_sample'
+                  AND COLUMN_NAME = 'mining_label') = 0,
+    'ALTER TABLE rag_retrieval_sample ADD COLUMN mining_label VARCHAR(128) NULL COMMENT ''P29 难例标签（逗号分隔，可多标签）''',
+    'SELECT 1');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
-CREATE INDEX idx_sample_mining ON rag_retrieval_sample (mining_label);
-CREATE INDEX idx_sample_export ON rag_retrieval_sample (export_batch_id);
+SET @ddl := IF((SELECT COUNT(*) FROM information_schema.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rag_retrieval_sample'
+                  AND COLUMN_NAME = 'mining_level') = 0,
+    'ALTER TABLE rag_retrieval_sample ADD COLUMN mining_level VARCHAR(16) NULL COMMENT ''P29 难例等级 CRITICAL/HIGH/MEDIUM''',
+    'SELECT 1');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @ddl := IF((SELECT COUNT(*) FROM information_schema.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rag_retrieval_sample'
+                  AND COLUMN_NAME = 'export_batch_id') = 0,
+    'ALTER TABLE rag_retrieval_sample ADD COLUMN export_batch_id VARCHAR(64) NULL COMMENT ''P29 导出批次 ID''',
+    'SELECT 1');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @ddl := IF((SELECT COUNT(*) FROM information_schema.STATISTICS
+                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rag_retrieval_sample'
+                  AND INDEX_NAME = 'idx_sample_mining') = 0,
+    'ALTER TABLE rag_retrieval_sample ADD KEY idx_sample_mining (mining_label)',
+    'SELECT 1');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @ddl := IF((SELECT COUNT(*) FROM information_schema.STATISTICS
+                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rag_retrieval_sample'
+                  AND INDEX_NAME = 'idx_sample_export') = 0,
+    'ALTER TABLE rag_retrieval_sample ADD KEY idx_sample_export (export_batch_id)',
+    'SELECT 1');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
 CREATE TABLE IF NOT EXISTS rag_reindex_task (
     task_id            BIGINT        NOT NULL AUTO_INCREMENT COMMENT '任务主键',
