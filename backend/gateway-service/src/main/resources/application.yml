@@ -163,9 +163,9 @@ rag:
     timeout-seconds: 120
     # 采样参数（演示固定值）
     temperature: 0.1
-  # ---------- Embedding（契约：bge-m3，维度 1024） ----------
+  # ---------- Embedding（契约：bge-m3，维度 1024；P29/D8 地址读 RAG_EMBEDDING_BASE_URL 注入） ----------
   embedding:
-    base-url: http://localhost:11434/v1
+    base-url: ${RAG_EMBEDDING_BASE_URL:http://localhost:11434/v1}
     # P5：与 LLM 同构的网关分组；dimension 与 Milvus collection 强绑定，改动须重建 collection
     gateway-type: openai-compat
     api-key: ${RAG_EMBEDDING_API_KEY:}
@@ -673,6 +673,8 @@ rag:
       timeout-ms: ${RAG_DEPLOY_PROBE_TIMEOUT_MS:3000}
       flyway-expected-version: ${RAG_DEPLOY_FLYWAY_EXPECTED:}
       fail-on-database-down: ${RAG_DEPLOY_FAIL_ON_DB_DOWN:false}
+      # P29/D8：Embedding 地址为空时是否阻断启动（默认仅告警，兼容无 Embedding 的纯问答部署）
+      fail-on-embedding-missing: ${RAG_DEPLOY_FAIL_ON_EMBEDDING_MISSING:false}
     graceful-shutdown:
       enabled: ${RAG_DEPLOY_GRACEFUL_ENABLED:true}
       drain-timeout-seconds: ${RAG_DEPLOY_DRAIN_TIMEOUT:30}

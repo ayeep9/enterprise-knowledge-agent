@@ -245,7 +245,11 @@ services:
       MILVUS_URI: http://rag-milvus:19530
       AI_BRIDGE_BASE_URL: http://host.docker.internal:11434/v1
       RAG_LLM_BASE_URL: http://host.docker.internal:11434/v1
-      SEATA_ENABLED: "true"
+      # P29/D8：Embedding 与 LLM 同源注入，避免回环 11434 导致上传 2003
+      RAG_EMBEDDING_BASE_URL: ${RAG_EMBEDDING_BASE_URL:-http://host.docker.internal:11434/v1}
+      # P29/D1：默认关闭 Seata；开启时须同时提供 SEATA_GROUPLIST 并确保 rag-seata 已启动
+      SEATA_ENABLED: ${SEATA_ENABLED:-false}
+      SEATA_GROUPLIST: ${SEATA_GROUPLIST:-rag-seata:8091}
       SEATA_REGISTRY_TYPE: file
       TZ: Asia/Shanghai
     ports:
@@ -308,7 +312,10 @@ services:
       MILVUS_URI: http://rag-milvus:19530
       AI_BRIDGE_BASE_URL: http://host.docker.internal:11434/v1
       RAG_LLM_BASE_URL: http://host.docker.internal:11434/v1
-      SEATA_ENABLED: "true"
+      RAG_EMBEDDING_BASE_URL: ${RAG_EMBEDDING_BASE_URL:-http://host.docker.internal:11434/v1}
+      # P29/D1：默认关闭 Seata；开启时须提供 SEATA_GROUPLIST 并确保 rag-seata 已启动
+      SEATA_ENABLED: ${SEATA_ENABLED:-false}
+      SEATA_GROUPLIST: ${SEATA_GROUPLIST:-rag-seata:8091}
       SEATA_REGISTRY_TYPE: file
       TZ: Asia/Shanghai
     volumes:
@@ -369,7 +376,10 @@ services:
       MILVUS_URI: http://rag-milvus:19530
       AI_BRIDGE_BASE_URL: http://host.docker.internal:11434/v1
       RAG_LLM_BASE_URL: http://host.docker.internal:11434/v1
-      SEATA_ENABLED: "true"
+      RAG_EMBEDDING_BASE_URL: ${RAG_EMBEDDING_BASE_URL:-http://host.docker.internal:11434/v1}
+      # P29/D1：默认关闭 Seata；开启时须提供 SEATA_GROUPLIST 并确保 rag-seata 已启动
+      SEATA_ENABLED: ${SEATA_ENABLED:-false}
+      SEATA_GROUPLIST: ${SEATA_GROUPLIST:-rag-seata:8091}
       SEATA_REGISTRY_TYPE: file
       TZ: Asia/Shanghai
     volumes:

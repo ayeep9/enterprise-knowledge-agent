@@ -39,6 +39,8 @@ public class DeployProperties {
         private String flywayExpectedVersion = "";
         /** 数据库不可用是否阻止启动。 */
         private boolean failOnDatabaseDown = false;
+        /** P29/D8：Embedding 地址为空时是否阻止启动（默认只告警）。 */
+        private boolean failOnEmbeddingMissing = false;
     }
 
     @Data

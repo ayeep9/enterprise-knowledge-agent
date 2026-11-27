@@ -3,6 +3,7 @@ package com.rag.gateway.ops;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -34,6 +35,7 @@ public class StartupPreCheckService {
 
     private final DeployProperties props;
     private final DependencyProber prober;
+    private final Environment environment;
 
     private volatile boolean completed;
     private volatile boolean success;
@@ -41,9 +43,10 @@ public class StartupPreCheckService {
     private volatile long durationMs;
     private volatile List<ProbeResult> results = List.of();
 
-    public StartupPreCheckService(DeployProperties props, DependencyProber prober) {
+    public StartupPreCheckService(DeployProperties props, DependencyProber prober, Environment environment) {
         this.props = props;
         this.prober = prober;
+        this.environment = environment;
     }
 
     /**
@@ -59,6 +62,7 @@ public class StartupPreCheckService {
             return;
         }
         long start = System.currentTimeMillis();
+        checkEmbedding();
         List<ProbeResult> probeResults = new ArrayList<>(prober.probeAll());
         boolean ok = probeResults.stream().allMatch(ProbeResult::up);
         boolean flywayBad = probeResults.stream()
@@ -136,6 +140,22 @@ public class StartupPreCheckService {
      */
     public List<ProbeResult> lastResults() {
         return results;
+    }
+
+    /**
+     * P29/D8：Embedding 地址缺失时告警，可选阻断启动。
+     * 生产 compose 通过 RAG_EMBEDDING_BASE_URL 注入；本机契约默认回环 11434。
+     */
+    private void checkEmbedding() {
+        String url = environment.getProperty("rag.embedding.base-url");
+        if (url != null && !url.isBlank()) {
+            return;
+        }
+        String message = "Embedding 地址为空（rag.embedding.base-url / RAG_EMBEDDING_BASE_URL），文档上传与向量化将不可用";
+        if (props.getStartupCheck().isFailOnEmbeddingMissing()) {
+            throw new IllegalStateException("[deploy] " + message + "（fail-on-embedding-missing=true）");
+        }
+        log.warn("[deploy] {}", message);
     }
 
     private String summary() {
