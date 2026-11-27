@@ -137,9 +137,27 @@ public class DependencyProber {
         }).orTimeout(timeout(), TimeUnit.MILLISECONDS).join();
     }
 
-    private String probeRabbit() {
+    String probeRabbit() {
         DeployProperties.Dependency dep = props.getDependency();
-        return tcp("rabbitmq", dep.getRabbitHost(), dep.getRabbitPort());
+        // P29/D3：优先读取 Spring 注入的连接配置（compose 的 SPRING_RABBITMQ_HOST/PORT），
+        // 回退 rag.deploy.dependency.*；端口默认 5672 AMQP，而不是 25672 集群端口。
+        String host = environment.getProperty("spring.rabbitmq.host");
+        if (host == null || host.isBlank()) {
+            host = dep.getRabbitHost();
+        }
+        int port = parsePort(environment.getProperty("spring.rabbitmq.port"), dep.getRabbitPort());
+        return tcp("rabbitmq", host, port);
+    }
+
+    private static int parsePort(String raw, int fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        try {
+            return Integer.parseInt(raw.trim());
+        } catch (NumberFormatException ex) {
+            return fallback;
+        }
     }
 
     private String probeNacos() {

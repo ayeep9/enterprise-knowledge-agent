@@ -61,11 +61,13 @@ public class DeployProperties {
     public static class Dependency {
         /** RabbitMQ AMQP 地址（容器内 rag-rabbitmq:5672，宿主映射端口时改端口）。 */
         private String rabbitHost = "127.0.0.1";
-        /** RabbitMQ AMQP 端口。 */
-        private int rabbitPort = 25672;
+        /** RabbitMQ AMQP 端口（默认 5672，禁用 25672 集群端口）。 */
+        private int rabbitPort = 5672;
         /** Nacos 地址（host:port），默认取 spring.cloud.nacos.server-addr。 */
         private String nacosAddr = "";
         /** 中间件探测结果缓存时间（毫秒）。 */
         private long cacheTtlMs = 5000;
+        /** P29/D6：readiness 聚合探测总预算（毫秒），超时立即 DOWN。 */
+        private long probeTimeoutMs = 2500;
     }
 }

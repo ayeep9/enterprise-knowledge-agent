@@ -53,8 +53,8 @@ spring:
   # ---------- P4c：RabbitMQ 连接（仅 executor=mq 时被 RabbitMqConfig 读取；async 模式不连接） ----------
   # mq 模式连宿主映射端口：AMQP 15672→容器 5672（详见 docs/prod-p4c.md / container-startup-plan.md）
   rabbitmq:
-    host: localhost
-    port: 15672
+    host: ${SPRING_RABBITMQ_HOST:localhost}
+    port: ${SPRING_RABBITMQ_PORT:5672}
     username: ragmq
     password: ragmq2026
     virtual-host: /
@@ -136,11 +136,11 @@ rag:
       enabled: ${RAG_BM25_PERSIST_ENABLED:true}
       # 快照目录（相对进程工作目录），文件 bm25-index.tsv
       dir: ${RAG_BM25_PERSIST_DIR:data/bm25}
-  # ---------- MinIO 对象存储（契约：localhost:19000，minioadmin/minioadmin，桶 rag-docs） ----------
+  # ---------- MinIO 对象存储（P29/D3：地址读 MINIO_ENDPOINT 注入，默认本地契约 19000） ----------
   minio:
-    endpoint: http://localhost:19000
-    access-key: minioadmin
-    secret-key: minioadmin
+    endpoint: ${MINIO_ENDPOINT:http://localhost:19000}
+    access-key: ${MINIO_ACCESS_KEY:minioadmin}
+    secret-key: ${MINIO_SECRET_KEY:minioadmin}
     bucket: rag-docs
   # ---------- LLM（契约：宿主机 Ollama OpenAI 兼容端点） ----------
   llm:
@@ -678,25 +678,30 @@ rag:
       deregister: ${RAG_DEPLOY_DEREGISTER:true}
     dependency:
       rabbit-host: ${RABBITMQ_HOST:127.0.0.1}
-      rabbit-port: ${RABBITMQ_PORT:25672}
+      rabbit-port: ${RABBITMQ_PORT:5672}
       nacos-addr: ${RAG_DEPLOY_NACOS_ADDR:}
       cache-ttl-ms: ${RAG_DEPLOY_PROBE_CACHE_MS:5000}
+      # P29/D6：readiness 探测总预算；超时立即返回 DOWN，不阻塞探针链路
+      probe-timeout-ms: ${RAG_DEPLOY_PROBE_TOTAL_TIMEOUT_MS:2500}
 
 # P4-1：gateway→agent 调用模式（local=进程内 MainAgent/HumanApprovalService；openfeign=远程 rag-agent 18181）
 agent:
   call-mode: local
 
-# P4-2 Seata 客户端（AT，file 注册直连 TC 18091；gateway 也可作 TM，默认不启用）
+# P4-2 Seata 客户端（AT，file 注册直连 TC；gateway 也可作 TM，默认不启用）
+# P29/D1：SEATA_ENABLED 控制开关（默认 false）。开启时必须显式提供 SEATA_GROUPLIST，
+# 并在启动时校验 TC 连通性（SeataEnvironmentPostProcessor），不再把本地回环地址写死。
 seata:
-  enabled: false
-  enable-auto-data-source-proxy: true
+  enabled: ${SEATA_ENABLED:false}
+  # 关闭 Seata 时同时关闭数据源代理，避免残留 AT 代理干扰本地事务
+  enable-auto-data-source-proxy: ${SEATA_ENABLED:false}
   data-source-proxy-mode: AT
   tx-service-group: rag-tx-group
   service:
     vgroup-mapping:
       rag-tx-group: default
     grouplist:
-      default: 127.0.0.1:18091
+      default: ${SEATA_GROUPLIST:127.0.0.1:18091}
   registry:
     type: file
   config:
