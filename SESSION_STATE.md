@@ -1801,8 +1801,8 @@ Invoke-WebRequest 'http://127.0.0.1:18180/api/kb/mining/export?kbId=kb-alice&for
 | 单测 | `mvn -B -o test` **1206 tests / 0 failures / 0 errors**（基线 1186 + 新增 20：启动自检 5、startup 探针 4、聚合健康 3、SSE 注册表 5、停机编排 3） |
 | 门禁①–⑦ | **全部通过**（证据见 `docs/production-deploy-guide.md` §11、`docs/adr/ADR-24-production-deployment.md` §7） |
 | 双引擎 E2E | `-SkipDemo` 各 10/10（pid 12932 未重启）；`e2e-demo` **10/10**（含天气、RAG、审批、软删除） |
-| Git | P32 代码提交见交付回执；`main` 未动 |
-| 运行进程 | gateway 单进程 local（18180，pid 12932，profile dev）；验证后停止 |
+| Git | **cb1f630**「P32: 三套生产编排/优雅停机/分层探针/启动自检/JSON日志」；`main` 未动 |
+| 运行进程 | gateway 单进程 local（18180，pid 12932，profile dev）验证后已停止；18180–18182 空闲 |
 
 ### 已落地能力
 
