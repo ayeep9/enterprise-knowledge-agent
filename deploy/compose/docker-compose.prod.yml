@@ -295,6 +295,8 @@ services:
   rag-agent:
     image: ${RAG_IMAGE_PREFIX:-rag-agent}/agent:${RAG_IMAGE_TAG:-1.0.0}
     container_name: rag-prod-agent
+    # P29/D5：与代码侧 drain 窗口（30s）对齐，避免默认 10s SIGKILL 截断在途请求
+    stop_grace_period: 45s
     restart: unless-stopped
     environment:
       SPRING_PROFILES_ACTIVE: prod
