@@ -182,7 +182,30 @@ defaults(p95=3000, p99=6000, errorRate=0.2, qps=200, slow=800)
 
 ### 11.1 门禁证据（实测）
 
-（待实测后填入）
+| 门禁 | 结论 | 实测证据（2026-11-27，网关 pid 17120，18180） |
+|---|---|---|
+| ① 多维阈值 + 热刷新 | ✅ | Nacos 发布 `rag.slo` 后 `GET /api/slo/rules` 同时读回 `tenants.tenant-default.p95Ms=3000/qps=1000`、`kbs.kb-alice.p95Ms=500`、`models.sa-main.p99Ms=9000`、`engines.self-built.qps=5`；`slowThresholdMs` 800→1 立即生效；pid 17120 全程不变。撤回 `rag.slo` 后 `rules.defaults.p95Ms=3000/qps=200`、`tenants={}`、`pool.normalConcurrency=32`（`SloConfigRefresher` 改为新实例绑定后整拷，修复撤回残留） |
+| ② 快慢池隔离 | ✅ | 同一 query 首跳 `X-Slo-Pool=normal`、`X-Slo-Thread=slo-normal-1`；第二次 `X-Slo-Pool=slow`、`X-Slo-Thread=slo-slow-1`；Prometheus `rag_slo_pool_active/queue{pool=normal}`、`{pool=slow}` 可观测 |
+| ③ 热点熔断 | ✅ | `hotkey.threshold=2`：首跳 normal，第二跳 `pool=bypass`、`steps=BYPASS`、`X-Slo-Breach=HOTKEY_BYPASS`、`code=0`；`rag_hotkey_trigger_total{key_type="query",tenant_id="tenant-default"} 1.0`；`/api/slo/hotkey/list` 返回 key/count/hotAt |
+| ④ 优先级调度 | ✅ | QPS=1 时并发请求收 `429/1013`；`pool.normal-concurrency=1 + queue-capacity=1` 热生效后 4 并发（alice prio0 + 3×bob prio2）：2×`200`、2×**`429 code=1012`**（`breach=PRIORITY_REJECTED`）；`rag_slo_breach_total{reason="PRIORITY"} 2.0` |
+| ⑤ 慢采样 + 回放 | ✅ | 采样入库 28→36 行；`GET /api/slo/slow-query/list` 返回驼峰字段且 `queryText` 已脱敏（`138****5678`）；平台超管 `POST /api/slo/slow-query/replay` → `200 code=0` 且 `replay_count` +1；bob 回放 → `403/1009`；高危 query「删除文档 3」→ `403/1016` |
+| ⑥ 存量兼容 | ✅ | carol（tenant-b）`/api/slo/slow-query/list` total=0、跨租户 chat `403/1009`；`ENGINE.detail.model=sa-main/sa-backup`；`rag_slo_request_duration_seconds_count` 标签含 `tenant_id/engine_mode/model_id/priority/slow_flag/hotkey_flag/outcome`；P30 脱敏、P28 路由、P22/P29 逻辑未改 |
+| ⑦ 回归稳定 | ✅ | `mvn -B -o test` BUILD SUCCESS **1186**（common 76 / ai-bridge 85 / agent-toolkit 146 / rag-service 189 / rag-kb 377 / agent-service 125 / gateway 188；基线 1138 + 48）；双引擎 E2E `scripts/e2e-agent-engine.ps1 -SkipDemo` 各 **10/10**（pid 不变）；`scripts/e2e-demo.ps1` **9/10**（仅天气用例因 Open-Meteo 外网超时失败，实测 `Invoke-WebRequest https://api.open-meteo.com/...` 12s 超时，非本次改动引入） |
+
+复现命令（PowerShell，详见 `docs/slo-operations.md` §9）：
+```powershell
+# 1) 多维阈值：Nacos 发布 rag.slo 后读回
+$h = @{"X-Auth-Token"=$token; "X-Device-Fingerprint"="p31-gate"}
+(Invoke-RestMethod "http://127.0.0.1:18180/api/slo/rules" -Headers $h).data
+# 2) 快慢池：同一问题连发两次，观察响应头
+#    X-Slo-Pool: normal -> slow；X-Slo-Thread: slo-normal-* -> slo-slow-*
+# 3) 热点：rag.slo.hotkey.threshold=2，第二次应得 pool=bypass + steps=BYPASS
+# 4) 优先级：rag.slo.pool.normal-concurrency=1 / queue-capacity=1 后 >3 并发
+# 5) 采样回放：GET /api/slo/slow-query/list?traceId=.. ; POST /api/slo/slow-query/replay
+# 6) 指标：curl http://127.0.0.1:18180/actuator/prometheus | findstr rag_slo rag_hotkey rag_slow_query
+```
+
+原始证据：`logs/p31-gate-final.json`、`logs/p31-gate-{b,c,d,e,f}.json`、`logs/p31-full-test-final.log`、`logs/p31-e2e-{springai,selfbuilt,demo}.log`（`logs/` 已 gitignore）。
 
 ## 12. 回滚
 

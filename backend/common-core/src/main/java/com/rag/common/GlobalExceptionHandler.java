@@ -29,8 +29,20 @@ public class GlobalExceptionHandler {
         // P30：租户越权/停用按 HTTP 403 返回，便于网关/前端按状态码统一拦截；
         // 其余业务异常保持既有契约（HTTP 200 + 业务码）。
         if (e.getErrorCode() == ErrorCode.TENANT_FORBIDDEN
-                || e.getErrorCode() == ErrorCode.TENANT_DISABLED) {
+                || e.getErrorCode() == ErrorCode.TENANT_DISABLED
+                || e.getErrorCode() == ErrorCode.SLO_REPLAY_BLOCKED) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(ApiResponse.fail(e.getErrorCode().getCode(), e.getMessage()));
+        }
+        // P31：SLO 限流/优先级拒绝/热点旁路/隔离池超时按 429/504 返回，便于压测与前端退避
+        if (e.getErrorCode() == ErrorCode.SLO_PRIORITY_REJECTED
+                || e.getErrorCode() == ErrorCode.SLO_QPS_EXCEEDED
+                || e.getErrorCode() == ErrorCode.SLO_HOTKEY_REJECTED) {
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                    .body(ApiResponse.fail(e.getErrorCode().getCode(), e.getMessage()));
+        }
+        if (e.getErrorCode() == ErrorCode.SLO_TIMEOUT) {
+            return ResponseEntity.status(HttpStatus.GATEWAY_TIMEOUT)
                     .body(ApiResponse.fail(e.getErrorCode().getCode(), e.getMessage()));
         }
         return ResponseEntity.ok(ApiResponse.fail(e.getErrorCode().getCode(), e.getMessage()));

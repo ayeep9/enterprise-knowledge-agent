@@ -214,7 +214,58 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:18848/nacos/v1/cs/configs"
 
 ## 9. 门禁实测证据（P31）
 
-（实测后由交付回执补充：门禁①–⑦逐条命令与结果）
+实测时间 2026-11-27；网关单进程 local 模式 pid 17120（`http://127.0.0.1:18180`），7 个容器 healthy，Ollama 正常。
+
+### 9.1 逐条结论
+
+| 门禁 | 结论 | 证据 |
+|---|---|---|
+| ① 多维阈值 + 热刷新 | ✅ | `/api/slo/rules` 同时读回 引擎 QPS=5、租户 p95=3000/qps=1000、空间 p95=500、模型 p99=9000；改 `slow-threshold-ms` 立即生效；pid 不变；撤回后回落 `defaults 3000/200`、`tenants={}`、`pool.normalConcurrency=32` |
+| ② 快慢池隔离 | ✅ | 同 query 两次：`X-Slo-Pool` normal→slow，`X-Slo-Thread` `slo-normal-1`→`slo-slow-1`；`rag_slo_pool_active/queue` 按 pool 打标签 |
+| ③ 热点熔断 | ✅ | threshold=2 第二次 `pool=bypass`/`steps=BYPASS`/`HOTKEY_BYPASS`；`rag_hotkey_trigger_total 1.0`；`/api/slo/hotkey/list` 可用 |
+| ④ 优先级 | ✅ | pool 1/1 时 4 并发：alice prio0 与 1 条排队 bob 得 200；2 条 bob 得 `429 code=1012`；QPS=1 时得 `429/1013` |
+| ⑤ 采样 + 回放 | ✅ | 36 条采样（含栈快照、脱敏 query）；超管回放 200 且 replay_count+1；普通用户 403/1009；高危 403/1016；`slow-sample.enabled` 独立开关 |
+| ⑥ 存量兼容 | ✅ | carol 跨租户 403/1009、租户列表隔离；模型标签 sa-main/sa-backup；指标标签齐全；P22/P28/P29/P30 无回归 |
+| ⑦ 回归 | ✅ | 单测 1186（1138+48）全绿；双引擎 E2E 各 10/10；demo 9/10（天气外网超时） |
+
+### 9.2 常用取证命令
+
+```powershell
+# 登录与请求头
+$login = Invoke-RestMethod -Method Post "http://127.0.0.1:18180/api/auth/login" `
+  -ContentType "application/json" -Body (@{userId="alice";password="rag123456"} | ConvertTo-Json)
+$h = @{"X-Auth-Token"=$login.data.token; "X-Device-Fingerprint"="p31-gate"}
+
+# ① 规则读回
+(Invoke-RestMethod "http://127.0.0.1:18180/api/slo/rules" -Headers $h).data
+
+# ② 快慢池 + ③ 热点 + ④ 优先级：观察响应头
+$r = Invoke-WebRequest -Method Post "http://127.0.0.1:18180/api/chat" -Headers $h `
+  -ContentType "application/json" -Body (@{sessionId=290;message="同一问题"} | ConvertTo-Json)
+$r.Headers["X-Slo-Pool"]; $r.Headers["X-Slo-Thread"]; $r.Headers["X-Slo-Breach"]
+
+# ⑤ 采样与回放
+(Invoke-RestMethod "http://127.0.0.1:18180/api/slo/slow-query/list?limit=5" -Headers $h).data.items
+Invoke-RestMethod -Method Post "http://127.0.0.1:18180/api/slo/slow-query/replay" -Headers $h `
+  -ContentType "application/json" -Body (@{id=1} | ConvertTo-Json)
+
+# ⑥ 指标
+(Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:18180/actuator/prometheus").Content -split "`n" |
+  Select-String -Pattern "rag_slo_breach_total|rag_slow_query_total|rag_hotkey_trigger_total|rag_slo_pool_"
+```
+
+### 9.3 原始证据文件
+
+- `logs/p31-gate-final.json`：最终构建（pid 17120）的①②③④与撤回验证；
+- `logs/p31-gate-{b,c,d,e,f}.json`：分轮取证（热刷新、快慢池、热点、优先级、采样回放/脱敏/跨租户）；
+- `logs/p31-full-test-final.log`：全量单测 1186；
+- `logs/p31-e2e-springai.log` / `logs/p31-e2e-selfbuilt.log` / `logs/p31-e2e-demo.log`：E2E 结果。
+
+### 9.4 偏差
+
+- demo 天气用例失败：实测 `https://api.open-meteo.com` 12s 超时（外网不可达），与 P31 改动无关，沿用 P29 结论；
+- 门禁② 的「超时请求自动切慢池」实现为登记式：同一 query 首次超阈后，下一次请求才进慢池（请求内无法预知耗时）；
+- 取证期间发生一次宿主 Docker 容器丢失（仅容器被移除，8 个命名卷与 `rag-agent-net` 完整），已用仓库 `docker-compose.yml` 原样恢复并核对数据（sessions 284 / documents 144 / V18 表在）。
 
 ## 10. 已知限制
 

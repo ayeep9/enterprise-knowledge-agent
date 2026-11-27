@@ -1,0 +1,25 @@
+-- P31 SLO 慢查询采样表：超过 SLO/采样阈值的请求异步落库，供大盘与按 traceId 回放
+CREATE TABLE rag_slow_query_sample (
+  id BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键',
+  tenant_id VARCHAR(64) NOT NULL DEFAULT 'tenant-default' COMMENT 'P30 所属租户',
+  trace_id VARCHAR(128) DEFAULT NULL COMMENT '请求链路 ID',
+  user_id VARCHAR(64) DEFAULT NULL COMMENT '用户',
+  kb_id VARCHAR(64) DEFAULT NULL COMMENT '知识库/空间',
+  engine_mode VARCHAR(64) DEFAULT NULL COMMENT '引擎 spring-ai-alibaba/self-built',
+  model_id VARCHAR(128) DEFAULT NULL COMMENT '模型 id',
+  priority INT DEFAULT 2 COMMENT '优先级 0/1/2',
+  query_text MEDIUMTEXT COMMENT '请求入参',
+  duration_ms BIGINT DEFAULT NULL COMMENT '总耗时(ms)',
+  status_code INT DEFAULT 200 COMMENT 'HTTP 状态码',
+  error_type VARCHAR(128) DEFAULT NULL COMMENT '异常类型',
+  pool VARCHAR(32) DEFAULT NULL COMMENT 'normal/slow',
+  slow_flag TINYINT(1) DEFAULT 0 COMMENT '是否慢请求',
+  hotkey_flag TINYINT(1) DEFAULT 0 COMMENT '是否热点请求',
+  stack_snapshot VARCHAR(4000) DEFAULT NULL COMMENT '线程栈快照',
+  replay_count INT DEFAULT 0 COMMENT '回放次数',
+  create_time DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '采样时间',
+  PRIMARY KEY (id),
+  KEY idx_slo_sample_tenant_time (tenant_id, create_time),
+  KEY idx_slo_sample_trace (trace_id),
+  KEY idx_slo_sample_engine (tenant_id, engine_mode)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='P31 慢查询采样';

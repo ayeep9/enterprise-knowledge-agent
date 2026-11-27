@@ -12,7 +12,11 @@ import com.rag.gateway.chat.ChatService;
 import com.rag.gateway.chat.RemoteChatStreamClient;
 import com.rag.gateway.chat.SseProperties;
 import com.rag.gateway.chat.SseSessionRegistry;
+import com.rag.gateway.slo.SloExecutionService;
+import com.rag.gateway.slo.SloRequestContext;
 import com.rag.gateway.tenant.StreamingMaskSupport;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -58,19 +62,23 @@ public class ChatController {
     private final AgentChatPort agentChatPort;
     /** P5-C：LLM 流式开关 */
     private final LlmProperties llmProps;
+    /** P31：SLO 管控执行器（开关关闭时内部直连 ChatService） */
+    private final SloExecutionService sloExecutionService;
 
     /**
      * Spring 构造注入。
      */
     public ChatController(ChatService chatService, SseProperties sseProps,
                           SseSessionRegistry registry, RemoteChatStreamClient remoteStream,
-                          AgentChatPort agentChatPort, LlmProperties llmProps) {
+                          AgentChatPort agentChatPort, LlmProperties llmProps,
+                          SloExecutionService sloExecutionService) {
         this.chatService = chatService;
         this.sseProps = sseProps;
         this.registry = registry;
         this.remoteStream = remoteStream;
         this.agentChatPort = agentChatPort;
         this.llmProps = llmProps;
+        this.sloExecutionService = sloExecutionService;
     }
 
     /**
@@ -80,9 +88,36 @@ public class ChatController {
      * @return ChatResponse
      */
     @PostMapping
-    public ApiResponse<ChatResponse> chat(@RequestBody ChatRequest req) {
-        String userId = UserContext.currentUserId();
-        return ApiResponse.ok(chatService.chat(req.getSessionId(), req.getMessage(), userId));
+    public ApiResponse<ChatResponse> chat(@RequestBody ChatRequest req, HttpServletRequest request,
+                                          HttpServletResponse response) {
+        // P31：SLO 网关层管控（优先级 / 快慢池隔离 / 热点旁路 / 慢采样），关闭时内部直连 ChatService
+        Object attr = request.getAttribute(SloRequestContext.ATTR);
+        SloRequestContext ctx = attr instanceof SloRequestContext c ? c : null;
+        try {
+            return ApiResponse.ok(sloExecutionService.chat(req, ctx));
+        } finally {
+            // 响应体由 Spring MVC 在过滤器返回前写出（已提交），取证头必须在此处落盘
+            if (ctx != null) {
+                writeSloHeaders(ctx, response);
+            }
+        }
+    }
+
+    /** 门禁②③④取证头：请求落在哪个池/线程、优先级、违规原因、引擎。 */
+    private static void writeSloHeaders(SloRequestContext ctx, HttpServletResponse response) {
+        if (ctx.getPool() != null) {
+            response.setHeader("X-Slo-Pool", ctx.getPool());
+        }
+        response.setHeader("X-Slo-Priority", String.valueOf(ctx.getPriority()));
+        if (ctx.getBreach() != null && !ctx.getBreach().isBlank()) {
+            response.setHeader("X-Slo-Breach", ctx.getBreach());
+        }
+        if (ctx.getEngineMode() != null) {
+            response.setHeader("X-Slo-Engine", ctx.getEngineMode());
+        }
+        if (ctx.getThreadName() != null) {
+            response.setHeader("X-Slo-Thread", ctx.getThreadName());
+        }
     }
 
     /**

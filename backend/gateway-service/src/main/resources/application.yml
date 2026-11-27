@@ -609,6 +609,55 @@ rag:
       # 达到该比例即生成/合并 P25 配额告警工单
       alert-ratio: ${RAG_TENANT_ALERT_RATIO:0.8}
 
+  # ---------- P31 SLO 管控 / 快慢池隔离 / 热点熔断 / 慢查询采样（Nacos 可热刷新） ----------
+  #   enabled=false                    → 关闭拦截/隔离/采样，回到 P30 基线（软回滚）
+  #   hotkey.enabled=false             → 单独关闭热点检测
+  #   slow-sample.enabled=false        → 单独关闭慢查询采样
+  #   维度覆盖顺序 engine < tenant < kb < model，未配置字段沿用上一级
+  slo:
+    enabled: ${RAG_SLO_ENABLED:true}
+    window-seconds: ${RAG_SLO_WINDOW_SECONDS:60}
+    slow-threshold-ms: ${RAG_SLO_SLOW_THRESHOLD_MS:800}
+    min-samples: ${RAG_SLO_MIN_SAMPLES:5}
+    alert-enabled: ${RAG_SLO_ALERT_ENABLED:true}
+    alert-cooldown-seconds: ${RAG_SLO_ALERT_COOLDOWN_SECONDS:60}
+    slow-ratio-threshold: ${RAG_SLO_SLOW_RATIO:0.3}
+    dashboard-url: ${RAG_SLO_DASHBOARD_URL:/index.html#slo}
+    evaluate-interval-ms: ${RAG_SLO_EVALUATE_INTERVAL_MS:15000}
+    initial-delay-ms: ${RAG_SLO_INITIAL_DELAY_MS:20000}
+    defaults:
+      p95-ms: ${RAG_SLO_P95_MS:3000}
+      p99-ms: ${RAG_SLO_P99_MS:6000}
+      error-rate: ${RAG_SLO_ERROR_RATE:0.2}
+      qps: ${RAG_SLO_QPS:200}
+      slow-ms: ${RAG_SLO_SLOW_MS:800}
+    engines: {}
+    tenants: {}
+    kbs: {}
+    models: {}
+    pool:
+      enabled: ${RAG_SLO_POOL_ENABLED:true}
+      normal-concurrency: ${RAG_SLO_POOL_NORMAL:32}
+      slow-concurrency: ${RAG_SLO_POOL_SLOW:4}
+      queue-capacity: ${RAG_SLO_POOL_QUEUE:200}
+      keep-alive-seconds: ${RAG_SLO_POOL_KEEP_ALIVE:60}
+      timeout-ms: ${RAG_SLO_POOL_TIMEOUT_MS:120000}
+    hotkey:
+      enabled: ${RAG_SLO_HOTKEY_ENABLED:true}
+      threshold: ${RAG_SLO_HOTKEY_THRESHOLD:20}
+      window-seconds: ${RAG_SLO_HOTKEY_WINDOW:60}
+      ttl-seconds: ${RAG_SLO_HOTKEY_TTL:300}
+      bypass-enabled: ${RAG_SLO_HOTKEY_BYPASS:true}
+      bypass-ttl-seconds: ${RAG_SLO_HOTKEY_BYPASS_TTL:60}
+      redis-enabled: ${RAG_SLO_HOTKEY_REDIS:true}
+    slow-sample:
+      enabled: ${RAG_SLO_SAMPLE_ENABLED:true}
+      threshold-ms: ${RAG_SLO_SAMPLE_THRESHOLD_MS:800}
+      max-stack-chars: ${RAG_SLO_SAMPLE_STACK_CHARS:2000}
+      queue-capacity: ${RAG_SLO_SAMPLE_QUEUE:200}
+    priority:
+      enabled: ${RAG_SLO_PRIORITY_ENABLED:true}
+
 # P4-1：gateway→agent 调用模式（local=进程内 MainAgent/HumanApprovalService；openfeign=远程 rag-agent 18181）
 agent:
   call-mode: local
@@ -839,107 +888,3 @@ ai:
       min-interval-ms: ${AI_AGENT_STREAM_MIN_INTERVAL_MS:40}
       throttle-enabled: ${AI_AGENT_STREAM_THROTTLE_ENABLED:true}
       sse-timeout-seconds: ${AI_AGENT_STREAM_SSE_TIMEOUT_SECONDS:120}
-      tool-events-enabled: ${AI_AGENT_STREAM_TOOL_EVENTS_ENABLED:true}
-      # -----------------------------------------------------------------------
-      # P16 新旧流双路由 + 调试面板 + 压测参数（Nacos 可热刷新）
-      #   legacy-route.enabled=false → 旧 /api/chat/stream 返回 503 降级提示（不进入旧 Controller）
-      #   debug.enabled=false        → /internal/stream-debug/** 全部 403（生产可一键关闭）
-      #   新流式接口 /internal/agent/stream/chat 始终独立，与旧路由开关无关
-      # -----------------------------------------------------------------------
-      legacy-route:
-        enabled: ${AI_AGENT_STREAM_LEGACY_ROUTE_ENABLED:true}
-        fallback-message: ${AI_AGENT_STREAM_LEGACY_FALLBACK_MESSAGE:旧流式接口已关闭，请改用 /internal/agent/stream/chat}
-      debug:
-        enabled: ${AI_AGENT_STREAM_DEBUG_ENABLED:true}
-        max-entries: ${AI_AGENT_STREAM_DEBUG_MAX_ENTRIES:200}
-        list-limit: ${AI_AGENT_STREAM_DEBUG_LIST_LIMIT:50}
-      stress:
-        max-concurrency: ${AI_AGENT_STREAM_STRESS_MAX_CONCURRENCY:8}
-    # -------------------------------------------------------------------------
-    # P17 知识库文档异步导入流水线（ai.kb.import）——Nacos 可热刷新，全部键支持环境变量兜底
-    #   上传 → MinIO → MQ 入队 → 解析 → 分片 → 向量化(Milvus+BM25) → 状态 SUCCESS
-    #   enabled=false            → 导入入口整体关闭（/api/kb/import/** 返回 503），检索链路不受影响
-    #   mq-enabled=false         → 不装配 MQ 拓扑，上传后同步执行（降级为单体直跑，不重试）
-    #   listener-auto-startup    → 消费者是否随启动自动消费（false 时消息堆积在队列，后续可开）
-    #   allowed-extensions       → 文件类型白名单（非法格式直接 FAILED，不入 MQ）
-    #   max-file-size-bytes      → 单文件上限（与 spring.servlet.multipart 保持 >=）
-    #   max-batch-count          → 单次批量上传文件数上限
-    #   max-concurrent-tasks     → 并发导入任务上限（PENDING..EMBEDDING 计为 active）
-    #   max-retry/retry-backoff-ms/max-backoff-ms → 可重试异常的重试次数与指数退避（3s 起翻倍封顶 60s）
-    #   dead-letter-enabled=false → 重试耗尽不进死信，直接 FAILED（软回退开关）
-    #   max-page-size            → 任务查询分页上限
-    # 自检入口：GET /api/kb/import/status（需 X-Auth-Token）
-    # -------------------------------------------------------------------------
-  kb:
-    import:
-      enabled: ${AI_KB_IMPORT_ENABLED:true}
-      mq-enabled: ${AI_KB_IMPORT_MQ_ENABLED:true}
-      listener-auto-startup: ${AI_KB_IMPORT_LISTENER_AUTO_STARTUP:true}
-      allowed-extensions: ${AI_KB_IMPORT_ALLOWED_EXTENSIONS:pdf,md,docx,txt}
-      max-file-size-bytes: ${AI_KB_IMPORT_MAX_FILE_SIZE_BYTES:52428800}
-      max-batch-count: ${AI_KB_IMPORT_MAX_BATCH_COUNT:10}
-      max-concurrent-tasks: ${AI_KB_IMPORT_MAX_CONCURRENT_TASKS:4}
-      max-retry: ${AI_KB_IMPORT_MAX_RETRY:3}
-      retry-backoff-ms: ${AI_KB_IMPORT_RETRY_BACKOFF_MS:3000}
-      max-backoff-ms: ${AI_KB_IMPORT_MAX_BACKOFF_MS:60000}
-      dead-letter-enabled: ${AI_KB_IMPORT_DEAD_LETTER_ENABLED:true}
-      max-page-size: ${AI_KB_IMPORT_MAX_PAGE_SIZE:100}
-
-    # -----------------------------------------------------------------------
-    # P18 知识库文档回收站 / 版本快照 / 双索引原子清理（ai.kb.recycle.*）
-    # 全部键经 RecycleEnvironmentPostProcessor + @ConfigurationProperties 支持 Nacos 热刷新
-    #   enabled            → 回收站总开关；false 时删除/恢复/硬删/覆盖/回滚接口返回 503
-    #   snapshot-enabled   → 覆盖上传/回滚时是否生成版本快照（false 直接覆盖，不可回滚）
-    #   ttl-seconds        → 回收站保留时长（秒），到期由定时任务硬删（min 60）
-    #   clean-enabled      → 定时 TTL/清理重试任务开关（false 只停止自动清理）
-    #   clean-fixed-delay-ms / clean-initial-delay-ms → 定时任务节奏
-    #   max-batch          → 单批清理上限（1..500），同时用作回收站分页上限
-    #   max-snapshots      → 单文档快照保留上限（1..50），超出删最旧
-    #   lock-ttl-seconds   → 清理任务分布式锁 TTL（Redis LockService）
-    # 自检入口：GET /api/kb/recycle/status
-    # -----------------------------------------------------------------------
-    recycle:
-      enabled: ${AI_KB_RECYCLE_ENABLED:true}
-      snapshot-enabled: ${AI_KB_RECYCLE_SNAPSHOT_ENABLED:true}
-      ttl-seconds: ${AI_KB_RECYCLE_TTL_SECONDS:604800}
-      clean-enabled: ${AI_KB_RECYCLE_CLEAN_ENABLED:true}
-      clean-fixed-delay-ms: ${AI_KB_RECYCLE_CLEAN_FIXED_DELAY_MS:60000}
-      clean-initial-delay-ms: ${AI_KB_RECYCLE_CLEAN_INITIAL_DELAY_MS:30000}
-      max-batch: ${AI_KB_RECYCLE_MAX_BATCH:50}
-      max-snapshots: ${AI_KB_RECYCLE_MAX_SNAPSHOTS:5}
-      lock-ttl-seconds: ${AI_KB_RECYCLE_LOCK_TTL_SECONDS:300}
-
-
-    # ---------------------------------------------------------------------------
-    # P20 混合检索多级缓存（ai.kb.retrieval.cache）——Nacos 可热刷新，全部键支持环境变量兜底
-    #   enabled=false              → 装饰器直接 bypass，检索行为完全回退 P19（软回滚）
-    #   l1-enabled / l2-enabled    → 单独关闭本地 Caffeine / Redis 分布式层（门禁③）
-    #   cache-reranked=true        → 缓存「重排后」的最终结果（默认；false=开启重排时不缓存）
-    #   l1-ttl-seconds / l2-ttl-seconds → 两级 TTL（秒，clamp 1..3600 / 1..86400）
-    #   l1-max-entries             → Caffeine 容量上限
-    #   max-result-size            → 超过该片数的结果集不缓存（防大对象）
-    #   long-query-max-chars       → 超长 query 不缓存（同时是黑名单判定阈值）
-    #   blacklist-queries          → query 黑名单（完全匹配，大小写不敏感；命中即跳过缓存）
-    #   mq-enabled                 → 失效事件经 RabbitMQ 异步分发（false=本地同步失效）
-    #   preheat-enabled            → 预热任务开关（false 时 /preheat 返回 503/异常）
-    # 自检入口：GET /api/kb/retrieval-cache/status（需 X-Auth-Token）
-    # ---------------------------------------------------------------------------
-    retrieval:
-      cache:
-        enabled: ${AI_KB_RETRIEVAL_CACHE_ENABLED:true}
-        l1-enabled: ${AI_KB_RETRIEVAL_CACHE_L1_ENABLED:true}
-        l2-enabled: ${AI_KB_RETRIEVAL_CACHE_L2_ENABLED:true}
-        cache-reranked: ${AI_KB_RETRIEVAL_CACHE_RERANKED:true}
-        l1-ttl-seconds: ${AI_KB_RETRIEVAL_CACHE_L1_TTL_SECONDS:30}
-        l1-max-entries: ${AI_KB_RETRIEVAL_CACHE_L1_MAX_ENTRIES:2000}
-        l2-ttl-seconds: ${AI_KB_RETRIEVAL_CACHE_L2_TTL_SECONDS:300}
-        key-prefix: ${AI_KB_RETRIEVAL_CACHE_KEY_PREFIX:kb:retrieval:}
-        max-result-size: ${AI_KB_RETRIEVAL_CACHE_MAX_RESULT_SIZE:20}
-        long-query-max-chars: ${AI_KB_RETRIEVAL_CACHE_LONG_QUERY_MAX_CHARS:200}
-        blacklist-queries: []
-        mq-enabled: ${AI_KB_RETRIEVAL_CACHE_MQ_ENABLED:true}
-        preheat-enabled: ${AI_KB_RETRIEVAL_CACHE_PREHEAT_ENABLED:true}
-        preheat-max-queries: ${AI_KB_RETRIEVAL_CACHE_PREHEAT_MAX_QUERIES:50}
-        preheat-timeout-seconds: ${AI_KB_RETRIEVAL_CACHE_PREHEAT_TIMEOUT_SECONDS:120}
-        metrics-enabled: ${AI_KB_RETRIEVAL_CACHE_METRICS_ENABLED:true}
-        audit-enabled: ${AI_KB_RETRIEVAL_CACHE_AUDIT_ENABLED:true}

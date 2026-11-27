@@ -46,4 +46,18 @@ public final class UserContext {
     public static void clear() {
         CURRENT_USER.remove();
     }
+
+    /** 当前用户（未设置返回 null），供 P31 SLO 线程池跨线程传递。 */
+    public static String currentUserIdOrNull() {
+        return CURRENT_USER.get();
+    }
+
+    /** 恢复指定用户（null 表示清除）。 */
+    public static void restore(String userId) {
+        if (userId == null) {
+            CURRENT_USER.remove();
+        } else {
+            CURRENT_USER.set(userId);
+        }
+    }
 }

@@ -68,6 +68,20 @@ public final class TenantContext {
         HOLDER.remove();
     }
 
+    /** 当前完整状态（可空），供 P31 SLO 线程池跨线程传递并原样恢复。 */
+    public static State currentStateOrNull() {
+        return HOLDER.get();
+    }
+
+    /** 恢复指定状态（null 表示恢复为未设置）。 */
+    public static void restore(State previous) {
+        if (previous == null) {
+            HOLDER.remove();
+        } else {
+            HOLDER.set(previous);
+        }
+    }
+
     /**
      * 以指定租户执行一段逻辑（种子数据/后台任务用），结束后恢复原状态。
      *

@@ -149,6 +149,9 @@ public class AgentFacade {
         detail.put("engine", engine);
         detail.put("fallback", fallback);
         detail.put("mode", mode);
+        // P31：把 P28 模型路由结果带入 ENGINE 事件，网关据此打 model_id 标签与模型维度 SLO 阈值
+        String modelId = org.slf4j.MDC.get(com.rag.agent.modelpool.ModelRouteInterceptor.MDC_MODEL_ID);
+        detail.put("model", modelId == null || modelId.isBlank() ? "none" : modelId);
         steps.add(new ReActLoop.ReActStep("ENGINE", detail));
         if (result.steps() != null) {
             steps.addAll(result.steps());
