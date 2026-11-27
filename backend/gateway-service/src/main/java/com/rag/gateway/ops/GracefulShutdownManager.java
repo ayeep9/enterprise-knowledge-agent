@@ -96,6 +96,15 @@ public class GracefulShutdownManager {
     }
 
     /**
+     * 是否已完成停机（用于 SmartLifecycle 与 @PreDestroy 去重）。
+     *
+     * @return true=已结束
+     */
+    public boolean isTerminated() {
+        return state.get() == State.TERMINATED;
+    }
+
+    /**
      * 异步触发停机并关闭 Spring 上下文（运维接口用）。
      *
      * @param source 触发来源，仅用于日志
@@ -151,6 +160,14 @@ public class GracefulShutdownManager {
      * @param closeContext 结束后是否关闭 Spring 上下文并退出进程
      */
     void doShutdown(String source, boolean closeContext) {
+        if (state.get() == State.TERMINATED) {
+            log.debug("[deploy] 停机流程已结束，跳过重复执行 source={}", source);
+            return;
+        }
+        state.set(State.DRAINING);
+        if (startedAtEpochMs == 0) {
+            startedAtEpochMs = System.currentTimeMillis();
+        }
         long start = System.currentTimeMillis();
         long deadline = start + Math.max(1, props.getGracefulShutdown().getDrainTimeoutSeconds()) * 1000L;
         log.info("[deploy] 优雅停机开始 source={} activeSse={} timeout={}s", source, sseRegistry.activeCount(),
