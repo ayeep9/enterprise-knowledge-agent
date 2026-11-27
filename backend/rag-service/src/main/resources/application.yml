@@ -62,6 +62,16 @@ management:
     web:
       exposure:
         include: health
+  endpoint:
+    health:
+      # P32：容器编排按 readiness 判断是否接流量（liveness 不依赖中间件）
+      probes:
+        enabled: true
+      group:
+        liveness:
+          include: livenessState,ping
+        readiness:
+          include: readinessState,ping
 
 rag:
   # P7 双模式：最终 uri 由 MilvusModeEnvironmentPostProcessor 注入（容器 19531 / 本地 19530 / MILVUS_URI 覆盖）

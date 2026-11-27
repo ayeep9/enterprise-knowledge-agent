@@ -68,7 +68,7 @@ class AgentStreamServiceTest {
 
     private AgentStreamService service(StreamingChatModel model) {
         return new AgentStreamService(provider(adapter), provider(model), provider((BridgeProperties) null),
-                sessions, writer, provider(audit), streamProperties, debugRecorder);
+                sessions, writer, provider(audit), streamProperties, debugRecorder, new GracefulSseRegistry());
     }
 
     private static StreamingChatModel completingModel() {
@@ -153,7 +153,7 @@ class AgentStreamServiceTest {
     void adapterMissingEmitsModelUnavailableWithoutSessionWrite() {
         AgentStreamService service = new AgentStreamService(provider((SseAgentStreamAdapter) null),
                 provider((StreamingChatModel) null), provider((BridgeProperties) null), sessions, writer,
-                provider(audit), streamProperties, debugRecorder);
+                provider(audit), streamProperties, debugRecorder, new GracefulSseRegistry());
 
         service.open("alice", 9L, "你好");
 

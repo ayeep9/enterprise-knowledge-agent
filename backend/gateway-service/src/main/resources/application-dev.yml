@@ -1,0 +1,17 @@
+# P32 dev 环境覆盖：本地/容器开发，探针详情可见、启动自检不 fail-fast，日志级别便于排障
+spring:
+  config:
+    activate:
+      on-profile: dev
+rag:
+  deploy:
+    startup-check:
+      fail-fast: false
+      fail-on-database-down: false
+management:
+  endpoint:
+    health:
+      show-details: always
+logging:
+  level:
+    com.rag: INFO

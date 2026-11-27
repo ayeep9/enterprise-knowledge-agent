@@ -18,6 +18,9 @@ logs/
 .env
 .env.*
 !.env.example
+!deploy/compose/.env.*.example
+backups/
+.tmp-*
 
 # ---- 本地向量库/缓存/数据库 ----
 chroma_db/

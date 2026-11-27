@@ -1,0 +1,17 @@
+# P32 prod 环境覆盖：生产，启动自检 fail-fast + 数据库不可用拒绝就绪，探针不暴露细节
+spring:
+  config:
+    activate:
+      on-profile: prod
+rag:
+  deploy:
+    startup-check:
+      fail-fast: true
+      fail-on-database-down: true
+management:
+  endpoint:
+    health:
+      show-details: never
+logging:
+  level:
+    com.rag: INFO

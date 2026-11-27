@@ -1,0 +1,17 @@
+# P32 gray 环境覆盖：灰度发布，探针详情可见、启动自检不 fail-fast（避免灰度实例因依赖抖动退出）
+spring:
+  config:
+    activate:
+      on-profile: gray
+rag:
+  deploy:
+    startup-check:
+      fail-fast: false
+      fail-on-database-down: false
+management:
+  endpoint:
+    health:
+      show-details: always
+logging:
+  level:
+    com.rag: INFO

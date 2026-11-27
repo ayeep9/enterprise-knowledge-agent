@@ -1,0 +1,33 @@
+# P32 prod 环境 Prometheus 抓取（容器内服务名，不依赖宿主机端口）
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    stack: rag-agent
+    env: prod
+
+rule_files:
+  - /etc/prometheus/rag-agent-alerts.yml
+
+scrape_configs:
+  - job_name: rag-gateway
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["rag-gateway:18180"]
+        labels:
+          service: rag-gateway
+          env: prod
+  - job_name: rag-agent
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["rag-agent:18181"]
+        labels:
+          service: rag-agent
+          env: prod
+  - job_name: rag-kb
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["rag-kb:18182"]
+        labels:
+          service: rag-kb
+          env: prod

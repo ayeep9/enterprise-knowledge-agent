@@ -1,0 +1,109 @@
+# =============================================================================
+# P32 DEV 环境 Nacos 配置模板（DataId: rag-gateway.yaml / rag-agent.yaml / rag-kb.yaml）
+# 导入：pwsh deploy/scripts/import-nacos-config.ps1 -Env dev -BaseUrl http://127.0.0.1:18848
+# 说明：三套环境各自运行独立 Nacos 容器与独立数据卷（rag-agent-dev-nacos-data），配置集天然隔离；
+#       若共用同一 Nacos，请用 import 脚本 -Namespace 指定独立命名空间（如 rag-dev）。prod 不加载 dev 配置。
+# 所有键均为 P26–P31 已实现的 rag.* 配置，缺失时回退 application.yml 默认值。
+# =============================================================================
+rag:
+  agent:
+    # 编排引擎：spring-ai-alibaba | self-built；Nacos 热切换
+    engine-mode: spring-ai-alibaba
+    max-steps: 8
+    max-context-tokens: 6000
+    tool-strategy: tools_first
+    tool-output-max-chars: 1500
+    spring-ai:
+      enabled: true
+      fallback-enabled: true
+      tools-enabled: true
+      summary-max-chars: 2000
+      stream-timeout-seconds: 120
+  approval:
+    require-approval: true
+    high-risk-tools: delete_doc
+    executor: async
+  tenant:
+    enabled: true
+    desensitize:
+      enabled: true
+    # disabled-tenants: []   # 按租户灰度关闭脱敏/隔离
+    quota:
+      document-limit: 1000
+      chunk-limit: 100000
+      session-limit: 10000
+      export-daily-limit: 200
+      model-call-daily-limit: 100000
+      alert-ratio: 0.8
+  metrics:
+    enabled: true
+  model:
+    route:
+      enabled: true
+      sticky-enabled: true
+      breaker:
+        failure-threshold: 3
+        cooldown-seconds: 30
+        timeout-ms: 20000
+      pools:
+        sa-main:
+          address: ${AI_BRIDGE_BASE_URL:http://host.docker.internal:11434/v1}
+          model: qwen3-4b:latest
+          weight: 70
+        sa-backup:
+          address: ${AI_BRIDGE_BASE_URL:http://host.docker.internal:11434/v1}
+          model: bge-m3
+          weight: 30
+  slo:
+    enabled: true
+    default:
+      p95-ms: 3000
+      p99-ms: 6000
+      error-rate: 0.2
+      qps: 200
+      slow-ms: 3000
+    pool:
+      normal-core: 4
+      normal-max: 16
+      queue-capacity: 200
+      slow-core: 2
+      slow-max: 8
+    hotkey:
+      threshold: 8
+      window-seconds: 60
+      ttl-seconds: 30
+      reject-when-overload: false
+    slow-sample:
+      enabled: true
+      threshold-ms: 3000
+      queue-capacity: 256
+      retention-days: 7
+    priority:
+      enabled: true
+  mining:
+    enabled: true
+    interval-seconds: 300
+    low-score-threshold: 0.4
+    reindex-enabled: true
+  deploy:
+    startup-check:
+      enabled: true
+      fail-fast: false
+      timeout-ms: 3000
+      flyway-expected-version: "18"
+      fail-on-database-down: false
+    graceful-shutdown:
+      enabled: true
+      drain-timeout-seconds: 30
+      sse-close-timeout-ms: 1000
+      mq-stop-timeout-ms: 5000
+      pool-terminate-timeout-ms: 5000
+      deregister: true
+    dependency:
+      rabbit-host: rag-rabbitmq
+      rabbit-port: 5672
+      nacos-addr: rag-nacos:8848
+      cache-ttl-ms: 5000
+  llm:
+    stream:
+      enabled: true

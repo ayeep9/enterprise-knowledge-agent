@@ -1,17 +1,62 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- P30：日志全局脱敏（%maskedMsg 走 SensitiveMasker），并输出 MDC 中的 tenant_id。 -->
+<!-- P30：日志全局脱敏（%maskedMsg 走 SensitiveMasker），并输出 MDC 中的 tenant_id。
+     P32：prod/gray/dev/container profile 输出 JSON（MaskedJsonEncoder，100MB×10 轮转），
+          默认 profile 保持原有文本格式，本地开发零变化。 -->
 <configuration>
     <conversionRule conversionWord="maskedMsg"
                     converterClass="com.rag.common.tenant.MaskingMessageConverter"/>
     <property name="RAG_LOG_PATTERN"
               value="%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%thread] [tenant=%X{tenant_id:-}] %logger{36} - %maskedMsg%n"/>
+    <property name="RAG_LOG_DIR" value="${RAG_LOG_DIR:-logs}"/>
+
     <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
         <encoder>
             <pattern>${RAG_LOG_PATTERN}</pattern>
             <charset>UTF-8</charset>
         </encoder>
     </appender>
-    <root level="INFO">
-        <appender-ref ref="CONSOLE"/>
-    </root>
+
+    <!-- 容器 JSON 输出：stdout 供 docker logs/Loki 采集，字段含 timestamp/level/thread/logger/mdc/message -->
+    <appender name="JSON_CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder class="com.rag.common.log.MaskedJsonEncoder">
+            <withTimestamp>true</withTimestamp>
+            <withThreadName>true</withThreadName>
+            <withLoggerName>true</withLoggerName>
+            <withMDC>true</withMDC>
+            <withFormattedMessage>true</withFormattedMessage>
+            <withThrowable>true</withThrowable>
+        </encoder>
+    </appender>
+
+    <!-- 容器文件输出：100MB/文件、保留 10 个、总上限 2GB；挂载日志卷后可由 Filebeat/Promtail 采集 -->
+    <appender name="JSON_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+        <file>${RAG_LOG_DIR}/agent-service.json.log</file>
+        <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+            <fileNamePattern>${RAG_LOG_DIR}/agent-service.%d{yyyy-MM-dd}.%i.json.log</fileNamePattern>
+            <maxFileSize>100MB</maxFileSize>
+            <maxHistory>10</maxHistory>
+            <totalSizeCap>2GB</totalSizeCap>
+        </rollingPolicy>
+        <encoder class="com.rag.common.log.MaskedJsonEncoder">
+            <withTimestamp>true</withTimestamp>
+            <withThreadName>true</withThreadName>
+            <withLoggerName>true</withLoggerName>
+            <withMDC>true</withMDC>
+            <withFormattedMessage>true</withFormattedMessage>
+            <withThrowable>true</withThrowable>
+        </encoder>
+    </appender>
+
+    <springProfile name="prod, gray, dev, container">
+        <root level="INFO">
+            <appender-ref ref="JSON_CONSOLE"/>
+            <appender-ref ref="JSON_FILE"/>
+        </root>
+    </springProfile>
+
+    <springProfile name="!prod &amp; !gray &amp; !dev &amp; !container">
+        <root level="INFO">
+            <appender-ref ref="CONSOLE"/>
+        </root>
+    </springProfile>
 </configuration>

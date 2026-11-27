@@ -73,7 +73,9 @@ public class UserContextFilter extends OncePerRequestFilter {
             "/internal/agent/metrics/",
             // P28：模型池运维接口（内部 token 兜底，无用户会话）
             "/internal/model-pool",
-            "/internal/model-pool/"
+            "/internal/model-pool/",
+            // P32：部署运维接口（status/drain），安全由 OpsController 的 X-Internal-Token 校验
+            "/api/ops/deploy"
     );
 
     /** 免认证精确路径 */

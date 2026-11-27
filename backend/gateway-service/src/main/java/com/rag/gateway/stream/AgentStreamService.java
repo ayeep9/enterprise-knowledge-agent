@@ -71,6 +71,9 @@ public class AgentStreamService {
     /** P16 调试观测记录器（内存旁路，关闭时 wrap 原样返回）。 */
     private final StreamDebugRecorder debugRecorder;
 
+    /** P32 活跃 SSE 注册表（停机排空/拒绝新流）。 */
+    private final GracefulSseRegistry sessionRegistry;
+
     /**
      * 构造服务。
      *
@@ -88,7 +91,7 @@ public class AgentStreamService {
                               ObjectProvider<BridgeProperties> bridgeProperties,
                               SessionManager sessions, SessionStreamWriter writer,
                               ObjectProvider<ToolAuditService> audits, StreamProperties streamProperties,
-                              StreamDebugRecorder debugRecorder) {
+                              StreamDebugRecorder debugRecorder, GracefulSseRegistry sessionRegistry) {
         this.adapters = adapters;
         this.streamingModels = streamingModels;
         this.bridgeProperties = bridgeProperties;
@@ -97,6 +100,7 @@ public class AgentStreamService {
         this.audits = audits;
         this.streamProperties = streamProperties;
         this.debugRecorder = debugRecorder;
+        this.sessionRegistry = sessionRegistry;
     }
 
     /**
@@ -128,12 +132,16 @@ public class AgentStreamService {
     }
 
     public SseEmitter open(String userId, Long sessionId, String query) {
+        if (sessionRegistry.isDraining()) {
+            return reject("服务正在优雅停机，SSE 连接已拒绝");
+        }
         SseEmitter emitter = new SseEmitter(streamProperties.clampedSseTimeoutSeconds() * 1000L);
         SseAgentStreamAdapter adapter = adapters.getIfAvailable();
         SseStreamSink sink = new MaskingSseSink(new SseEmitterSink(emitter));
         String traceId = traceId();
         // P16：调试面板开启时以装饰器记录每条报文的 seq/间隔/字数（关闭时原样返回，零开销）
-        SseStreamSink out = debugRecorder.wrap(traceId, sessionId, userId, query, sink);
+        SseStreamSink out = sessionRegistry.register(traceId, sessionId, userId, emitter,
+                debugRecorder.wrap(traceId, sessionId, userId, query, sink));
         AtomicReference<SseStreamHandle> handleRef = new AtomicReference<>();
         AtomicBoolean earlyCancel = new AtomicBoolean(false);
         disconnectHandler.attach(emitter, () -> {

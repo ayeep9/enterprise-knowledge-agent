@@ -1,0 +1,30 @@
+# =============================================================================
+# P32 rag-service 运行镜像（多阶段构建；构建上下文 = 仓库根目录）
+# 构建：docker build -f deploy/docker/Dockerfile.rag -t rag-agent/rag:1.0.0 .
+# 说明：第一阶段用 Maven 编译（首次构建需联网下载依赖；不执行测试）
+# =============================================================================
+FROM maven:3.9-eclipse-temurin-17 AS build
+WORKDIR /workspace
+COPY backend/pom.xml backend/pom.xml
+COPY backend/common-core/pom.xml backend/common-core/pom.xml
+COPY backend/ai-bridge/pom.xml backend/ai-bridge/pom.xml
+COPY backend/agent-toolkit/pom.xml backend/agent-toolkit/pom.xml
+COPY backend/rag-service/pom.xml backend/rag-service/pom.xml
+COPY backend/rag-kb/pom.xml backend/rag-kb/pom.xml
+COPY backend/agent-service/pom.xml backend/agent-service/pom.xml
+COPY backend/gateway-service/pom.xml backend/gateway-service/pom.xml
+RUN mvn -B -q -f backend/pom.xml -pl rag-service -am dependency:go-offline -DskipTests || true
+COPY backend backend
+RUN mvn -B -q -f backend/pom.xml -pl rag-service -am package -Dmaven.test.skip=true
+
+FROM eclipse-temurin:17-jre-jammy
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates tzdata \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+ENV TZ=Asia/Shanghai \
+    JAVA_OPTS="-XX:MaxRAMPercentage=75 -XX:+UseG1GC -Dfile.encoding=UTF-8" \
+    SPRING_PROFILES_ACTIVE=prod
+COPY --from=build /workspace/backend/rag-service/target/rag-service-1.0.0-exec.jar /app/app.jar
+RUN mkdir -p /app/logs /app/data
+EXPOSE 18182
+ENTRYPOINT ["sh","-c","exec java $JAVA_OPTS -jar /app/app.jar"]

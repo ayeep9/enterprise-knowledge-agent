@@ -38,6 +38,8 @@
 
 > 2026-11-27 二十一追加（P31）：**SLO 全链路阈值管控 + 慢查询异步隔离 + 热点 Key 缓存熔断 + 请求优先级队列 + 慢查询采样回放 + SLO 告警/大盘/指标完成**（`backend/gateway-service/src/main/java/com/rag/gateway/slo`：`SloProperties`/`SloRuleEvaluator`（引擎<租户<空间<模型 覆盖合并）、`SloGatewayFilter`（`@Order(HIGHEST_PRECEDENCE+20)`，QPS 预检 + 优先级 + 窗口记账 + 慢采样 + `X-Slo-*` 取证头）、`PriorityThreadPoolExecutor`+`SloThreadPoolManager`（normal/slow 双池动态扩容，线程名 `slo-normal-*`/`slo-slow-*`）、`HotKeyDetector`（Caffeine+Redis 窗口取 max）+`SloHotkeyBypassCache`、`SlowQueryRegistry`/`SlowQuerySampler`/`SloExecutionService`、`SloAdminService`+`SloController`（`/api/slo/overview|slow-query/list|slow-query/replay|hotkey/list|rules|pool`）、`SloAlertEvaluator`（SLO_* 五规则 → P25 工单）、`SloConfigRefresher`（新实例绑定后整拷，撤回不残留）；Flyway **V18** `rag_slow_query_sample`；指标 `rag_slo_breach_total{dim_type,dim_id,reason}`/`rag_slo_request_duration_seconds{tenant_id,kb_id,engine_mode,model_id,priority,slow_flag,hotkey_flag,outcome}`/`rag_slow_query_total`/`rag_hotkey_trigger_total`/`rag_slo_pool_active|queue`；`rag.slo.*` 全键 Nacos 热刷新；**1186 单测全绿**（1138 基线 + 48 新增），门禁①–⑦全过、双引擎 E2E 各 10/10、e2e-demo 9/10（天气外网超时），详见 `docs/adr/ADR-23-slo-and-slow-query-isolation.md`、`docs/slo-operations.md` 与 `docs/nacos-container-guide.md` §35。
 
+> 2026-11-27 二十二追加（P32）：**生产部署编排完成** —— 三套 Compose（prod `rag-agent-prod-env` / gray / dev）+ 每服务 CPU/内存硬限制 + 中间件内网化、多阶段 Dockerfile、8 项启动自检与 `/actuator/health/{liveness,readiness,startup}` 分层探针、优雅停机（SSE `server_shutdown` close 帧 → 停 MQ → 停线程池 → 注销 Nacos → 30s 排空）、容器 JSON 日志（脱敏 + 100MB×10 轮转）、三套 Nacos 配置模板、`deploy/reset-env/backup/restore/import-nacos-config` 五个 PowerShell 脚本；**1206 单测全绿**（1186 基线 + 20 新增），门禁①–⑦全过、双引擎 E2E 各 10/10、e2e-demo 10/10，详见 `docs/adr/ADR-24-production-deployment.md` 与 `docs/production-deploy-guide.md`。
+
 ---
 
 ## 最终结论
@@ -1786,6 +1788,48 @@ Invoke-WebRequest 'http://127.0.0.1:18180/api/kb/mining/export?kbId=kb-alice&for
 - 采样队列有界，溢出丢弃并计数，不阻塞主链路；
 - `e2e-demo` 天气用例依赖公网 Open-Meteo，内网环境会稳定 FAIL，属环境限制。
 
+---
 
+## P32 生产部署编排 + 优雅停机 + 分层探针 + 三套环境（2026-11-27，已完成）
 
+### 状态
 
+| 项 | 结果 |
+|---|---|
+| 分支 / 基线 | `feature/springai-alibaba-agent-main`，起点 `f468136`；`main`=`b65c475` 本地/远端未动 |
+| 代码 | 完成（gateway `ops` 包 8 类 + `GracefulSseRegistry` + `MaskedJsonEncoder` + 3 Dockerfile + 3 Compose + 3 Nacos 模板 + 5 脚本 + 3 profile yml） |
+| 单测 | `mvn -B -o test` **1206 tests / 0 failures / 0 errors**（基线 1186 + 新增 20：启动自检 5、startup 探针 4、聚合健康 3、SSE 注册表 5、停机编排 3） |
+| 门禁①–⑦ | **全部通过**（证据见 `docs/production-deploy-guide.md` §11、`docs/adr/ADR-24-production-deployment.md` §7） |
+| 双引擎 E2E | `-SkipDemo` 各 10/10（pid 12932 未重启）；`e2e-demo` **10/10**（含天气、RAG、审批、软删除） |
+| Git | P32 代码提交见交付回执；`main` 未动 |
+| 运行进程 | gateway 单进程 local（18180，pid 12932，profile dev）；验证后停止 |
+
+### 已落地能力
+
+1. **三套隔离编排**：`rag-agent-prod-env` / `rag-agent-gray` / `rag-agent-dev`，各自 12 服务、12 组 `resources.limits`、独立网络与命名卷；prod 仅 gateway:18180 暴露，中间件全内网。
+2. **镜像**：`deploy/docker/Dockerfile.{gateway,agent,rag}` 多阶段构建，JRE 17 + curl 健康检查 + `MaxRAMPercentage=75`；`.dockerignore` 排除 target/logs/docs。
+3. **启动自检**：`DependencyProber` 8 项（MySQL/Redis/Milvus/MinIO/RabbitMQ/Nacos/Flyway/配置），每项 3s 超时；`fail-fast` 拒绝启动，非 fail-fast 仅 readiness DOWN。
+4. **分层探针**：`/actuator/health/{liveness,readiness,startup}`；liveness 不依赖中间件避免重启风暴；readiness 聚合自检并 5s 缓存。
+5. **优雅停机**：`GracefulShutdownManager` 状态机 RUNNING→DRAINING→TERMINATED；SSE 收 `finishReason=server_shutdown` completion 帧，停 MQ/线程池、注销 Nacos、30s 排空；DRAINING 新请求 503/5030。
+6. **JSON 日志**：`MaskedJsonEncoder` 继承 Logback `JsonEncoder`，动态代理 `ILoggingEvent` 复用 `SensitiveMasker`；100MB×10、总 2GB。
+7. **Nacos 模板与脚本**：三套 `rag-{env}.yaml` 覆盖 P26–P31 全部 `rag.*` 键；`deploy/reset-env/backup/restore/import-nacos-config` 均 PowerShell，备份带 SHA-256 manifest，恢复前校验。
+8. **回退**：`rag.deploy.startup-check.enabled=false`、`rag.deploy.graceful-shutdown.enabled=false`、`deploy.ps1 -Action down`、`git revert`、`restore.ps1`。
+
+### 验证结果（门禁①–⑦）
+
+- ① 三套 `compose config --quiet` exit=0；prod 12 服务/12 limits/仅 18180；项目名与基线 `rag-agent-prod` 不重名。
+- ② 正常实例 8 项全 UP（350ms）；RabbitMQ 断开实例 startup DOWN、readiness DOWN `down=["rabbitmq"]`，恢复后 ~9s 自动 UP；fail-fast 与 Flyway=99 实例 exit 1。
+- ③ 活跃 SSE=1 时 drain：客户端收到 `server_shutdown` 帧，新请求 503，6 步耗时 0/4/1832/511/21/0ms。
+- ④ JSON 逐行可解析，MDC 含 traceId/tenant_id/model-provider/route-status/model-id/engine-mode。
+- ⑤ backup 37KB SQL + 5.8MB 卷包 + manifest；reset 删卷；restore 校验/恢复/导入/命中 marker；`-KeepData` 保留卷；篡改备份 exit=1。
+- ⑥ 1206 单测全绿，P26–P31 零回归。
+- ⑦ 双引擎 E2E 各 10/10、e2e-demo 10/10。
+
+### 偏差与遗留
+
+- prod 全栈 12 服务未在本机实跑（7.6GiB 内存 + 姊妹项目并发），门禁①以静态断言为主，prod 仅实测 MySQL 单服务备份/恢复；运行时探针/停机/日志在 dev 单进程网关上取证。
+- Docker 镜像未在门禁内实际构建（多阶段 Maven 首次需联网拉依赖）。
+- 100MB 日志轮转配置生效但未生成 100MB 文件验证滚动。
+- Windows 宿主无 SIGTERM，本机用 `POST /api/ops/deploy/drain` 模拟；容器 `docker stop` 走 JVM shutdown hook。
+- **事故与修复**：prod Compose 初版项目名与基线同为 `rag-agent-prod`，`deploy.ps1 -Env prod -Action up -Services rag-mysql` 重建了基线 MySQL 容器；已删除误建容器、用根 `docker-compose.yml` 恢复原容器与 `rag-mysql-data`，核对 users/sessions/documents 非空；prod 项目名固定为 `rag-agent-prod-env`。
+- `GracefulSseRegistry` 与 P5-A 的 `SseSessionRegistry` Bean 名冲突，已改名，旧类未动。

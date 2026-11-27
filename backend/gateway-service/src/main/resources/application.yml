@@ -658,6 +658,30 @@ rag:
     priority:
       enabled: ${RAG_SLO_PRIORITY_ENABLED:true}
 
+  # ---------- P32 生产交付：启动自检 / 优雅停机 / 依赖探测（关闭即回退 P31） ----------
+  #   startup-check.enabled=false      → 不执行启动自检，启动探针恒 UP
+  #   graceful-shutdown.enabled=false  → 走 Spring 默认停机，不排空 SSE/线程池
+  #   flyway-expected-version          → 非空时强制比对库内最新迁移版本，不一致拒绝启动
+  deploy:
+    startup-check:
+      enabled: ${RAG_DEPLOY_STARTUP_CHECK_ENABLED:true}
+      fail-fast: ${RAG_DEPLOY_FAIL_FAST:false}
+      timeout-ms: ${RAG_DEPLOY_PROBE_TIMEOUT_MS:3000}
+      flyway-expected-version: ${RAG_DEPLOY_FLYWAY_EXPECTED:}
+      fail-on-database-down: ${RAG_DEPLOY_FAIL_ON_DB_DOWN:false}
+    graceful-shutdown:
+      enabled: ${RAG_DEPLOY_GRACEFUL_ENABLED:true}
+      drain-timeout-seconds: ${RAG_DEPLOY_DRAIN_TIMEOUT:30}
+      sse-close-timeout-ms: ${RAG_DEPLOY_SSE_CLOSE_TIMEOUT:1000}
+      mq-stop-timeout-ms: ${RAG_DEPLOY_MQ_STOP_TIMEOUT:5000}
+      pool-terminate-timeout-ms: ${RAG_DEPLOY_POOL_STOP_TIMEOUT:5000}
+      deregister: ${RAG_DEPLOY_DEREGISTER:true}
+    dependency:
+      rabbit-host: ${RABBITMQ_HOST:127.0.0.1}
+      rabbit-port: ${RABBITMQ_PORT:25672}
+      nacos-addr: ${RAG_DEPLOY_NACOS_ADDR:}
+      cache-ttl-ms: ${RAG_DEPLOY_PROBE_CACHE_MS:5000}
+
 # P4-1：gateway→agent 调用模式（local=进程内 MainAgent/HumanApprovalService；openfeign=远程 rag-agent 18181）
 agent:
   call-mode: local
@@ -699,6 +723,16 @@ management:
     health:
       # 探针保持轻量，不在未授权时展开组件细节
       show-details: never
+      # P32：liveness/readiness/startup 三组分层探针
+      probes:
+        enabled: true
+      group:
+        liveness:
+          include: livenessState,ping
+        readiness:
+          include: readinessState,db,redis,rag,ping
+        startup:
+          include: startupProbe
   prometheus:
     metrics:
       export:

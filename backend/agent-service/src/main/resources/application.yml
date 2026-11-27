@@ -68,6 +68,14 @@ management:
   endpoint:
     health:
       show-details: never
+      # P32：容器编排按 readiness 判断是否接流量（liveness 不依赖中间件）
+      probes:
+        enabled: true
+      group:
+        liveness:
+          include: livenessState,ping
+        readiness:
+          include: readinessState,ping
   prometheus:
     metrics:
       export:

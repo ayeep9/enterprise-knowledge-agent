@@ -1,0 +1,11 @@
+# P32 构建上下文排除（减小镜像、避免把宿主数据/日志打进去）
+.git
+.idea
+**/target
+logs
+backups
+data
+*.log
+node_modules
+docs
+tests

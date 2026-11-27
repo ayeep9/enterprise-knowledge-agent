@@ -1,0 +1,531 @@
+# =============================================================================
+# P32 GRAY 环境编排（企业私有知识库 Agent）
+# 生成方式：deploy/compose/docker-compose.gray.yml（独立网络/独立命名卷/资源硬限制）
+# 使用：pwsh deploy/scripts/deploy.ps1 -Env gray -Action up
+# 约束：该环境为调试/灰度环境，宿主端口按注释映射。
+# =============================================================================
+name: rag-agent-gray
+
+services:
+  rag-mysql:
+    image: mysql:8.0
+    container_name: rag-gray-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-rag_agent}
+      TZ: Asia/Shanghai
+    ports:
+      - "13306:3306"
+    volumes:
+      - rag-agent-gray-mysql-data:/var/lib/mysql
+      - ../../init/mysql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 768m
+    networks:
+      - rag-agent-gray-net
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "10"
+  rag-redis:
+    image: redis:7.4-alpine
+    container_name: rag-gray-redis
+    restart: unless-stopped
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}", "--appendonly", "yes"]
+    ports:
+      - "16379:6379"
+    volumes:
+      - rag-agent-gray-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "--no-auth-warning", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
+    networks:
+      - rag-agent-gray-net
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "10"
+  rag-minio:
+    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    container_name: rag-gray-minio
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    command: ["server", "/minio_data", "--console-address", ":9001"]
+    ports:
+      - "19000:9000"
+      - "19001:9001"
+    volumes:
+      - rag-agent-gray-minio-data:/minio_data
+      - rag-agent-gray-minio-cache-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512m
+    networks:
+      - rag-agent-gray-net
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "10"
+  rag-milvus:
+    image: milvusdb/milvus:v2.5.4
+    container_name: rag-gray-milvus
+    restart: unless-stopped
+    command: ["milvus", "run", "standalone"]
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      ETCD_USE_EMBED: "true"
+      ETCD_DATA_DIR: /var/lib/milvus/etcd
+      ETCD_CONFIG_PATH: /milvus/configs/advanced/etcd.yaml
+      MINIO_ADDRESS: rag-minio:9000
+      MINIO_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+      MINIO_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+      MINIO_USE_SSL: "false"
+      MINIO_REGION: us-east-1
+    ports:
+      - "19531:19530"
+      - "19092:9091"
+    volumes:
+      - rag-agent-gray-milvus-data:/var/lib/milvus
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 30s
+      timeout: 20s
+      retries: 5
+      start_period: 120s
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1536m
+    depends_on:
+      rag-minio:
+        condition: service_healthy
+    networks:
+      - rag-agent-gray-net
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "10"
+  rag-rabbitmq:
+    image: rabbitmq:3.13-management
+    container_name: rag-gray-rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-ragmq}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
+      TZ: Asia/Shanghai
+    ports:
+      - "15672:5672"
+      - "25672:15672"
+    volumes:
+      - rag-agent-gray-rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512m
+    networks:
+      - rag-agent-gray-net
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "10"
+  rag-seata:
+    image: docker.1panel.live/seataio/seata-server:2.0.0
+    container_name: rag-gray-seata
+    restart: unless-stopped
+    environment:
+      SEATA_PORT: "8091"
+      SEATA_STORE_MODE: file
+      SEATA_REGISTRY_TYPE: file
+      SEATA_CONFIG_TYPE: file
+      SEATA_SERVICE_VGROUP_MAPPING: rag-tx-group=default
+      TZ: Asia/Shanghai
+    ports:
+      - "18091:8091"
+      - "17091:7091"
+    volumes:
+      - rag-agent-gray-seata-data:/seata-server/sessionStore
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f -s -o /dev/null http://127.0.0.1:7091/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512m
+    networks:
+      - rag-agent-gray-net
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "10"
+  rag-nacos:
+    image: docker.1panel.live/nacos/nacos-server:v3.0.2
+    container_name: rag-gray-nacos
+    restart: unless-stopped
+    environment:
+      MODE: standalone
+      NACOS_APPLICATION_PORT: "8848"
+      NACOS_CONSOLE_PORT: "8080"
+      NACOS_AUTH_ENABLE: "false"
+      NACOS_AUTH_TOKEN: ${NACOS_AUTH_TOKEN}
+      NACOS_AUTH_IDENTITY_KEY: ${NACOS_AUTH_IDENTITY_KEY}
+      NACOS_AUTH_IDENTITY_VALUE: ${NACOS_AUTH_IDENTITY_VALUE}
+      JVM_XMS: 512m
+      JVM_XMX: 512m
+      JVM_XMN: 256m
+      TZ: Asia/Shanghai
+    ports:
+      - "18848:8848"
+      - "18849:8080"
+      - "19848:9848"
+      - "19849:9849"
+      - "17848:7848"
+    volumes:
+      - rag-agent-gray-nacos-data:/home/nacos/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1:8080/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 768m
+    networks:
+      - rag-agent-gray-net
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "10"
+  rag-gateway:
+    image: ${RAG_IMAGE_PREFIX:-rag-agent}/gateway:${RAG_IMAGE_TAG:-1.0.0}
+    container_name: rag-gray-gateway
+    restart: unless-stopped
+    environment:
+      SPRING_PROFILES_ACTIVE: gray
+      NACOS_SERVER_ADDR: rag-nacos:8848
+      SPRING_DATASOURCE_URL: jdbc:mysql://rag-mysql:3306/rag_agent?useSSL=false&serverTimezone=Asia/Shanghai&characterEncoding=utf8&allowPublicKeyRetrieval=true&useUnicode=true
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      SPRING_DATA_REDIS_HOST: rag-redis
+      SPRING_DATA_REDIS_PORT: "6379"
+      SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD}
+      SPRING_RABBITMQ_HOST: rag-rabbitmq
+      SPRING_RABBITMQ_PORT: "5672"
+      SPRING_RABBITMQ_USERNAME: ${RABBITMQ_USER:-ragmq}
+      SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD}
+      MINIO_ENDPOINT: http://rag-minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+      MILVUS_URI: http://rag-milvus:19530
+      AI_BRIDGE_BASE_URL: http://host.docker.internal:11434/v1
+      RAG_LLM_BASE_URL: http://host.docker.internal:11434/v1
+      SEATA_ENABLED: "true"
+      SEATA_REGISTRY_TYPE: file
+      TZ: Asia/Shanghai
+    ports:
+      - "18190:18180"
+    volumes:
+      - rag-agent-gray-logs:/app/logs
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18180/actuator/health/readiness"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 120s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1024m
+    depends_on:
+      rag-mysql:
+        condition: service_healthy
+      rag-redis:
+        condition: service_healthy
+      rag-minio:
+        condition: service_healthy
+      rag-milvus:
+        condition: service_healthy
+      rag-rabbitmq:
+        condition: service_healthy
+      rag-nacos:
+        condition: service_healthy
+    networks:
+      - rag-agent-gray-net
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "10"
+  rag-agent:
+    image: ${RAG_IMAGE_PREFIX:-rag-agent}/agent:${RAG_IMAGE_TAG:-1.0.0}
+    container_name: rag-gray-agent
+    restart: unless-stopped
+    environment:
+      SPRING_PROFILES_ACTIVE: gray
+      NACOS_SERVER_ADDR: rag-nacos:8848
+      SPRING_DATASOURCE_URL: jdbc:mysql://rag-mysql:3306/rag_agent?useSSL=false&serverTimezone=Asia/Shanghai&characterEncoding=utf8&allowPublicKeyRetrieval=true&useUnicode=true
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      SPRING_DATA_REDIS_HOST: rag-redis
+      SPRING_DATA_REDIS_PORT: "6379"
+      SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD}
+      SPRING_RABBITMQ_HOST: rag-rabbitmq
+      SPRING_RABBITMQ_PORT: "5672"
+      SPRING_RABBITMQ_USERNAME: ${RABBITMQ_USER:-ragmq}
+      SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD}
+      MINIO_ENDPOINT: http://rag-minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+      MILVUS_URI: http://rag-milvus:19530
+      AI_BRIDGE_BASE_URL: http://host.docker.internal:11434/v1
+      RAG_LLM_BASE_URL: http://host.docker.internal:11434/v1
+      SEATA_ENABLED: "true"
+      SEATA_REGISTRY_TYPE: file
+      TZ: Asia/Shanghai
+    ports:
+      - "18181:18181"
+    volumes:
+      - rag-agent-gray-logs:/app/logs
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18181/actuator/health/readiness"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 120s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1024m
+    depends_on:
+      rag-mysql:
+        condition: service_healthy
+      rag-redis:
+        condition: service_healthy
+      rag-minio:
+        condition: service_healthy
+      rag-milvus:
+        condition: service_healthy
+      rag-rabbitmq:
+        condition: service_healthy
+      rag-nacos:
+        condition: service_healthy
+    networks:
+      - rag-agent-gray-net
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "10"
+  rag-kb:
+    image: ${RAG_IMAGE_PREFIX:-rag-agent}/rag:${RAG_IMAGE_TAG:-1.0.0}
+    container_name: rag-gray-kb
+    restart: unless-stopped
+    environment:
+      SPRING_PROFILES_ACTIVE: gray
+      NACOS_SERVER_ADDR: rag-nacos:8848
+      SPRING_DATASOURCE_URL: jdbc:mysql://rag-mysql:3306/rag_agent?useSSL=false&serverTimezone=Asia/Shanghai&characterEncoding=utf8&allowPublicKeyRetrieval=true&useUnicode=true
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      SPRING_DATA_REDIS_HOST: rag-redis
+      SPRING_DATA_REDIS_PORT: "6379"
+      SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD}
+      SPRING_RABBITMQ_HOST: rag-rabbitmq
+      SPRING_RABBITMQ_PORT: "5672"
+      SPRING_RABBITMQ_USERNAME: ${RABBITMQ_USER:-ragmq}
+      SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD}
+      MINIO_ENDPOINT: http://rag-minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+      MILVUS_URI: http://rag-milvus:19530
+      AI_BRIDGE_BASE_URL: http://host.docker.internal:11434/v1
+      RAG_LLM_BASE_URL: http://host.docker.internal:11434/v1
+      SEATA_ENABLED: "true"
+      SEATA_REGISTRY_TYPE: file
+      TZ: Asia/Shanghai
+    ports:
+      - "18182:18182"
+    volumes:
+      - rag-agent-gray-logs:/app/logs
+      - rag-agent-gray-data:/app/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18182/actuator/health/readiness"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 120s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 1536m
+    depends_on:
+      rag-mysql:
+        condition: service_healthy
+      rag-redis:
+        condition: service_healthy
+      rag-minio:
+        condition: service_healthy
+      rag-milvus:
+        condition: service_healthy
+      rag-rabbitmq:
+        condition: service_healthy
+      rag-nacos:
+        condition: service_healthy
+    networks:
+      - rag-agent-gray-net
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "10"
+  rag-prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: rag-gray-prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --web.enable-lifecycle
+    ports:
+      - "19090:9090"
+    volumes:
+      - ./prometheus/prometheus.gray.yml:/etc/prometheus/prometheus.yml:ro
+      - ../observability/prometheus/rag-agent-alerts.yml:/etc/prometheus/rag-agent-alerts.yml:ro
+      - rag-agent-gray-prometheus-data:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:9090/-/healthy"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512m
+    networks:
+      - rag-agent-gray-net
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "10"
+  rag-grafana:
+    image: grafana/grafana:11.2.0
+    container_name: rag-gray-grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/rag-agent-dual-engine-dashboard.json
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    ports:
+      - "13000:3000"
+    volumes:
+      - ../observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../observability/grafana/rag-agent-dual-engine-dashboard.json:/var/lib/grafana/dashboards/rag-agent-dual-engine-dashboard.json:ro
+      - rag-agent-gray-grafana-data:/var/lib/grafana
+    depends_on:
+      rag-prometheus:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512m
+    networks:
+      - rag-agent-gray-net
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "10"
+
+networks:
+  rag-agent-gray-net:
+    name: rag-agent-gray-net
+    driver: bridge
+
+volumes:
+  rag-agent-gray-mysql-data:
+    name: rag-agent-gray-mysql-data
+  rag-agent-gray-redis-data:
+    name: rag-agent-gray-redis-data
+  rag-agent-gray-minio-data:
+    name: rag-agent-gray-minio-data
+  rag-agent-gray-minio-cache-data:
+    name: rag-agent-gray-minio-cache-data
+  rag-agent-gray-milvus-data:
+    name: rag-agent-gray-milvus-data
+  rag-agent-gray-rabbitmq-data:
+    name: rag-agent-gray-rabbitmq-data
+  rag-agent-gray-seata-data:
+    name: rag-agent-gray-seata-data
+  rag-agent-gray-nacos-data:
+    name: rag-agent-gray-nacos-data
+  rag-agent-gray-logs:
+    name: rag-agent-gray-logs
+  rag-agent-gray-data:
+    name: rag-agent-gray-data
+  rag-agent-gray-prometheus-data:
+    name: rag-agent-gray-prometheus-data
+  rag-agent-gray-grafana-data:
+    name: rag-agent-gray-grafana-data

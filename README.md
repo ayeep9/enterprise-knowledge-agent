@@ -105,6 +105,24 @@ P31 把 SLO 阈值管控、快慢线程池隔离、热点缓存熔断、请求�
 
 > 一键回退：Nacos 设 `rag.slo.enabled=false`（不拦截/不进池/不采样/不告警）；可局部关 `hotkey.enabled`/`slow-sample.enabled`/`priority.enabled`/`pool.enabled`。详见 [`docs/slo-operations.md`](docs/slo-operations.md) 与 [`docs/adr/ADR-23-slo-and-slow-query-isolation.md`](docs/adr/ADR-23-slo-and-slow-query-isolation.md)。
 
+## 生产部署：三套编排、优雅停机与分层探针（P32，2026-11-27）
+
+P32 把「本机手工 java -jar」升级为可部署形态，业务主逻辑零改动；所有新增能力都有开关，关闭即回到 P31：
+
+| 能力 | 实现 |
+|---|---|
+| 三套编排 | `deploy/compose/docker-compose.{prod,gray,dev}.yml`：prod 项目 `rag-agent-prod-env` 仅暴露 gateway 18180，中间件全部内网；gray 18190；dev 18180/18181/18182。每服务 `deploy.resources.limits` + json-file 100m×10 |
+| 镜像 | `deploy/docker/Dockerfile.{gateway,agent,rag}` 多阶段构建，运行镜像 JRE 17 + `MaxRAMPercentage=75` |
+| 启动自检 | `StartupPreCheckService` + `DependencyProber`：MySQL/Redis/Milvus/MinIO/RabbitMQ/Nacos/Flyway/配置 8 项，`fail-fast` 可拒绝启动 |
+| 分层探针 | `/actuator/health/{liveness,readiness,startup}`；liveness 不依赖中间件，readiness 聚合自检（5s 缓存） |
+| 优雅停机 | `GracefulShutdownManager`：拒新请求 → SSE 推 `finishReason=server_shutdown` → 停 MQ → 停线程池 → 注销 Nacos → 排空（30s 上限）；`POST /api/ops/deploy/drain` 供无 SIGTERM 环境演练 |
+| JSON 日志 | `MaskedJsonEncoder`（复用 P30 脱敏）+ 100MB×10×2GB 轮转；MDC `traceId/tenant_id/engine/model` |
+| 配置模板 | `deploy/nacos-templates/rag-{prod,gray,dev}.yaml` + `import-nacos-config.ps1`（发布并回读校验） |
+| 运维脚本 | `deploy.ps1` / `reset-env.ps1`（`-KeepData`/`-DryRun`）/ `backup.ps1` / `restore.ps1`（SHA-256 校验）；支持 `-Services` 局部操作 |
+| 回退 | `rag.deploy.startup-check.enabled=false`、`rag.deploy.graceful-shutdown.enabled=false`、`deploy.ps1 -Action down`、`git revert` |
+
+> 注意：prod Compose 项目名是 `rag-agent-prod-env`，与根基线 `rag-agent-prod` 故意不同，避免 `docker compose up` 接管并重建基线容器。详见 [生产部署指南](docs/production-deploy-guide.md) 与 [ADR-24](docs/adr/ADR-24-production-deployment.md)。
+
 ---
 
 ## 1. 项目简介
