@@ -64,6 +64,10 @@ spring:
     username: root
     password: rag_root_2026
     driver-class-name: com.mysql.cj.jdbc.Driver
+    # P29/D6：连接获取快速失败，避免 MySQL 断连时 readiness 被池等待拖住
+    hikari:
+      connection-timeout: ${SPRING_DATASOURCE_CONNECTION_TIMEOUT:2000}
+      validation-timeout: 1000
   # ---------- Redis（契约：localhost:16379，密码 ragredis2026） ----------
   data:
     redis:

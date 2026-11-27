@@ -45,4 +45,22 @@ class RagHealthIndicatorTest {
 
         verify(prober, times(1)).probeAll();
     }
+
+    @Test
+    void hangsProbeReturnsDownWithinBudget() {
+        props.getDependency().setProbeTimeoutMs(100);
+        props.getDependency().setCacheTtlMs(0);
+        when(prober.probeAll()).thenAnswer(invocation -> {
+            Thread.sleep(2_000L);
+            return List.of(ProbeResult.up("mysql", 1, "ok"));
+        });
+        RagHealthIndicator indicator = new RagHealthIndicator(prober, props, preCheck);
+
+        long start = System.currentTimeMillis();
+        var health = indicator.health();
+
+        assertThat(health.getStatus()).isEqualTo(Status.DOWN);
+        assertThat(health.getDetails()).containsEntry("reason", "dependency probe timeout");
+        assertThat(System.currentTimeMillis() - start).isLessThan(1_500L);
+    }
 }
