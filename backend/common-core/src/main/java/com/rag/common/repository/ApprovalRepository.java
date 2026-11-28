@@ -85,4 +85,42 @@ public interface ApprovalRepository extends JpaRepository<ApprovalEntity, Long> 
                              @Param("finalAnswer") String finalAnswer,
                              @Param("errorMessage") String errorMessage,
                              @Param("errorCode") String errorCode);
+
+    /** 某用户发起的全部审批单（P30 列表，按创建时间倒序）。 */
+    List<ApprovalEntity> findByRequesterIdOrderByCreatedAtDesc(String requesterId);
+
+    /** 按状态查询审批单（P30 列表；租户过滤由 @TenantId 自动完成）。 */
+    List<ApprovalEntity> findByStatusOrderByCreatedAtDesc(String status);
+
+    /**
+     * P30：申请人撤销 PENDING 审批单（CAS，防与并发审批互相覆盖）。
+     *
+     * @param id         审批单 ID
+     * @param requesterId 申请人（仅本人可撤销）
+     * @param resolvedAt 处理时间
+     * @return 受影响行数（1=撤销成功）
+     */
+    @Modifying
+    @Transactional
+    @Query("UPDATE ApprovalEntity a SET a.status = 'CANCELLED', a.resolvedAt = :resolvedAt "
+            + "WHERE a.approvalId = :id AND a.requesterId = :requesterId AND a.status = 'PENDING'")
+    int casCancelPENDING(@Param("id") Long id,
+                         @Param("requesterId") String requesterId,
+                         @Param("resolvedAt") LocalDateTime resolvedAt);
+
+    /**
+     * P30：申请人修改 PENDING 审批单的理由/参数（仅本人、仅 PENDING）。
+     *
+     * @param id      审批单 ID
+     * @param reason  新理由
+     * @param params  新参数 JSON
+     * @return 受影响行数
+     */
+    @Modifying
+    @Transactional
+    @Query("UPDATE ApprovalEntity a SET a.reason = :reason, a.params = :params "
+            + "WHERE a.approvalId = :id AND a.status = 'PENDING'")
+    int updatePending(@Param("id") Long id,
+                      @Param("reason") String reason,
+                      @Param("params") String params);
 }

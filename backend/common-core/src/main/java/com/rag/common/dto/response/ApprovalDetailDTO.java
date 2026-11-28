@@ -23,6 +23,12 @@ public class ApprovalDetailDTO {
     /** 关联任务 ID */
     private String taskId;
 
+    /** 关联会话 ID */
+    private Long sessionId;
+
+    /** 所属租户（RBAC 跨租户校验用） */
+    private String tenantId;
+
     /** 待审批动作（工具名） */
     private String action;
 
@@ -72,6 +78,8 @@ public class ApprovalDetailDTO {
         ApprovalDetailDTO d = new ApprovalDetailDTO();
         d.setApprovalId(e.getApprovalId());
         d.setTaskId(e.getTaskId());
+        d.setSessionId(e.getSessionId());
+        d.setTenantId(e.getTenantId());
         d.setAction(e.getAction());
         d.setParams(e.getParams());
         d.setTarget(e.getTarget());

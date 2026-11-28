@@ -49,6 +49,10 @@ public class ApprovalEntity {
     @Column(name = "task_id", length = 128)
     private String taskId;
 
+    /** 关联会话 ID（P30 审批审计需要按会话串联，V19 新增列，历史行为 null） */
+    @Column(name = "session_id")
+    private Long sessionId;
+
     /** 待审批动作（= 高危工具名，如 delete_doc） */
     @Column(name = "action", length = 128, nullable = false)
     private String action;

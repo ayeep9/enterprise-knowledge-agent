@@ -15,6 +15,15 @@ public class ApprovalDTO {
     /** 审批单 ID */
     private Long approvalId;
 
+    /** 关联任务 ID（traceId） */
+    private String taskId;
+
+    /** 关联会话 ID */
+    private Long sessionId;
+
+    /** 所属租户 */
+    private String tenantId;
+
     /** 待审批动作（工具名） */
     private String action;
 
@@ -45,6 +54,9 @@ public class ApprovalDTO {
     public static ApprovalDTO from(ApprovalEntity e) {
         ApprovalDTO d = new ApprovalDTO();
         d.setApprovalId(e.getApprovalId());
+        d.setTaskId(e.getTaskId());
+        d.setSessionId(e.getSessionId());
+        d.setTenantId(e.getTenantId());
         d.setAction(e.getAction());
         d.setParams(e.getParams());
         d.setTarget(e.getTarget());
