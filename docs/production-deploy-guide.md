@@ -136,10 +136,19 @@ pwsh deploy/scripts/restore.ps1 -Env prod -BackupPath backups/p32-prod-20261127-
 # 只恢复并拉起部分服务（演练/单库恢复）
 pwsh deploy/scripts/restore.ps1 -Env prod -BackupPath backups/p32-prod-20261127-120000 -Force -Services rag-mysql
 
+# 多个服务：逗号分隔（-File 外部调用）或数组（进程内调用）都可以
+pwsh deploy/scripts/restore.ps1 -Env prod -BackupPath backups/p32-prod-20261127-120000 -Force -Services rag-mysql,rag-redis
+& ./deploy/scripts/restore.ps1 -Env prod -BackupPath backups/p32-prod-20261127-120000 -Force -Services @("rag-mysql", "rag-redis")
+
+# 先预览将启动哪些服务（DryRun 只校验 manifest 并打印，不动容器）
+pwsh deploy/scripts/restore.ps1 -Env prod -BackupPath backups/p32-prod-20261127-120000 -DryRun -Services rag-mysql,rag-redis
+
 # 重置（默认删卷；-KeepData 保留数据；-DryRun 预览）
 pwsh deploy/scripts/reset-env.ps1 -Env dev -DryRun
 pwsh deploy/scripts/reset-env.ps1 -Env dev -KeepData
 ```
+
+`-Services` 会按逗号拆分并去掉空白项，两种调用形态等价；不传则启动全栈。`DryRun` 输出里的 `services=` 就是最终传给 `docker compose up -d` 的列表。
 
 ## 9. 日志采集
 

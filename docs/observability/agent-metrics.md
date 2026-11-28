@@ -41,11 +41,12 @@
 |---|---|---|---|---|---|
 | 1 | `rag.agent.run` | `rag_agent_run_total` | Counter | `engine_mode`, `mode`, `outcome`, `application`, `component` | 引擎调用总量；`outcome` = `success` / `failure`；`mode` = 当前 `rag.agent.engine-mode` 配置值 |
 | 2 | `rag.agent.run.duration` | `rag_agent_run_duration_seconds` (+`_bucket`/`_count`/`_sum`) | Timer / Histogram | `engine_mode`, `mode`, `application`, `component` | 引擎端到端耗时；`percentiles-histogram=true`，桶由 Micrometer 默认 SLA 生成，供 `histogram_quantile` 计算 P95 |
-| 3 | `rag.agent.tool.calls` | `rag_agent_tool_calls_total` | Counter | `tool_name`, `engine_mode`, `outcome` | 工具调用次数（`Tool#execute` 级，按实现类 `name()` 归并） |
-| 4 | `rag.agent.tool.duration` | `rag_agent_tool_duration_seconds` | Timer / Histogram | `tool_name`, `engine_mode` | 工具执行耗时 |
-| 5 | `rag.agent.approval` | `rag_agent_approval_total` | Counter | `approval_status` | HITL 审批流转：`created` / `approved` / `rejected` / `error` |
-| 6 | `rag.agent.snapshot` | `rag_agent_snapshot_total` | Counter | `snapshot_status` | 快照生命周期：`pending` / `resumed` / `rejected`（仅 CAS 成功时计数，避免重复统计） |
-| 7 | `rag.agent.engine.switch` | `rag_agent_engine_switch_total` | Counter | `from_engine`, `to_engine` | 引擎切换次数；由服务端观测到的**实际执行引擎**变化触发（Nacos 热切换后首个请求即留痕） |
+| 3 | `rag.agent.tool.calls` | `rag_agent_tool_calls_total` | Counter | `tool_name`, `engine_mode`, `tenant`, `space`, `outcome` | 工具调用次数（`Tool#execute` 级，按实现类 `name()` 归并） |
+| 4 | `rag.agent.tool.duration` | `rag_agent_tool_duration_seconds` | Timer / Histogram | `tool_name`, `engine_mode`, `tenant`, `space` | 工具执行耗时 |
+| 5 | `rag.agent.tool.errors` | `rag_agent_tool_errors_total` | Counter | `tool_name`, `engine_mode`, `tenant`, `space`, `error_type` | 工具失败次数，`error_type` 取异常类简名 |
+| 6 | `rag.agent.approval` | `rag_agent_approval_total` | Counter | `approval_status` | HITL 审批流转：`created` / `approved` / `rejected` / `error` |
+| 7 | `rag.agent.snapshot` | `rag_agent_snapshot_total` | Counter | `snapshot_status` | 快照生命周期：`pending` / `resumed` / `rejected`（仅 CAS 成功时计数，避免重复统计） |
+| 8 | `rag.agent.engine.switch` | `rag_agent_engine_switch_total` | Counter | `from_engine`, `to_engine` | 引擎切换次数；由服务端观测到的**实际执行引擎**变化触发（Nacos 热切换后首个请求即留痕） |
 
 公共标签：`application`（`spring.application.name`：gateway 进程为 `rag-gateway`，独立 agent 进程为 `rag-agent`）、`component=agent-engine`。
 
@@ -57,6 +58,8 @@
 | `mode` | `spring-ai-alibaba`, `self-built` | 配置期望引擎（`rag.agent.engine-mode`），用于对比「配置意图 vs 实际执行」 |
 | `outcome` | `success`, `failure`, `error` | `error` 仅用于审批/工具切面捕获异常 |
 | `tool_name` | `delete_doc`, `knowledge_retrieval`, `weather` … | 取自 `Tool#name()`，取不到时退化为实现类简名 |
+| `space` | `kb-xxx`, `unknown` | 知识空间：工具入参显式字段 → 请求头 `X-Kb-Id`（MDC）→ `docId` 反查 `documents.kb_id` → 可见文档同属一个 kb → `unknown`；解析失败不阻断工具调用 |
+| `error_type` | 异常类简名，如 `ToolExecutionException` | 仅 `rag.agent.tool.errors` 使用 |
 | `approval_status` | `created`, `approved`, `rejected`, `error` | 对应 `HumanApprovalService.createRequest/approve/reject` |
 | `snapshot_status` | `pending`, `resumed`, `rejected` | 对应 `AgentSnapshotService.savePending/markResumed/markRejected` |
 

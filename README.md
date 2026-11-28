@@ -103,6 +103,7 @@ query -> 缓存(L1 Caffeine / L2 Redis) -> 向量召回 + BM25 召回
 - SSE 使用 `meta/chunk/tool_call/tool_result/completion/error` 六类基础事件，带 `seq`、`traceId`，分片做节流合并；客户端断开后取消上游推理，避免继续消耗模型。打开 `ai.agent.stream.tool-detail-enabled` 后会额外下发 `tool_detail`（工具名、入参/出参摘要、耗时），默认关闭以免放大前端流量。
 - 高危工具命中后，`HighRiskApprovalCoordinator` 把状态切到 `WAITING_APPROVAL`，写入审批单和 `rag_agent_snapshot` 快照。审批通过后用快照续跑，审批被拒则把任务置失败并记录原因。审批单用 `@Version` 乐观锁 + 状态 CAS，重复审批返回 `3003`。
 - 审批单支持创建、列表、修改、撤销和回调；审批、驳回、回调走 RBAC 切面（平台/租户管理员），跨租户访问返回 403。每次状态流转写 `approval_audit`，记录操作人、前后状态、`sessionId` 和 `traceId`，审计失败只告警、不阻断审批。
+- 工具调用指标（`rag_agent_tool_calls_total` / `rag_agent_tool_duration_seconds` / `rag_agent_tool_errors_total`）带 `tool_name`、`engine_mode`、`tenant`、`space` 标签。`space` 依次取工具入参、请求头 `X-Kb-Id`（写入 MDC）、`docId` 反查 `kb_id`；都取不到记 `unknown`，不影响工具执行。
 - 服务停机时先拒绝新请求，再给活跃 SSE 推 `finishReason=server_shutdown`，然后停 MQ 消费者、线程池、注销 Nacos，最后限时退出。
 
 ### 权限、租户与脱敏
@@ -279,6 +280,7 @@ pwsh -File scripts/e2e-agent-engine.ps1 -Engine self-built -SkipDemo
 - 慢查询池按“归一化 query”标记，第一次慢请求仍在正常池执行，第二次同 query 才进慢池；不是按 SQL 执行计划自动分类。
 - prod 全栈编排和脚本已经提供，但受开发机 7.6 GiB 内存限制，没有在单机上完整跑过 prod 全部服务；镜像构建链和探针逻辑是在 dev 环境验证的。
 - 审批快照目前只落终态，没有定时清理；数据量上来后需要补归档任务。
+- 工具指标的 `space` 依赖请求头 `X-Kb-Id` 或 `docId` 反查；不经空间上下文直接调工具时只能记 `unknown`，不会猜。
 - Windows 没有真正的 SIGTERM，容器内靠 JVM shutdown hook，开发机用 `POST /api/ops/deploy/drain` 模拟同一套停机流程。
 
 ## 文档

@@ -154,3 +154,27 @@ prod 全栈没有在这台 7.6 GiB 的机器上完整跑过。三个业务服务
 - Nacos 监听用 `NacosConfigManager#getConfigService().addListener`，在 `ApplicationReadyEvent` 之后注册，启动时先拉一份全文做基线，之后按内容比较。开源 Nacos 的监听回调不带操作账号，所以 `operator` 记的是 `nacos-listener`，不是真实发布人；要拿真实账号需要带鉴权的 Nacos 或从发布通道透传。`tenant_scope` 固定 `GLOBAL`，因为网关配置是集群级，不应该伪装成租户级。
 - 配置 diff 是 YAML 压平后的键级比较，解析失败退化为 `ALL`，不抛异常。复杂锚点、多文档 YAML 不在覆盖范围内，这种配置会记成整体变更。
 - V19 迁移新增 `approval_audit`、`nacos_config_audit`，给 `approvals` 加 `session_id`。回滚时先停新功能开关，再按 V19 的反向 SQL 删表/删列；存量审批单的 `session_id` 为空，历史记录不补。
+
+## T03 三个缺陷的根因与取舍（P31）
+
+T03 复测报了三个缺陷：审批/审计的 `session_id` 为空、工具指标 `space` 恒为 `unknown`、恢复脚本 `-Services` 逗号传参解析异常。三个都不是“功能没写”，而是链路上少传了一段上下文，修的时候尽量只补上下文，不改行为。
+
+### session_id 丢失：SpringAI 高危路径漏传
+
+- 根因在 `HighRiskApprovalCoordinator.suspend`：方法签名里有 `sessionId`，也写进了 `AgentContext`，但创建审批单时调的是 6 参 `createRequest`，`sessionId` 没带过去。自研 `MainAgent` 路径一直是 7 参，所以这个问题只在 SpringAI 引擎命中高危工具时出现。
+- 修复就是补一个参数，不新增字段、不改审批状态机。审计表的 `session_id` 是网关在状态流转时从审批单上读的，审批单补上之后审计自然有值；历史空值不回溯补齐，避免把“当时确实没有会话”的记录伪造成有会话。
+- 测试改的是 mock 的 `verify`：断言 `createRequest` 第 2 参为 `9L`，防止以后又退化成 6 参。
+
+### space 恒为 unknown：工具入参里根本没有空间
+
+- P30 的 `space` 只从工具入参取 `spaceId`/`kbId`。实际工具只有 `DateCalcTool` 和 `DocumentMetaTool`，前者没有空间概念，后者只收 `docId`，所以线上 tag 全是 `unknown`，Grafana 按空间筛不出来。
+- 修复没有往 toolkit 里塞业务查询，而是把“解析空间”放回 agent-service：`ToolSpaceResolver` 依次看入参显式字段、请求头 `X-Kb-Id` 写入的 MDC、`docId` 反查 `documents.kb_id`、可见文档集合（只有全部同一个 kb 才采用），最后兜底 `unknown`。toolkit 只把入参原样透传给 `ToolMetricsSink`，不依赖 `DocumentRepository`，依赖方向没有反转。
+- 代价：`docId` 反查是一次主键查询，走的是同一进程的 `DocumentRepository`；高频工具调用会多一次 DB 读。当前工具调用量不大，先不引入缓存；如果后面 QPS 上来，再加一个短 TTL 的本地缓存即可。
+- 请求头到 MDC 的传递用了一个 `SpaceMdcFilter`（`X-Kb-Id`），remote 模式则在内部请求体里带 `kbId`，由 agent 的流式线程写入 MDC 并在 `finally` 清理。线程池复用，不清理会串味。
+- 边界：不经过空间上下文的调用（直连工具、独立审批）仍然是 `unknown`；`__visibleDocIds` 跨空间时也记 `unknown`，不猜一个“主空间”。
+
+### restore 脚本逗号传参：PowerShell 的两种调用形态
+
+- `pwsh -File restore.ps1 -Services a,b` 时，逗号参数会作为一个字符串 `"a,b"` 进入 `[string[]]`，再 splat 给 `docker compose up -d` 就变成单个非法服务名；进程内 `& ./restore.ps1 -Services @("a","b")` 则是正常数组。原脚本只覆盖了后者。
+- 修复是在参数入口统一归一化：按逗号拆分、`Trim`、去空项，两种调用形态都得到干净的 `string[]`；不传时仍是空数组，行为不变。`DryRun` 会把解析后的服务名打出来，方便先验证再执行。
+- 没有用 `$MyInvocation` 判断调用形态：`-File` 和 `&` 的 `$MyInvocation` 差异不稳定，按内容归一化更简单，也更容易测。
