@@ -129,8 +129,27 @@ public class HumanApprovalService {
      */
     public ApprovalEntity createRequest(String taskId, String requesterId, String action,
                                        Map<String, Object> params, String target, String reason) {
+        return createRequest(taskId, null, requesterId, action, params, target, reason);
+    }
+
+    /**
+     * P30：创建审批单（带会话 ID）。工具调用审批与人工复核共用此入口。
+     *
+     * @param taskId     关联任务 ID（= traceId）
+     * @param sessionId  关联会话 ID（可空）
+     * @param requesterId 申请人
+     * @param action     动作/工具名
+     * @param params     参数
+     * @param target     操作目标
+     * @param reason     申请理由
+     * @return 已落库审批单
+     */
+    public ApprovalEntity createRequest(String taskId, Long sessionId, String requesterId,
+                                       String action, Map<String, Object> params,
+                                       String target, String reason) {
         ApprovalEntity e = new ApprovalEntity();
         e.setTaskId(taskId);
+        e.setSessionId(sessionId);
         e.setRequesterId(requesterId);
         e.setAction(action);
         try {
@@ -156,6 +175,78 @@ public class HumanApprovalService {
      */
     public List<ApprovalEntity> listPending(String userId) {
         return repo.findByRequesterIdAndStatusOrderByCreatedAtDesc(userId, "PENDING");
+    }
+
+    /**
+     * P30：按申请人 + 状态筛选审批单（status 为空表示全部）。
+     *
+     * @param userId 申请人
+     * @param status 状态（可空）
+     * @return 审批单列表（创建时间倒序）
+     */
+    public List<ApprovalEntity> list(String userId, String status) {
+        if (status == null || status.isBlank()) {
+            return repo.findByRequesterIdOrderByCreatedAtDesc(userId);
+        }
+        return repo.findByRequesterIdAndStatusOrderByCreatedAtDesc(userId, status.trim().toUpperCase());
+    }
+
+    /**
+     * P30：申请人修改 PENDING 审批单的理由/参数。
+     *
+     * @param approvalId 审批单 ID
+     * @param requesterId 操作人（仅本人）
+     * @param reason     新理由（可空）
+     * @param params     新参数（可空）
+     * @return 修改后的审批单
+     */
+    public ApprovalEntity updatePending(Long approvalId, String requesterId, String reason,
+                                        Map<String, Object> params) {
+        ApprovalEntity e = mustGet(approvalId);
+        if (!requesterId.equals(e.getRequesterId())) {
+            throw new BizException(ErrorCode.FORBIDDEN, "仅申请人可修改审批单: " + approvalId);
+        }
+        if (!"PENDING".equals(e.getStatus())) {
+            throw new BizException(ErrorCode.APPROVAL_STATE_CHANGED, "审批单当前状态: " + e.getStatus());
+        }
+        String newReason = reason == null || reason.isBlank() ? e.getReason() : reason;
+        String newParams = e.getParams();
+        if (params != null) {
+            try {
+                newParams = mapper.writeValueAsString(params);
+            } catch (Exception ex) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "参数序列化失败: " + ex.getMessage());
+            }
+        }
+        int updated = repo.updatePending(approvalId, newReason, newParams);
+        if (updated == 0) {
+            throw new BizException(ErrorCode.APPROVAL_STATE_CHANGED, "审批单状态已变化: " + approvalId);
+        }
+        e.setReason(newReason);
+        e.setParams(newParams);
+        log.info("[HumanApprovalService] 审批单已修改 id={}, requester={}", approvalId, requesterId);
+        return e;
+    }
+
+    /**
+     * P30：申请人撤销 PENDING 审批单（CAS 置 CANCELLED，不执行高危工具）。
+     *
+     * @param approvalId 审批单 ID
+     * @param requesterId 申请人
+     * @return 撤销后的审批单
+     */
+    public ApprovalEntity cancel(Long approvalId, String requesterId) {
+        int cancelled = repo.casCancelPENDING(approvalId, requesterId, LocalDateTime.now());
+        if (cancelled == 0) {
+            ApprovalEntity e = mustGet(approvalId);
+            if (!requesterId.equals(e.getRequesterId())) {
+                throw new BizException(ErrorCode.FORBIDDEN, "仅申请人可撤销审批单: " + approvalId);
+            }
+            throw new BizException(ErrorCode.APPROVAL_STATE_CHANGED, "审批单当前状态: " + e.getStatus());
+        }
+        ApprovalEntity e = mustGet(approvalId);
+        log.info("[HumanApprovalService] 审批单已撤销 id={}, requester={}", approvalId, requesterId);
+        return e;
     }
 
     /**

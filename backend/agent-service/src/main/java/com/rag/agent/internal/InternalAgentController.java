@@ -8,12 +8,16 @@ import com.rag.common.config.LlmProperties;
 import com.rag.common.dto.response.ApprovalDTO;
 import com.rag.common.dto.response.ApprovalDetailDTO;
 import com.rag.common.sse.StreamEventType;
+import com.rag.common.sse.ToolDetailFrames;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -51,6 +55,10 @@ public class InternalAgentController {
     private final HumanApprovalService approvalService;
     /** P4-2：Seata 演示服务（rag.seata.enabled=true 才装配，否则为空） */
     private final ObjectProvider<SeataDemoService> seataDemo;
+
+    /** P30：工具明细帧开关（默认关，与 gateway 同键，Nacos 热刷新）。 */
+    @Value("${ai.agent.stream.tool-detail-enabled:false}")
+    private boolean toolDetailEnabled;
     /** P5-C：LLM 配置（llm.stream.enabled 开关） */
     private final LlmProperties llmProps;
     /** P5-A：内部流式产出线程池（agent 跑 MainAgent 后按事件推给 gateway，不阻塞请求线程） */
@@ -111,11 +119,14 @@ public class InternalAgentController {
                 MainAgent.MainAgentResult result = holder[0];
                 // 1) step 轨迹
                 if (result.steps() != null) {
+                    Map<String, Map<String, Object>> pending = new LinkedHashMap<>();
                     for (var s : result.steps()) {
                         Map<String, Object> ev = new LinkedHashMap<>();
                         ev.put("type", s.type());
                         ev.put("detail", s.detail());
                         emitter.send(SseEmitter.event().name(StreamEventType.STEP.eventName()).data(ev));
+                        // P30：开关开启时补发工具明细帧（关闭时协议与旧版一致）
+                        emitToolDetail(emitter, s.type(), s.detail(), pending);
                     }
                 }
                 // 2) delta 增量
@@ -148,6 +159,23 @@ public class InternalAgentController {
             }
         });
         return emitter;
+    }
+
+    /** P30：按开关补发 tool_detail；非工具 step 或配对缺失时静默跳过。 */
+    private void emitToolDetail(SseEmitter emitter, String type, Map<String, Object> detail,
+                                Map<String, Map<String, Object>> pending) {
+        if (!toolDetailEnabled || detail == null) {
+            return;
+        }
+        Map<String, Object> frame = ToolDetailFrames.frame(type, detail, pending);
+        if (frame == null) {
+            return;
+        }
+        try {
+            emitter.send(SseEmitter.event().name(ToolDetailFrames.EVENT_NAME).data(frame));
+        } catch (Exception ex) {
+            log.debug("[InternalAgent] tool_detail 发送失败（连接可能已断开）: {}", ex.getMessage());
+        }
     }
 
     /** 远程主代理编排：traceId/sessionId/userId/message/visibleDocIds → MainAgentResult。 */
@@ -204,6 +232,41 @@ public class InternalAgentController {
                                                       @RequestParam("reason") String reason) {
         log.info("[InternalAgent] /internal/approval/{}/reject by={}", approvalId, approver);
         return approvalService.reject(approvalId, approver, reason);
+    }
+
+    /** P30：远程创建审批单（工具调用审批/人工复核）。 */
+    @PostMapping("/approval")
+    public ApprovalDetailDTO create(@RequestParam("userId") String userId,
+                                    @RequestParam(value = "traceId", required = false) String traceId,
+                                    @RequestBody com.rag.common.dto.request.ApprovalCreateRequest req) {
+        com.rag.common.entity.ApprovalEntity e = approvalService.createRequest(
+                traceId == null || traceId.isBlank() ? "manual-" + System.nanoTime() : traceId,
+                req.getSessionId(), userId, req.getAction(), req.getParams(), req.getTarget(), req.getReason());
+        log.info("[InternalAgent] /internal/approval 创建 id={} by={}", e.getApprovalId(), userId);
+        return ApprovalDetailDTO.from(e);
+    }
+
+    /** P30：远程列表（按申请人 + 状态）。 */
+    @GetMapping("/approval/list")
+    public List<ApprovalDTO> list(@RequestParam("userId") String userId,
+                                  @RequestParam(value = "status", required = false) String status) {
+        return approvalService.list(userId, status).stream().map(ApprovalDTO::from).toList();
+    }
+
+    /** P30：远程修改 PENDING 审批单。 */
+    @PutMapping("/approval/{id}")
+    public ApprovalDetailDTO update(@PathVariable("id") Long approvalId,
+                                    @RequestParam("userId") String userId,
+                                    @RequestBody com.rag.common.dto.request.ApprovalUpdateRequest req) {
+        return ApprovalDetailDTO.from(
+                approvalService.updatePending(approvalId, userId, req.getReason(), req.getParams()));
+    }
+
+    /** P30：远程撤销 PENDING 审批单。 */
+    @DeleteMapping("/approval/{id}")
+    public ApprovalDetailDTO cancel(@PathVariable("id") Long approvalId,
+                                    @RequestParam("userId") String userId) {
+        return ApprovalDetailDTO.from(approvalService.cancel(approvalId, userId));
     }
 
     /**

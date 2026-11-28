@@ -79,6 +79,36 @@ class AgentMetricsServiceTest {
     }
 
     @Test
+    @DisplayName("P30 工具埋点：space 维度落盘，失败单独累计错误类型")
+    void recordsToolSpaceAndErrorType() {
+        service.recordTool("knowledge_retrieval", AgentEngineSettingsNames.SPRING_AI, "kb-9", false, 15L);
+        service.recordToolError("knowledge_retrieval", AgentEngineSettingsNames.SPRING_AI, "kb-9",
+                "TimeoutException");
+
+        assertThat(registry.get("rag.agent.tool.calls")
+                .tag("tool-name", "knowledge_retrieval")
+                .tag("space", "kb-9")
+                .tag("outcome", "failure")
+                .counter().count()).isEqualTo(1.0d);
+        assertThat(registry.get("rag.agent.tool.errors")
+                .tag("tool-name", "knowledge_retrieval")
+                .tag("space", "kb-9")
+                .tag("error-type", "TimeoutException")
+                .counter().count()).isEqualTo(1.0d);
+    }
+
+    @Test
+    @DisplayName("P30 工具埋点：旧 4 参入口 space 归一为 unknown，不破坏既有调用")
+    void legacyRecordToolUsesUnknownSpace() {
+        service.recordTool("delete_doc", AgentEngineSettingsNames.SELF_BUILT, true, 10L);
+
+        assertThat(registry.get("rag.agent.tool.calls")
+                .tag("tool-name", "delete_doc")
+                .tag("space", "unknown")
+                .counter().count()).isEqualTo(1.0d);
+    }
+
+    @Test
     @DisplayName("开关关闭：不注册任何 meter、窗口为空（零埋点）")
     void disabledProducesNoMeters() {
         when(settings.enabled()).thenReturn(false);

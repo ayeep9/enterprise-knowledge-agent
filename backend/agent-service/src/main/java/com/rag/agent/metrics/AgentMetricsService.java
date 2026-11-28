@@ -53,6 +53,9 @@ public class AgentMetricsService {
     /** 工具耗时直方图：rag_agent_tool_duration_seconds{tool_name,engine_mode}。 */
     public static final String METRIC_TOOL_DURATION = "rag.agent.tool.duration";
 
+    /** P30 工具错误计数：rag_agent_tool_error_total{tool_name,engine_mode,tenant,space,error_type}。 */
+    public static final String METRIC_TOOL_ERRORS = "rag.agent.tool.errors";
+
     /** 审批计数：rag_agent_approval_total{approval_status}。 */
     public static final String METRIC_APPROVAL = "rag.agent.approval";
 
@@ -73,6 +76,12 @@ public class AgentMetricsService {
 
     /** P30 租户标签：所有 P27 指标自动带上 tenant_id，按租户分桶。 */
     public static final String TAG_TENANT = "tenant";
+
+    /** P30 空间标签：知识库空间（工具入参里取 spaceId/kbId，缺失为 unknown）。 */
+    public static final String TAG_SPACE = "space";
+
+    /** P30 错误类型标签。 */
+    public static final String TAG_ERROR_TYPE = "error-type";
 
     /** 单引擎窗口样本上限（防内存膨胀；超出丢最旧）。 */
     private static final int MAX_WINDOW_SAMPLES = 5000;
@@ -135,31 +144,71 @@ public class AgentMetricsService {
     }
 
     /**
-     * 记录一次工具调用。
+     * 记录一次工具调用（P30：带空间维度）。
      *
      * @param toolName  工具名（Tool#name）
      * @param engine    当前引擎（来自 MDC，未知时 unknown）
+     * @param spaceId   知识库空间（未知时 unknown）
      * @param success   是否成功
      * @param latencyMs 耗时（毫秒）
      */
-    public void recordTool(String toolName, String engine, boolean success, long latencyMs) {
+    public void recordTool(String toolName, String engine, String spaceId, boolean success, long latencyMs) {
         if (!enabled()) {
             return;
         }
         String tool = toolName == null || toolName.isBlank() ? "unknown" : toolName;
         String e = engine(engine);
+        String space = space(spaceId);
         long ms = Math.max(0L, latencyMs);
         MeterRegistry registry = registry();
         if (registry != null) {
             try {
                 registry.counter(METRIC_TOOL_CALLS, TAG_TOOL_NAME, tool, TAG_ENGINE_MODE, e,
-                        "outcome", outcome(success), TAG_TENANT, tenant()).increment();
-                registry.timer(METRIC_TOOL_DURATION, TAG_TOOL_NAME, tool, TAG_ENGINE_MODE, e, TAG_TENANT, tenant())
-                        .record(ms, TimeUnit.MILLISECONDS);
+                        "outcome", outcome(success), TAG_TENANT, tenant(), TAG_SPACE, space).increment();
+                registry.timer(METRIC_TOOL_DURATION, TAG_TOOL_NAME, tool, TAG_ENGINE_MODE, e,
+                        TAG_TENANT, tenant(), TAG_SPACE, space).record(ms, TimeUnit.MILLISECONDS);
             } catch (RuntimeException ex) {
                 log.debug("[AgentMetrics] 记录工具指标失败: {}", ex.getMessage());
             }
         }
+    }
+
+    /**
+     * 记录一次工具调用失败的错误类型（P30：按工具/引擎/租户/空间/错误类型分桶）。
+     *
+     * @param toolName  工具名
+     * @param engine    实际引擎
+     * @param spaceId   知识库空间
+     * @param errorType 错误类型（ToolErrorType#code 等）
+     */
+    public void recordToolError(String toolName, String engine, String spaceId, String errorType) {
+        if (!enabled()) {
+            return;
+        }
+        String tool = toolName == null || toolName.isBlank() ? "unknown" : toolName;
+        String type = errorType == null || errorType.isBlank() ? "unknown" : errorType;
+        MeterRegistry registry = registry();
+        if (registry == null) {
+            return;
+        }
+        try {
+            registry.counter(METRIC_TOOL_ERRORS, TAG_TOOL_NAME, tool, TAG_ENGINE_MODE, engine(engine),
+                    TAG_ERROR_TYPE, type, TAG_TENANT, tenant(), TAG_SPACE, space(spaceId)).increment();
+        } catch (RuntimeException ex) {
+            log.debug("[AgentMetrics] 记录工具错误指标失败: {}", ex.getMessage());
+        }
+    }
+
+    /**
+     * 记录一次工具调用（旧签名，等价于空间 unknown）。
+     *
+     * @param toolName  工具名
+     * @param engine    当前引擎
+     * @param success   是否成功
+     * @param latencyMs 耗时（毫秒）
+     */
+    public void recordTool(String toolName, String engine, boolean success, long latencyMs) {
+        recordTool(toolName, engine, "unknown", success, latencyMs);
     }
 
     /**
@@ -339,6 +388,11 @@ public class AgentMetricsService {
 
     /** 引擎名规范化（空值统一 unknown）。 */
     private static String engine(String raw) {
+        return raw == null || raw.isBlank() ? "unknown" : raw;
+    }
+
+    /** 空间名规范化（空值统一 unknown）。 */
+    private static String space(String raw) {
         return raw == null || raw.isBlank() ? "unknown" : raw;
     }
 

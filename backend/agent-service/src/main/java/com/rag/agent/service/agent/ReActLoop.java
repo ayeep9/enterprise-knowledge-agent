@@ -178,6 +178,7 @@ public class ReActLoop {
                                 "tool", tc.name(), "input", input)));
 
                         String output;
+                        long toolStart = System.nanoTime();
                         if (tool == null) {
                             output = "未知工具：" + tc.name();
                         } else {
@@ -193,10 +194,14 @@ public class ReActLoop {
                                 output = "工具执行异常：" + e.getMessage();
                             }
                         }
+                        long toolCostMs = (System.nanoTime() - toolStart) / 1_000_000L;
                         output = truncator.truncateToolOutput(output);
-                        steps.add(new ReActStep("TOOL_RESULT", Map.of(
-                                "tool", tc.name(),
-                                "outputSummary", output.length() > 200 ? output.substring(0, 200) + "…" : output)));
+                        // P30：TOOL_RESULT 携带真实耗时，SSE tool_detail 帧直接复用
+                        Map<String, Object> resultDetail = new LinkedHashMap<>();
+                        resultDetail.put("tool", tc.name());
+                        resultDetail.put("outputSummary", output.length() > 200 ? output.substring(0, 200) + "…" : output);
+                        resultDetail.put("latencyMs", toolCostMs);
+                        steps.add(new ReActStep("TOOL_RESULT", resultDetail));
                         // tool 结果回灌
                         messages.add(new ModelGateway.RichMessage("tool", output,
                                 tc.id(), tc.name(), null));

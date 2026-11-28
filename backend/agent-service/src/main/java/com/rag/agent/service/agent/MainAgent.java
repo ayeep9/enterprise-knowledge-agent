@@ -265,7 +265,7 @@ public class MainAgent {
         // 3) RUNNING → TOOL_WAIT → WAITING_APPROVAL
         stateMachine.transition(ctx, AgentState.TOOL_WAIT);
         ApprovalEntity approval = approvalService.createRequest(
-                ctx.getTaskId(), ctx.getUserId(), "delete_doc",
+                ctx.getTaskId(), ctx.getSessionId(), ctx.getUserId(), "delete_doc",
                 Map.of("docId", docId),
                 "doc#" + docId,
                 reason);

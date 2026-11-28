@@ -105,13 +105,26 @@ public class AgentMetricsAspect {
         String toolName = toolName(pjp);
         traceTags.tag(AgentTraceTags.KEY_TOOL_NAME, toolName);
         String engine = currentEngine();
+        String space = spaceOf(pjp);
+        String inputSummary = summarize(argsOf(pjp));
         long start = System.nanoTime();
         try {
             Object result = pjp.proceed();
-            metrics.recordTool(toolName, engine, true, elapsedMs(start));
+            long cost = elapsedMs(start);
+            metrics.recordTool(toolName, engine, space, true, cost);
+            log.info("[ToolDetail] tool={} engine={} tenant={} space={} ok=true cost={}ms input={} output={}",
+                    toolName, engine, AgentMetricsService.tenant(), space, cost,
+                    inputSummary, summarize(result));
             return result;
         } catch (Throwable t) {
-            metrics.recordTool(toolName, engine, false, elapsedMs(start));
+            long cost = elapsedMs(start);
+            String errorType = t.getClass().getSimpleName();
+            metrics.recordTool(toolName, engine, space, false, cost);
+            metrics.recordToolError(toolName, engine, space, errorType);
+            log.warn("[ToolDetail] tool={} engine={} tenant={} space={} ok=false cost={}ms errorType={} "
+                            + "message={} input={}",
+                    toolName, engine, AgentMetricsService.tenant(), space, cost, errorType,
+                    summarize(t.getMessage()), inputSummary);
             throw t;
         } finally {
             traceTags.clear(AgentTraceTags.KEY_TOOL_NAME);
@@ -286,6 +299,33 @@ public class AgentMetricsAspect {
     private String currentEngine() {
         String engine = MDC.get(AgentTraceTags.KEY_ENGINE_MODE);
         return engine == null || engine.isBlank() ? plannedEngine(engineSettings.engineMode()) : engine;
+    }
+
+    /** 取工具入参 Map（Tool#execute(Map) 的唯一实参）。 */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> argsOf(ProceedingJoinPoint pjp) {
+        Object[] args = pjp.getArgs();
+        return args != null && args.length > 0 && args[0] instanceof Map<?, ?> map
+                ? (Map<String, Object>) map : Map.of();
+    }
+
+    /** 从入参提取空间维度（spaceId / kbId，缺失为 unknown）。 */
+    private String spaceOf(ProceedingJoinPoint pjp) {
+        Map<String, Object> args = argsOf(pjp);
+        Object space = args.get("spaceId");
+        if (space == null || space.toString().isBlank()) {
+            space = args.get("kbId");
+        }
+        return space == null || space.toString().isBlank() ? "unknown" : space.toString().trim();
+    }
+
+    /** 入参/出参摘要（单行、截断，避免日志膨胀与换行注入）。 */
+    private static String summarize(Object value) {
+        if (value == null) {
+            return "null";
+        }
+        String text = String.valueOf(value).replaceAll("\\s+", " ");
+        return text.length() <= 300 ? text : text.substring(0, 300) + "...";
     }
 
     /** 纳秒差转毫秒。 */
