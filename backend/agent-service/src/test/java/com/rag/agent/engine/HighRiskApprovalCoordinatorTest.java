@@ -56,7 +56,7 @@ class HighRiskApprovalCoordinatorTest {
         approval.setTaskId("t1");
         approval.setAction("delete_doc");
         approval.setStatus("PENDING");
-        when(approvalService.createRequest(anyString(), anyString(), anyString(), any(), anyString(), anyString()))
+        when(approvalService.createRequest(anyString(), any(), anyString(), anyString(), any(), anyString(), anyString()))
                 .thenReturn(approval);
     }
 
@@ -67,7 +67,7 @@ class HighRiskApprovalCoordinatorTest {
 
         assertTrue(r.reply().contains("高危操作解析失败"), r.reply());
         assertNull(r.approvalId());
-        verify(approvalService, never()).createRequest(anyString(), anyString(), anyString(), any(), anyString(), anyString());
+        verify(approvalService, never()).createRequest(anyString(), any(), anyString(), anyString(), any(), anyString(), anyString());
         verify(snapshotService, never()).savePending(anyString(), any(), anyString(), anyString(), anyString(),
                 anyList(), anyString(), any(), any());
     }
@@ -91,7 +91,7 @@ class HighRiskApprovalCoordinatorTest {
         assertEquals("HIGH_RISK", last.getIntent());
         assertEquals("alice", last.getUserId());
 
-        verify(approvalService).createRequest(eq("t1"), eq("alice"), eq("delete_doc"),
+        verify(approvalService).createRequest(eq("t1"), eq(9L), eq("alice"), eq("delete_doc"),
                 any(), eq("doc#12"), contains("删除文档 12"));
 
         @SuppressWarnings("unchecked")
@@ -109,7 +109,7 @@ class HighRiskApprovalCoordinatorTest {
                 Set.of(), "spring-ai-alibaba");
 
         assertEquals(55L, r.approvalId());
-        verify(approvalService).createRequest(eq("t1"), eq("alice"), eq("delete_doc"),
+        verify(approvalService).createRequest(eq("t1"), eq(9L), eq("alice"), eq("delete_doc"),
                 any(), eq("doc#12"), contains("未找到 docId=12"));
     }
 
