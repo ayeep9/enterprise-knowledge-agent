@@ -9,6 +9,7 @@ import com.rag.agent.toolkit.invoke.ToolPermissionEvaluator;
 import com.rag.agent.toolkit.invoke.ToolRateLimiter;
 import com.rag.agent.toolkit.invoke.ToolRedactor;
 import com.rag.agent.toolkit.obs.ToolCallRecorder;
+import com.rag.common.obs.ToolMetricsSink;
 import com.rag.agent.toolkit.ratelimit.RateLimitRouter;
 import com.rag.agent.toolkit.ratelimit.RedisSlidingWindowRateLimiter;
 import com.rag.agent.toolkit.registry.ToolRegistry;
@@ -218,8 +219,9 @@ public class ToolkitConfiguration {
                                                      RateLimitRouter rateLimiter,
                                                      ToolRedactor redactor,
                                                      ToolCallRecorder recorder,
-                                                     ToolAuditService auditService) {
+                                                     ToolAuditService auditService,
+                                                     ObjectProvider<ToolMetricsSink> metricsSink) {
         return new ToolInvocationAspect(registry, properties, validator, permission, rateLimiter,
-                redactor, recorder, auditService);
+                redactor, recorder, auditService, metricsSink.getIfAvailable());
     }
 }

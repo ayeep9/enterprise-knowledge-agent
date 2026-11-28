@@ -6,11 +6,13 @@ import com.rag.agent.toolkit.error.ToolErrorType;
 import com.rag.agent.toolkit.error.ToolExecutionException;
 import com.rag.agent.toolkit.obs.ToolCallRecord;
 import com.rag.agent.toolkit.obs.ToolCallRecorder;
+import com.rag.common.obs.ToolMetricsSink;
 import com.rag.agent.toolkit.registry.ToolDescriptor;
 import com.rag.agent.toolkit.ratelimit.RateLimiter;
 import com.rag.agent.toolkit.registry.ToolExceptionMapper;
 import com.rag.agent.toolkit.registry.ToolRegistry;
 import com.rag.common.context.UserContext;
+import com.rag.common.tenant.TenantContext;
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.Around;
 import org.aspectj.lang.annotation.Aspect;
@@ -65,6 +67,9 @@ public class ToolInvocationAspect {
     /** P12 审计服务（可空：未装配时跳过审计，不影响 P11 行为）。 */
     private final ToolAuditService auditService;
 
+    /** P30 指标出口（可空：未装配时跳过，不影响工具行为）。 */
+    private final ToolMetricsSink metricsSink;
+
     /**
      * 构造切面。
      *
@@ -113,6 +118,39 @@ public class ToolInvocationAspect {
         this.redactor = redactor;
         this.recorder = recorder;
         this.auditService = auditService;
+        this.metricsSink = null;
+    }
+
+    /**
+     * P30 构造器：追加指标出口（toolkit 不直接依赖 Micrometer）。
+     *
+     * @param registry            注册中心
+     * @param properties          配置
+     * @param validator           入参校验器
+     * @param permissionEvaluator 权限判定器
+     * @param rateLimiter         限流门面
+     * @param redactor            脱敏器
+     * @param recorder            埋点收集器
+     * @param auditService        审计服务（可空）
+     * @param metricsSink         指标出口（可空）
+     */
+    public ToolInvocationAspect(ToolRegistry registry, ToolProperties properties,
+                                ToolArgumentValidator validator,
+                                ToolPermissionEvaluator permissionEvaluator,
+                                RateLimiter rateLimiter,
+                                ToolRedactor redactor,
+                                ToolCallRecorder recorder,
+                                ToolAuditService auditService,
+                                ToolMetricsSink metricsSink) {
+        this.registry = registry;
+        this.properties = properties;
+        this.validator = validator;
+        this.permissionEvaluator = permissionEvaluator;
+        this.rateLimiter = rateLimiter;
+        this.redactor = redactor;
+        this.recorder = recorder;
+        this.auditService = auditService;
+        this.metricsSink = metricsSink;
     }
 
     /**
@@ -155,6 +193,7 @@ public class ToolInvocationAspect {
                     null, null, inputSummary, outputSummary, cost, System.currentTimeMillis());
             recorder.record(record);
             audit(record);
+            metrics(record, args);
             return result;
         } catch (Throwable t) {
             ToolExecutionException tee = ToolExceptionMapper.map(tool, t);
@@ -166,7 +205,32 @@ public class ToolInvocationAspect {
                     System.currentTimeMillis());
             recorder.record(record);
             audit(record);
+            metrics(record, args);
             throw tee;
+        }
+    }
+
+    /**
+     * P30：回调指标出口（工具名/租户/空间/成功状态/错误类型/耗时）。
+     * 未装配实现或回调异常一律吞掉，不影响工具返回。
+     *
+     * @param record 埋点
+     * @param args   工具入参
+     */
+    private void metrics(ToolCallRecord record, Map<String, Object> args) {
+        if (metricsSink == null) {
+            return;
+        }
+        Object space = args == null ? null : args.get("spaceId");
+        if (space == null || space.toString().isBlank()) {
+            space = args == null ? null : args.get("kbId");
+        }
+        String spaceId = space == null || space.toString().isBlank() ? "unknown" : space.toString().trim();
+        try {
+            metricsSink.onToolCall(record.tool(), TenantContext.currentTenant(), spaceId,
+                    record.ok(), record.errorType(), record.latencyMs());
+        } catch (RuntimeException ex) {
+            log.debug("[ToolCall] 指标回调跳过 tool={}: {}", record.tool(), ex.getMessage());
         }
     }
 
