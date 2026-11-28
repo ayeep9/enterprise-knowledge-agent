@@ -45,4 +45,22 @@ public class AgentFeignFallback implements AgentFeignClient {
                 "审批服务熔断降级，操作未执行，请稍后重试",
                 "FEIGN_DEGRADE", "agent unavailable", null, null, 0L, null);
     }
+    @Override
+    public ApprovalDetailDTO createApproval(String userId, String traceId,
+                                            com.rag.common.dto.request.ApprovalCreateRequest req) {
+        return null; // 熔断降级：不创建审批单，交给上层返回可重试提示
+    }
+    @Override
+    public List<ApprovalDTO> listApprovals(String userId, String status) {
+        return List.of(); // 熔断降级：列表返回空，不阻塞页面
+    }
+    @Override
+    public ApprovalDetailDTO updateApproval(Long approvalId, String userId,
+                                            com.rag.common.dto.request.ApprovalUpdateRequest req) {
+        return null; // 熔断降级：不修改审批单
+    }
+    @Override
+    public ApprovalDetailDTO cancelApproval(Long approvalId, String userId) {
+        return null; // 熔断降级：不撤销审批单
+    }
 }

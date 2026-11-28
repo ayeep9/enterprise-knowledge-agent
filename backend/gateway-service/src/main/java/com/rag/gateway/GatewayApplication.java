@@ -27,6 +27,7 @@ import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 @ConfigurationPropertiesScan({
         "com.rag.common.config", "com.rag.rag.config",
         "com.rag.agent.config", "com.rag.gateway.config", "com.rag.kb.config",
+        "com.rag.gateway.approval", "com.rag.gateway.nacos",
         // P28：模型池配置（rag.model.route.*，Nacos 热刷新）
         "com.rag.agent.modelpool"})
 public class GatewayApplication {

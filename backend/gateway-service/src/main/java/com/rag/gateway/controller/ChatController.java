@@ -5,6 +5,7 @@ import com.rag.agent.service.agent.MainAgent;
 import com.rag.common.config.LlmProperties;
 import com.rag.common.context.UserContext;
 import com.rag.common.llm.Usage;
+import com.rag.common.sse.ToolDetailFrames;
 import com.rag.common.dto.request.ChatRequest;
 import com.rag.common.dto.response.ChatResponse;
 import com.rag.gateway.chat.AgentChatPort;
@@ -18,6 +19,7 @@ import com.rag.gateway.tenant.StreamingMaskSupport;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -64,6 +66,10 @@ public class ChatController {
     private final LlmProperties llmProps;
     /** P31：SLO 管控执行器（开关关闭时内部直连 ChatService） */
     private final SloExecutionService sloExecutionService;
+
+    /** P30：工具明细帧开关（默认关；Nacos 热刷新）。 */
+    @Value("${ai.agent.stream.tool-detail-enabled:false}")
+    private boolean toolDetailEnabled;
 
     /**
      * Spring 构造注入。
@@ -117,6 +123,25 @@ public class ChatController {
         }
         if (ctx.getThreadName() != null) {
             response.setHeader("X-Slo-Thread", ctx.getThreadName());
+        }
+    }
+
+    /** P30：按开关补发 tool_detail；非工具 step 或配对缺失时静默跳过。 */
+    private void emitToolDetail(SseEmitter emitter, String type, Object detail,
+                                Map<String, Map<String, Object>> pending) {
+        if (!toolDetailEnabled || !(detail instanceof Map<?, ?> raw)) {
+            return;
+        }
+        Map<String, Object> normalized = new LinkedHashMap<>();
+        raw.forEach((k, v) -> normalized.put(String.valueOf(k), v));
+        Map<String, Object> frame = ToolDetailFrames.frame(type, normalized, pending);
+        if (frame == null) {
+            return;
+        }
+        try {
+            emitter.send(SseEmitter.event().name(ToolDetailFrames.EVENT_NAME).data(frame));
+        } catch (Exception ex) {
+            log.debug("[ChatController] tool_detail 发送失败（连接可能已断开）: {}", ex.getMessage());
         }
     }
 
@@ -183,9 +208,12 @@ public class ChatController {
                     }
                     // steps 在最终答案之后补发（与 remote agent 端一致）
                     if (result.steps() != null) {
+                        Map<String, Map<String, Object>> pending = new LinkedHashMap<>();
                         for (var s : result.steps()) {
                             emitter.send(SseEmitter.event().name("step")
                                     .data(Map.of("type", s.type(), "detail", s.detail(), "ts", System.currentTimeMillis())));
+                            // P30：开关开启时补发工具明细帧（默认关，协议不变）
+                            emitToolDetail(emitter, s.type(), s.detail(), pending);
                         }
                     }
                     reply = result.reply();
@@ -202,6 +230,7 @@ public class ChatController {
             } else {
                 // P5-A 兜底：同步跑完整答案后按 20 字回放
                 ChatResponse resp = chatService.chat(sessionId, message, userId);
+                Map<String, Map<String, Object>> pendingDetail = new LinkedHashMap<>();
                 if (resp.getAgentSteps() != null) {
                     for (ChatResponse.AgentStep step : resp.getAgentSteps()) {
                         Map<String, Object> event = new LinkedHashMap<>();
@@ -209,6 +238,8 @@ public class ChatController {
                         event.put("detail", step.detail());
                         event.put("ts", System.currentTimeMillis());
                         emitter.send(SseEmitter.event().name("step").data(event));
+                        // P30：回放路径同样按开关补发工具明细帧
+                        emitToolDetail(emitter, step.type(), step.detail(), pendingDetail);
                     }
                 }
                 reply = resp.getReply();

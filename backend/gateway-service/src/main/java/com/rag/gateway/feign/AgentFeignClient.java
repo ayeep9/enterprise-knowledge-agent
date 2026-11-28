@@ -5,9 +5,11 @@ import com.rag.agent.service.agent.MainAgent;
 import com.rag.common.dto.response.ApprovalDTO;
 import com.rag.common.dto.response.ApprovalDetailDTO;
 import org.springframework.cloud.openfeign.FeignClient;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 
@@ -48,4 +50,26 @@ public interface AgentFeignClient {
     HumanApprovalService.ApprovalResult reject(@PathVariable("id") Long approvalId,
                                                 @RequestParam("approver") String approver,
                                                 @RequestParam("reason") String reason);
+
+    /** P30：远程创建审批单。 */
+    @PostMapping("/approval")
+    ApprovalDetailDTO createApproval(@RequestParam("userId") String userId,
+                                     @RequestParam(value = "traceId", required = false) String traceId,
+                                     @RequestBody com.rag.common.dto.request.ApprovalCreateRequest req);
+
+    /** P30：远程列表。 */
+    @GetMapping("/approval/list")
+    List<ApprovalDTO> listApprovals(@RequestParam("userId") String userId,
+                                    @RequestParam(value = "status", required = false) String status);
+
+    /** P30：远程修改 PENDING 审批单。 */
+    @PutMapping("/approval/{id}")
+    ApprovalDetailDTO updateApproval(@PathVariable("id") Long approvalId,
+                                     @RequestParam("userId") String userId,
+                                     @RequestBody com.rag.common.dto.request.ApprovalUpdateRequest req);
+
+    /** P30：远程撤销 PENDING 审批单。 */
+    @DeleteMapping("/approval/{id}")
+    ApprovalDetailDTO cancelApproval(@PathVariable("id") Long approvalId,
+                                     @RequestParam("userId") String userId);
 }

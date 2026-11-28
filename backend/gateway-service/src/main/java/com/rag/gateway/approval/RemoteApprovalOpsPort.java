@@ -1,6 +1,8 @@
 package com.rag.gateway.approval;
 
 import com.rag.agent.service.agent.HumanApprovalService;
+import com.rag.common.dto.request.ApprovalCreateRequest;
+import com.rag.common.dto.request.ApprovalUpdateRequest;
 import com.rag.common.dto.response.ApprovalDTO;
 import com.rag.common.dto.response.ApprovalDetailDTO;
 import com.rag.gateway.feign.AgentFeignClient;
@@ -42,5 +44,25 @@ public class RemoteApprovalOpsPort implements ApprovalOpsPort {
     public HumanApprovalService.ApprovalResult reject(Long approvalId, String approver, String reason) {
         log.info("[RemoteApprovalOpsPort] gateway→rag-agent /internal/approval/{}/reject", approvalId);
         return feign.reject(approvalId, approver, reason);
+    }
+
+    @Override
+    public ApprovalDetailDTO create(String userId, String traceId, ApprovalCreateRequest req) {
+        return feign.createApproval(userId, traceId, req);
+    }
+
+    @Override
+    public List<ApprovalDTO> list(String userId, String status) {
+        return feign.listApprovals(userId, status);
+    }
+
+    @Override
+    public ApprovalDetailDTO update(Long approvalId, String userId, ApprovalUpdateRequest req) {
+        return feign.updateApproval(approvalId, userId, req);
+    }
+
+    @Override
+    public ApprovalDetailDTO cancel(Long approvalId, String userId) {
+        return feign.cancelApproval(approvalId, userId);
     }
 }
