@@ -2,7 +2,8 @@
  * ============================================================================
  * P16 Agent 标准 SSE 前端订阅 SDK（agentStreamClient.ts）
  * ----------------------------------------------------------------------------
- * 适配 P15 定义的六类事件（meta / chunk / tool_call / tool_result / completion / error）：
+ * 适配 P15 定义的六类事件（meta / chunk / tool_call / tool_result / completion / error），
+ * 以及 P30 增补的 tool_detail（默认关闭，开启后回调 onToolDetail）：
  *   1. 逐帧解析 SSE（event: + data:），兼容 CRLF/多行 data/注释心跳；
  *   2. seq 连续性校验：跳号(gap)/重复(duplicate)/回退(backward) 通过 onSeqAnomaly 告警；
  *   3. traceId / sessionId 全链路透传：请求头 X-Trace-Id，响应报文里的 traceId 不匹配计数上报；
@@ -31,6 +32,7 @@ export type AgentStreamEventName =
   | 'chunk'
   | 'tool_call'
   | 'tool_result'
+  | 'tool_detail'
   | 'completion'
   | 'error'
   | (string & {});
@@ -72,6 +74,8 @@ export interface AgentStreamCallbacks {
   onChunk?: (text: string, event: AgentStreamEvent) => void;
   onToolCall?: (call: Record<string, unknown>, event: AgentStreamEvent) => void;
   onToolResult?: (result: Record<string, unknown>, event: AgentStreamEvent) => void;
+  /** P30：工具明细帧（tool_detail，默认关闭时不会触发）。 */
+  onToolDetail?: (detail: Record<string, unknown>, event: AgentStreamEvent) => void;
   onCompletion?: (reply: string, event: AgentStreamEvent) => void;
   onError?: (error: AgentStreamError, event?: AgentStreamEvent) => void;
   onSeqAnomaly?: (anomaly: SeqAnomaly) => void;
@@ -581,6 +585,9 @@ export class AgentStreamClient {
         return null;
       case 'tool_result':
         callbacks.onToolResult?.(data, event);
+        return null;
+      case 'tool_detail':
+        callbacks.onToolDetail?.(data, event);
         return null;
       case 'completion': {
         const reply = typeof data.reply === 'string' ? data.reply : summary.reply;
