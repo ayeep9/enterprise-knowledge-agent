@@ -2,6 +2,13 @@
 # P32 环境恢复：pwsh deploy/scripts/restore.ps1 -Env dev -BackupPath backups/p32-dev-xxxx [-Force] [-DryRun]
 # 步骤：校验 manifest -> down -> 恢复命名卷 -> 仅启动 MySQL 导入全库 -> 全栈 up -> 健康检查
 # 安全：只恢复 manifest 中列出的 rag-agent-<env>-* 卷；默认要求输入 RESET。
+#
+# -Services 用法（P31 / D新-3）：
+#   pwsh -File deploy/scripts/restore.ps1 -Env prod -BackupPath backups/p32-prod-xxx -Services rag-mysql,rag-redis
+#     -- 外部进程调用时，逗号参数会作为一个字符串 "rag-mysql,rag-redis" 传进来；
+#   & ./restore.ps1 -Env prod -BackupPath backups/p32-prod-xxx -Services @("rag-mysql", "rag-redis")
+#     -- 进程内数组调用保持原样。
+#   两种写法都走下面的归一化，最终得到去空白、去空项的服务名数组；不传则启动全套服务。
 # =============================================================================
 param(
     [ValidateSet("prod", "gray", "dev")][string]$Env = "dev",
@@ -11,6 +18,13 @@ param(
     [string[]]$Services = @()
 )
 $ErrorActionPreference = "Stop"
+
+# 归一化 -Services：既支持 -File 传进来的 "a,b,c" 单串，也支持进程内 string[]。
+# 不依赖 $MyInvocation（-File 与 & 调用形态不同），统一按逗号拆分。
+$Services = @($Services |
+    ForEach-Object { ("$_" -split ",") } |
+    ForEach-Object { $_.Trim() } |
+    Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $src = (Resolve-Path $BackupPath).Path
 $manifestPath = Join-Path $src "manifest.json"
@@ -32,7 +46,8 @@ if (-not $Force -and -not $DryRun) {
     if ($answer -ne "RESET") { throw "已取消" }
 }
 if ($DryRun) {
-    Write-Host "[restore] DryRun env=$Env from=$src volumes=$($manifest.volumes -join ',')"
+    $svcText = if ($Services.Count -gt 0) { $Services -join "," } else { "<all>" }
+    Write-Host "[restore] DryRun env=$Env from=$src volumes=$($manifest.volumes -join ',') services=$svcText"
     return
 }
 & docker compose -f $compose --env-file $envFile down --remove-orphans
