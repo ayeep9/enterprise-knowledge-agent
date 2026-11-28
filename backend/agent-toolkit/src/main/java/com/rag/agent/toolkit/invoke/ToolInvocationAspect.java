@@ -211,7 +211,9 @@ public class ToolInvocationAspect {
     }
 
     /**
-     * P30：回调指标出口（工具名/租户/空间/成功状态/错误类型/耗时）。
+     * P30：回调指标出口（工具名/租户/入参/成功状态/错误类型/耗时）。
+     * P31：空间解析交给业务侧（ToolSpaceResolver）——工具入参可能只有 docId，
+     * toolkit 不做反查，只把原始入参透传出去。
      * 未装配实现或回调异常一律吞掉，不影响工具返回。
      *
      * @param record 埋点
@@ -221,13 +223,8 @@ public class ToolInvocationAspect {
         if (metricsSink == null) {
             return;
         }
-        Object space = args == null ? null : args.get("spaceId");
-        if (space == null || space.toString().isBlank()) {
-            space = args == null ? null : args.get("kbId");
-        }
-        String spaceId = space == null || space.toString().isBlank() ? "unknown" : space.toString().trim();
         try {
-            metricsSink.onToolCall(record.tool(), TenantContext.currentTenant(), spaceId,
+            metricsSink.onToolCall(record.tool(), TenantContext.currentTenant(), args,
                     record.ok(), record.errorType(), record.latencyMs());
         } catch (RuntimeException ex) {
             log.debug("[ToolCall] 指标回调跳过 tool={}: {}", record.tool(), ex.getMessage());

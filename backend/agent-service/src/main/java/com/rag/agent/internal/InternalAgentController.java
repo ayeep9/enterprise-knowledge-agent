@@ -10,6 +10,7 @@ import com.rag.common.dto.response.ApprovalDetailDTO;
 import com.rag.common.sse.StreamEventType;
 import com.rag.common.sse.ToolDetailFrames;
 import lombok.extern.slf4j.Slf4j;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
@@ -89,12 +90,17 @@ public class InternalAgentController {
         @SuppressWarnings("unchecked")
         Set<Long> visible = new HashSet<>(((List<Number>) body.getOrDefault("visibleDocIds", List.of()))
                 .stream().map(Number::longValue).toList());
+        // P31：空间由网关透传（X-Kb-Id），在流式线程内写入 MDC，供工具指标解析
+        String kbId = body.get("kbId") == null ? null : String.valueOf(body.get("kbId"));
 
         SseEmitter emitter = new SseEmitter(120_000L);
         // 客户端断开（gateway 取消）时记录，便于资源回收观测
         emitter.onCompletion(() -> log.info("[InternalAgent] /internal/chat/stream 完成 traceId={}", traceId));
         emitter.onTimeout(() -> log.warn("[InternalAgent] /internal/chat/stream 超时 traceId={}", traceId));
         streamExecutor.submit(() -> {
+            if (kbId != null && !kbId.isBlank()) {
+                MDC.put("kbId", kbId.trim());
+            }
             try {
                 log.info("[InternalAgent] /internal/chat/stream traceId={} sessionId={} user={} stream={}",
                         traceId, sessionId, userId, llmProps.isStreamEnabled());
@@ -156,6 +162,9 @@ public class InternalAgentController {
                     // 连接已断
                 }
                 emitter.completeWithError(e);
+            } finally {
+                // 线程池复用，必须清掉本次请求的空间标签
+                MDC.remove("kbId");
             }
         });
         return emitter;

@@ -9,6 +9,7 @@ import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.Around;
 import org.aspectj.lang.annotation.Aspect;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -43,6 +44,10 @@ public class AgentMetricsAspect {
     private final AgentMetricsService metrics;
     private final AgentTraceTags traceTags;
     private final AgentEngineSettings engineSettings;
+
+    /** P31：空间解析（可选注入——单测直接 new 三参构造时保持旧兜底逻辑）。 */
+    @Autowired(required = false)
+    private ToolSpaceResolver spaceResolver;
 
     public AgentMetricsAspect(AgentMetricsService metrics, AgentTraceTags traceTags,
                               AgentEngineSettings engineSettings) {
@@ -309,9 +314,17 @@ public class AgentMetricsAspect {
                 ? (Map<String, Object>) map : Map.of();
     }
 
-    /** 从入参提取空间维度（spaceId / kbId，缺失为 unknown）。 */
+    /**
+     * 从入参解析空间维度（P31）。
+     *
+     * <p>优先交给 {@link ToolSpaceResolver}：它支持 docId 反查 kb_id、请求级 MDC、
+     * 可见文档集合；解析器未装配时退回原来的 spaceId/kbId 直取，保证单测与降级可用。</p>
+     */
     private String spaceOf(ProceedingJoinPoint pjp) {
         Map<String, Object> args = argsOf(pjp);
+        if (spaceResolver != null) {
+            return spaceResolver.resolve(args);
+        }
         Object space = args.get("spaceId");
         if (space == null || space.toString().isBlank()) {
             space = args.get("kbId");

@@ -24,6 +24,7 @@ import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -156,10 +157,11 @@ public class ChatController {
      */
     @GetMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter stream(@RequestParam("sessionId") Long sessionId,
-                             @RequestParam("message") String message) {
+                             @RequestParam("message") String message,
+                             @RequestHeader(value = "X-Kb-Id", required = false) String kbId) {
         String userId = UserContext.currentUserId();
         if ("remote".equalsIgnoreCase(sseProps.getMode())) {
-            return streamRemote(sessionId, message, userId);
+            return streamRemote(sessionId, message, userId, kbId);
         }
         return streamLocal(sessionId, message, userId);
     }
@@ -287,7 +289,7 @@ public class ChatController {
     }
 
     /** remote 模式：gateway 做会话/落库/权限前置，WebClient 订阅 agent 流并透传。 */
-    private SseEmitter streamRemote(Long sessionId, String message, String userId) {
+    private SseEmitter streamRemote(Long sessionId, String message, String userId, String kbId) {
         SseEmitter emitter = new SseEmitter(sseProps.getTimeoutMs());
         // 超过最大连接数直接拒绝，防资源耗尽
         if (registry.activeCount() >= sseProps.getMaxConnections()) {
@@ -334,6 +336,10 @@ public class ChatController {
         body.put("userId", userId);
         body.put("message", message);
         body.put("visibleDocIds", new ArrayList<>(ctx.visibleDocIds()));
+        // P31：空间随请求体传给 agent，供工具指标 space 标签与工具空间解析使用
+        if (kbId != null && !kbId.isBlank()) {
+            body.put("kbId", kbId.trim());
+        }
 
         remoteStream.forward(ctx, body, emitter, doneData -> {
             // gateway 收尾：落 assistant 消息 + 记指标（usage 用估算，不阻塞流）
