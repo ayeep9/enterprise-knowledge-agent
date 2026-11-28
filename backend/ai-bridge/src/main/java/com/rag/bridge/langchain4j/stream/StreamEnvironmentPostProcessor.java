@@ -31,6 +31,9 @@ public class StreamEnvironmentPostProcessor implements EnvironmentPostProcessor,
     public static final String SSE_TIMEOUT_SECONDS_PROPERTY = "ai.agent.stream.sse-timeout-seconds";
     public static final String TOOL_EVENTS_ENABLED_PROPERTY = "ai.agent.stream.tool-events-enabled";
 
+    /** P30：工具明细帧开关（tool_detail，默认关，避免前端流量膨胀）。 */
+    public static final String TOOL_DETAIL_ENABLED_PROPERTY = "ai.agent.stream.tool-detail-enabled";
+
     /** P16：旧 /api/chat/stream 路由开关（false=返回降级提示）。 */
     public static final String LEGACY_ROUTE_ENABLED_PROPERTY = "ai.agent.stream.legacy-route.enabled";
 
@@ -62,6 +65,7 @@ public class StreamEnvironmentPostProcessor implements EnvironmentPostProcessor,
         ENV_MAPPING.put("AI_AGENT_STREAM_THROTTLE_ENABLED", THROTTLE_ENABLED_PROPERTY);
         ENV_MAPPING.put("AI_AGENT_STREAM_SSE_TIMEOUT_SECONDS", SSE_TIMEOUT_SECONDS_PROPERTY);
         ENV_MAPPING.put("AI_AGENT_STREAM_TOOL_EVENTS_ENABLED", TOOL_EVENTS_ENABLED_PROPERTY);
+        ENV_MAPPING.put("AI_AGENT_STREAM_TOOL_DETAIL_ENABLED", TOOL_DETAIL_ENABLED_PROPERTY);
         ENV_MAPPING.put("AI_AGENT_STREAM_LEGACY_ROUTE_ENABLED", LEGACY_ROUTE_ENABLED_PROPERTY);
         ENV_MAPPING.put("AI_AGENT_STREAM_DEBUG_ENABLED", DEBUG_ENABLED_PROPERTY);
         ENV_MAPPING.put("AI_AGENT_STREAM_DEBUG_MAX_ENTRIES", DEBUG_MAX_ENTRIES_PROPERTY);
@@ -74,6 +78,7 @@ public class StreamEnvironmentPostProcessor implements EnvironmentPostProcessor,
         DEFAULTS.put(THROTTLE_ENABLED_PROPERTY, "true");
         DEFAULTS.put(SSE_TIMEOUT_SECONDS_PROPERTY, "120");
         DEFAULTS.put(TOOL_EVENTS_ENABLED_PROPERTY, "true");
+        DEFAULTS.put(TOOL_DETAIL_ENABLED_PROPERTY, "false");
         DEFAULTS.put(LEGACY_ROUTE_ENABLED_PROPERTY, "true");
         DEFAULTS.put(DEBUG_ENABLED_PROPERTY, "true");
         DEFAULTS.put(DEBUG_MAX_ENTRIES_PROPERTY, "200");
@@ -110,6 +115,7 @@ public class StreamEnvironmentPostProcessor implements EnvironmentPostProcessor,
                 + " throttle=" + environment.getProperty(THROTTLE_ENABLED_PROPERTY)
                 + " sseTimeoutSeconds=" + environment.getProperty(SSE_TIMEOUT_SECONDS_PROPERTY)
                 + " toolEvents=" + environment.getProperty(TOOL_EVENTS_ENABLED_PROPERTY)
+                + " toolDetail=" + environment.getProperty(TOOL_DETAIL_ENABLED_PROPERTY)
                 + (explicit.isEmpty() ? "" : " (显式环境变量覆盖 " + explicit.keySet() + ")"));
         System.out.println("[StreamRouteMode] legacyRoute=" + environment.getProperty(LEGACY_ROUTE_ENABLED_PROPERTY)
                 + " debug=" + environment.getProperty(DEBUG_ENABLED_PROPERTY)

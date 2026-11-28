@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * P15 单条流句柄 SseStreamHandle
  * ----------------------------------------------------------------------------
  * 职责：
- *   1. 生成单调递增 seq，组装 meta/chunk/tool_call/tool_result/completion/error 报文；
+ *   1. 生成单调递增 seq，组装 meta/chunk/tool_call/tool_result/tool_detail/completion/error 报文；
  *   2. 维护终态（completed/failed/cancelled）CAS，保证监听器只收到一次终态；
  *   3. 持有底层 StreamCancellation：断连时先取消订阅，再回调 onCancelled；
  *   4. 绑定取消早于模型返回句柄的竞态：bind 时若已取消，立即取消底层订阅。
@@ -37,6 +37,9 @@ public final class SseStreamHandle {
     private final SseStreamListener listener;
 
     private final boolean toolEventsEnabled;
+
+    /** P30：工具明细帧开关（独立于 tool_call/tool_result）。 */
+    private final boolean toolDetailEnabled;
 
     private final long startedAt;
 
@@ -63,12 +66,31 @@ public final class SseStreamHandle {
      */
     public SseStreamHandle(String streamId, String traceId, Long sessionId, SseStreamSink sink,
                            SseStreamListener listener, boolean toolEventsEnabled, long startedAt) {
+        this(streamId, traceId, sessionId, sink, listener, toolEventsEnabled, false, startedAt);
+    }
+
+    /**
+     * 构造流句柄（P30 增加工具明细帧开关）。
+     *
+     * @param streamId          流 ID
+     * @param traceId           链路 ID
+     * @param sessionId         会话 ID
+     * @param sink              输出端
+     * @param listener          生命周期监听
+     * @param toolEventsEnabled 是否推送 tool_call/tool_result
+     * @param toolDetailEnabled 是否推送 tool_detail 明细帧
+     * @param startedAt         开始时间戳
+     */
+    public SseStreamHandle(String streamId, String traceId, Long sessionId, SseStreamSink sink,
+                           SseStreamListener listener, boolean toolEventsEnabled, boolean toolDetailEnabled,
+                           long startedAt) {
         this.streamId = streamId;
         this.traceId = traceId;
         this.sessionId = sessionId;
         this.sink = sink;
         this.listener = listener == null ? new SseStreamListener() { } : listener;
         this.toolEventsEnabled = toolEventsEnabled;
+        this.toolDetailEnabled = toolDetailEnabled;
         this.startedAt = startedAt;
     }
 
@@ -135,6 +157,29 @@ public final class SseStreamHandle {
         data.put("callId", callId);
         data.put("latencyMs", Math.max(0L, latencyMs));
         emit(SseStreamEvent.TOOL_RESULT, data);
+    }
+
+    /**
+     * 下发工具调用明细事件（P30）。
+     * 与 tool_call/tool_result 分离：明细帧携带入参/出参摘要，默认关闭以控流量。
+     *
+     * @param tool          工具名
+     * @param callId        调用 ID（可空）
+     * @param argsSummary   入参摘要
+     * @param resultSummary 出参摘要
+     * @param latencyMs     耗时
+     */
+    public void toolDetail(String tool, String callId, String argsSummary, String resultSummary, long latencyMs) {
+        if (!toolDetailEnabled || finished.get() || cancelled.get()) {
+            return;
+        }
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("tool", tool);
+        data.put("callId", callId);
+        data.put("args", argsSummary);
+        data.put("result", resultSummary);
+        data.put("latencyMs", Math.max(0L, latencyMs));
+        emit(SseStreamEvent.TOOL_DETAIL, data);
     }
 
     /**

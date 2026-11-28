@@ -13,6 +13,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *   throttle-enabled     false=原样透传每个模型分片（不再合并/限速）
  *   sse-timeout-seconds  SseEmitter 超时（秒），超时自动取消并回收
  *   tool-events-enabled  是否推送 tool_call/tool_result 事件
+ *   tool-detail-enabled  是否推送 tool_detail 明细帧（工具名/入参摘要/出参摘要/耗时，默认关）
  *
  * 数值越界统一 clamp，避免配置错误导致线程忙等或内存膨胀。
  * ============================================================================
@@ -37,6 +38,9 @@ public class StreamProperties {
 
     /** 是否推送工具事件。 */
     private boolean toolEventsEnabled = true;
+
+    /** P30：是否推送工具明细帧（tool_detail，含入参/出参摘要与耗时）。 */
+    private boolean toolDetailEnabled = false;
 
     public boolean isEnabled() {
         return enabled;
@@ -84,6 +88,14 @@ public class StreamProperties {
 
     public void setToolEventsEnabled(boolean toolEventsEnabled) {
         this.toolEventsEnabled = toolEventsEnabled;
+    }
+
+    public boolean isToolDetailEnabled() {
+        return toolDetailEnabled;
+    }
+
+    public void setToolDetailEnabled(boolean toolDetailEnabled) {
+        this.toolDetailEnabled = toolDetailEnabled;
     }
 
     /**

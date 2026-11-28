@@ -72,7 +72,7 @@ public class SseAgentStreamAdapter {
         long now = System.currentTimeMillis();
         SseStreamHandle handle = new SseStreamHandle("sse-" + Long.toHexString(now) + "-"
                 + Long.toHexString(System.nanoTime()), request.traceId(), request.sessionId(), sink, listener,
-                properties.isToolEventsEnabled(), now);
+                properties.isToolEventsEnabled(), properties.isToolDetailEnabled(), now);
         streams.incrementAndGet();
         Map<String, Object> meta = new LinkedHashMap<>();
         if (request.meta() != null) {
@@ -83,6 +83,8 @@ public class SseAgentStreamAdapter {
         throttle.put("chunkSize", properties.clampedChunkSize());
         throttle.put("minIntervalMs", properties.clampedMinIntervalMs());
         meta.put("throttle", throttle);
+        meta.put("toolEventsEnabled", properties.isToolEventsEnabled());
+        meta.put("toolDetailEnabled", properties.isToolDetailEnabled());
         if (model == null) {
             meta.put("model", "none");
             handle.emitMeta(meta);
